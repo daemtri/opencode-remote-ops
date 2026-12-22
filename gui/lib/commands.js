@@ -231,6 +231,25 @@ function sanitizeConnection(conn) {
   };
 }
 
+function normalizeConnectionName(value) {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+function findDuplicateConnectionName(connections, candidate, excludeId) {
+  const list = Array.isArray(connections) ? connections : [];
+  const kind = candidate && candidate.kind;
+  const name = normalizeConnectionName(candidate && candidate.name);
+  if (!kind || !name) return null;
+  const exclude = excludeId === undefined || excludeId === null ? "" : String(excludeId);
+  for (const c of list) {
+    if (!c || typeof c !== "object") continue;
+    if (exclude && String(c.id ?? "") === exclude) continue;
+    if (c.kind !== kind) continue;
+    if (normalizeConnectionName(c.name) === name) return c;
+  }
+  return null;
+}
+
 function connectionTarget(conn) {
   const c = conn || {};
   if (c.kind === "ssh") {
@@ -329,6 +348,7 @@ module.exports = {
   buildMysqlEnv,
   buildPsqlEnv,
   sanitizeConnection,
+  findDuplicateConnectionName,
   connectionTarget,
   validateConnectionInput,
 };

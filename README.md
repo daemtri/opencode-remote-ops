@@ -39,6 +39,7 @@ robocopy D:\Workspace\opencode-remote-ops `
    - **MySQL / PostgreSQL**：主机、端口、数据库名、用户名、密码；可选通过某个已配置的 SSH 连接做隧道（使用时若该 SSH 连接未连接会自动连接）。
    - **执行引擎**：`自动（优先内置驱动）` / `内置驱动` / `系统客户端`；表单内显示 `内置驱动：可用（Bun.SQL）` 与系统客户端检测状态，Windows 下未检测到 `mysql.exe` 时可点击「安装 MySQL 客户端」。
    - 可打开「只读连接」开关；编辑时敏感字段留空表示保持原值。
+   - 同一类型（SSH / MySQL / PostgreSQL）下连接名称不能重复（忽略首尾空白和大小写）；不同类型允许同名。
 3. 连接无需先手动连接：AI 调用工具时会自动连接并执行；面板卡片只显示自动维护的连接状态，没有连接/断开按钮。
 4. AI 可用的工具：
    - `remote_list_connections`：列出已保存连接的安全元数据（id、名称、类型、是否只读/已连接、目标摘要）。操作前应先用它拿 `connectionId`。
@@ -95,7 +96,7 @@ CLI 引擎 PostgreSQL 调用参数：`psql -X -q --csv -v ON_ERROR_STOP=1 -h <ho
 node --test        # 或 npm test
 ```
 
-当前共 150 个测试（17 个测试文件），覆盖：读写分类、mysql/psql 解析与格式化、schema SQL、分片、脱敏、审计裁剪、命令参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理）；GUI 侧纯逻辑（含 `driver` 字段、客户端 manifest、纯 JS SHA-256、客户端安装流水线的下载/校验/解压/缺失成员/回滚/重复点击/缺网络权限）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、CLI 与内置引擎解析/同机关闭失败保护/回退、内置 `SELECT 1` 与 SSH 隧道端口探测、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、可选客户端安装成功/失败状态与守卫、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、执行引擎选择与客户端状态/安装按钮/安装阶段与错误、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
+当前共 154 个测试（17 个测试文件），覆盖：读写分类、mysql/psql 解析与格式化、schema SQL、分片、脱敏、审计裁剪、命令参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理）；GUI 侧纯逻辑（含 `driver` 字段、客户端 manifest、纯 JS SHA-256、客户端安装流水线的下载/校验/解压/缺失成员/回滚/重复点击/缺网络权限）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、CLI 与内置引擎解析/同机关闭失败保护/回退、内置 `SELECT 1` 与 SSH 隧道端口探测、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、可选客户端安装成功/失败状态与守卫、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、执行引擎选择与客户端状态/安装按钮/安装阶段与错误、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
 
 目录结构：
 
@@ -126,7 +127,7 @@ RPC（server 注册，GUI 调用）：
 - 在 OpenCode Desktop 2.6.7 上实测：本地插件目录混合包可被识别（`plugin.list` 显示 `server + gui`），server 工具注册成功；真实调用 `remote_list_connections` 由 GUI app 半边在约 0.3 秒内应答；插件重载后「信汇」显示未连接，直接调用 `ssh_exec` 自动连接（总计约 1.4 秒）并成功执行只读命令，随后状态变为已连接；`known_hosts` 已在插件数据目录创建；Win32-OpenSSH 接受 `UserKnownHostsFile=C:/...` 形式的路径与临时目录中的私钥文件。
 - 内置驱动 + 可选安装真实联调（2026-12-22，OpenCode Desktop 2.6.7 / `opencode-cli.exe` Bun 1.4.4）：临时移走系统 `mysql.exe` 后，直接用「信汇」MySQL 连接（`driver=auto`，SSH 隧道）调用 `db_query(SHOW DATABASES)` 由内置 `Bun.SQL` 通过 `127.0.0.1:<隧道端口>` 成功返回 7 个库（`__recycle_bin__`、`information_schema`、`mysql`、`performance_schema`、`sys`、`xinhui`、`xinhui_book`）；`db_schema` 成功列出 `xinhui` 的 127 张表并在面板操作流展开输出；连接表单显示 `内置驱动：可用（Bun.SQL）`。切换 `driver=cli` 后系统 `mysql.exe` 缺失时返回新提示错误、恢复后成功；点击面板「安装 MySQL 客户端」完成下载/校验/解压/写入 `plugin-data/remote-ops/clients/mysql/8.0.26/`（含 LICENSE），状态变为 `系统客户端：已安装（插件托管） MySQL 8.0.26`；在隐藏系统 `mysql.exe` 时 `cli` 引擎使用托管客户端成功执行查询；最后切回 `auto` 并隐藏系统 `mysql.exe` 再次确认内置驱动查询成功（`information_schema` 计数 127）。
 - 联调中发现并修复：Psychoscript 对 3.3MB 数据做纯 JS SHA-256 极慢（安装卡在「正在校验安装包…」），改为先写临时包再用系统哈希工具校验；解压成员需从 `client-install/extract/<archivePath>` 读取（原实现从临时根读取导致「内容不完整」）；`sha256Hex` 增加跨 realm Uint8Array/ArrayBuffer 处理（单元测试覆盖）。
-- 独立评审后修复（150 测试通过）：取消/超时强制 `client.close({timeout:0})` 并将 `connectionTimeout` 设为 `timeoutSec`；同机校验改为 fail-closed（`Servers.Endpoint().sameMachine === true` 才启用内置驱动，缺服务/抛错/缺字段均回退 CLI 且表单显示不可用；真机确认无需额外 `servers` capability）；读取 Bun SQL 数组上的 `columns`/`affectedRows` 元数据（空结果保留列名、写操作返回受影响行数）；显式传递连接字段避免 `MYSQL_DATABASE` 覆盖；loopback MySQL 启用 `allowPublicKeyRetrieval`；驱动侧结果行/字符上限并传递 `truncated`；server `dbRun` catch 路径补密码脱敏；新增 app 层安装成功/失败状态测试。修复后在真机再次同步/重载：表单显示 `内置驱动：可用（Bun.SQL）`；同时隐藏系统 `mysql.exe` 和插件托管客户端目录后，内置驱动 `SHOW DATABASES` 返回 7 个库，`maxRows: 5` 查询输出 `… (1 more rows truncated; maxRows=5)` 与 `rowCount: 5+`；验证后已恢复系统客户端与托管目录。
+- 独立评审后修复（154 测试通过）：取消/超时强制 `client.close({timeout:0})` 并将 `connectionTimeout` 设为 `timeoutSec`；同机校验改为 fail-closed（`Servers.Endpoint().sameMachine === true` 才启用内置驱动，缺服务/抛错/缺字段均回退 CLI 且表单显示不可用；真机确认无需额外 `servers` capability）；读取 Bun SQL 数组上的 `columns`/`affectedRows` 元数据（空结果保留列名、写操作返回受影响行数）；显式传递连接字段避免 `MYSQL_DATABASE` 覆盖；loopback MySQL 启用 `allowPublicKeyRetrieval`；驱动侧结果行/字符上限并传递 `truncated`；server `dbRun` catch 路径补密码脱敏；新增 app 层安装成功/失败状态测试。修复后在真机再次同步/重载：表单显示 `内置驱动：可用（Bun.SQL）`；同时隐藏系统 `mysql.exe` 和插件托管客户端目录后，内置驱动 `SHOW DATABASES` 返回 7 个库，`maxRows: 5` 查询输出 `… (1 more rows truncated; maxRows=5)` 与 `rowCount: 5+`；验证后已恢复系统客户端与托管目录。
 - 本次验证环境：系统 `C:\Users\duanq\.moon\bin\` 放有 Chocolatey `mysql-cli 8.0.26` 解压出的 `mysql.exe` + `libssl`/`libcrypto` DLL；插件数据目录已安装托管 MySQL 客户端。验证时仅临时重命名系统 `mysql.exe`，结束后已恢复。PostgreSQL 本机无服务，未做真实 PG 端到端；真实写操作未执行（写确认/只读拒绝/取消由宿主模拟测试覆盖）。
 - PowerShell 下调用 `opencode-cli api` 传 JSON 时注意引号转义；RPC 请求体必须是 `{"input":{...}}`。
 - 在 POSIX 上的 `chmod 600`、`shasum`/`sha256sum`、Keychain/Secret Service 后端未在本次 Windows 环境实测；代码路径按契约实现。

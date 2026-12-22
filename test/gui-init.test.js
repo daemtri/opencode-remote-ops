@@ -662,6 +662,85 @@ test("connection form inside the manager creates, validates and edits connection
   }
 });
 
+test("connection form rejects same-kind duplicate names and allows other kinds", async () => {
+  const host = startWindow({ connections: [sshConnection, dbConnection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    const fill = (dialogTree, values) => {
+      const fields = allNodes(dialogTree).filter((node) => node.type === "field");
+      for (const [key, value] of Object.entries(values)) {
+        fields.find((f) => f.props.key === key).props.editor.SetText(value);
+      }
+    };
+
+    // Duplicate SSH name is rejected in the form.
+    let dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    fill(dialogTree, {
+      "form-name": "prod-web",
+      "form-host": "10.0.0.9",
+      "form-username": "root",
+      "form-sshkey": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+    });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.match(nodeText(findByKey(dialogTree, "form-error")), /同名/);
+    assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 0);
+
+    // Unique name saves.
+    const fieldsNow = () => allNodes(dialog.render(view, {})).filter((n) => n.type === "field");
+    fieldsNow().find((f) => f.props.key === "form-name").props.editor.SetText("new-ssh");
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 1);
+
+    // Same name under another kind (mysql) is allowed.
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "form-kind").props.onChange({ value: "mysql" });
+    dialogTree = dialog.render(view, {});
+    fill(dialogTree, {
+      "form-name": "prod-web",
+      "form-dbhost": "db.local",
+      "form-dbname": "app",
+      "form-dbuser": "root",
+      "form-dbpassword": "pw",
+    });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 2);
+    assert.equal(saves[1].payload.kind, "mysql");
+    assert.equal(saves[1].payload.name, "prod-web");
+
+    // Duplicate existing mysql name is rejected.
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "form-kind").props.onChange({ value: "mysql" });
+    dialogTree = dialog.render(view, {});
+    fill(dialogTree, {
+      "form-name": "app-db",
+      "form-dbhost": "db2.local",
+      "form-dbname": "app2",
+      "form-dbuser": "root",
+      "form-dbpassword": "pw",
+    });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.match(nodeText(findByKey(dialogTree, "form-error")), /同名/);
+    assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 2);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("database form exposes driver choice, builtin/client status and optional MySQL install", async () => {
   const drivers = {
     checked: true,

@@ -1329,6 +1329,60 @@ test("same-machine guard fails closed when the local endpoint cannot be confirme
   }
 });
 
+test("saveConnection rejects same-kind duplicate names while allowing other kinds and self edits", async () => {
+  const host = start();
+  try {
+    const mysqlPayload = (extra = {}) => ({
+      name: "信汇",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+      ...extra,
+    });
+    host.latest.request("saveConnection", mysqlPayload());
+    await waitFor(() => host.latest.connections.length === 1);
+    const first = host.latest.connections[0];
+
+    host.latest.request("saveConnection", mysqlPayload());
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /同名/);
+    assert.equal(host.latest.connections.length, 1);
+
+    host.latest.request("saveConnection", sshPayload(host, { name: "信汇" }));
+    await waitFor(() => host.latest.connections.length === 2);
+    const ssh = host.latest.connections.find((c) => c.kind === "ssh");
+    assert.equal(ssh.name, "信汇");
+
+    host.latest.request(
+      "saveConnection",
+      mysqlPayload({ id: first.id, name: "信汇", readOnly: true, dbPassword: "" })
+    );
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === first.id);
+      return c && c.readOnly === true;
+    });
+
+    host.latest.request("saveConnection", mysqlPayload({ name: "第二库", dbHost: "db2.local" }));
+    await waitFor(() => host.latest.connections.length === 3);
+    const second = host.latest.connections.find((c) => c.name === "第二库");
+    host.latest.request(
+      "saveConnection",
+      mysqlPayload({ id: second.id, name: " 信汇 ", dbPassword: "", dbHost: "db2.local" })
+    );
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /同名/);
+    assert.equal(host.latest.connections.find((c) => c.id === second.id).name, "第二库");
+    assert.equal(host.latest.connections.length, 3);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("saveConnection validates, chunks secrets, edits with blank secrets and deletes secrets", async () => {
   const host = start();
   try {

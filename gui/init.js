@@ -365,6 +365,21 @@ module.exports = plugin.defineWindow((ctx) => {
       rev.Fire();
       return;
     }
+    const duplicate = commands.findDuplicateConnectionName(
+      snap.connections || [],
+      payload,
+      form.editingId || ""
+    );
+    if (duplicate) {
+      form.error =
+        "同一类型下已存在同名连接：" +
+        (duplicate.name || duplicate.id) +
+        "（" +
+        duplicate.kind +
+        "），请修改名称";
+      rev.Fire();
+      return;
+    }
     if (!snap.secretsAvailable) {
       form.error = "系统凭据库不可用，无法保存密码或私钥。";
       rev.Fire();

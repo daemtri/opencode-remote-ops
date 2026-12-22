@@ -17,6 +17,7 @@ const {
   validateUser,
   validatePort,
   sshConfigPath,
+  findDuplicateConnectionName,
 } = commands;
 
 const sshConn = {
@@ -236,6 +237,20 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
   const dbSafe = sanitizeConnection({ ...pgConn, dbPassword: "secret" });
   assert.equal(dbSafe.dbPassword, undefined);
   assert.equal(dbSafe.sshTunnel, "c-ssh");
+});
+
+test("findDuplicateConnectionName detects same-kind duplicates ignoring case, whitespace and self", () => {
+  const list = [
+    { id: "c1", name: "信汇", kind: "ssh" },
+    { id: "c2", name: " prod ", kind: "mysql" },
+    { id: "c3", name: "Prod", kind: "postgres" },
+  ];
+  assert.equal(findDuplicateConnectionName(list, { name: " 信汇 ", kind: "ssh" }).id, "c1");
+  assert.equal(findDuplicateConnectionName(list, { name: "PROD", kind: "mysql" }).id, "c2");
+  assert.equal(findDuplicateConnectionName(list, { name: "信汇", kind: "mysql" }), null);
+  assert.equal(findDuplicateConnectionName(list, { name: "信汇", kind: "ssh" }, "c1"), null);
+  assert.equal(findDuplicateConnectionName([], { name: "x", kind: "ssh" }), null);
+  assert.equal(findDuplicateConnectionName(list, { name: "  ", kind: "ssh" }), null);
 });
 
 test("connectionTarget builds a short printable address", () => {

@@ -2324,6 +2324,18 @@ module.exports = plugin.defineApp((ctx) => {
       setNotice("error", "连接信息有误：" + validation.errors.join("；"));
       return;
     }
+    const duplicate = commands.findDuplicateConnectionName(readConnections(), p, existingId);
+    if (duplicate) {
+      setNotice(
+        "error",
+        "同一类型下已存在同名连接：" +
+          (duplicate.name || duplicate.id) +
+          "（" +
+          duplicate.kind +
+          "），请修改名称"
+      );
+      return;
+    }
     if (!secretsAvailable()) {
       setNotice("error", "系统凭据库不可用，无法保存密码或私钥。请检查系统凭据库后重试。");
       return;
