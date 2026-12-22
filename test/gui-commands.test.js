@@ -6,10 +6,6 @@ const {
   programFor,
   buildSshExecArgs,
   buildSshTunnelArgs,
-  buildMysqlArgs,
-  buildPsqlArgs,
-  buildMysqlEnv,
-  buildPsqlEnv,
   sanitizeConnection,
   connectionTarget,
   validateConnectionInput,
@@ -34,12 +30,10 @@ const sshConn = {
 
 const keyOpts = { keyPath: "/tmp/key", knownHostsPath: "/data/known_hosts", hasPassphrase: false };
 
-test("programFor picks platform-specific client names", () => {
+test("programFor picks platform-specific OpenSSH executable names", () => {
   assert.equal(programFor("ssh", "windows"), "ssh.exe");
-  assert.equal(programFor("mysql", "windows"), "mysql.exe");
-  assert.equal(programFor("psql", "windows"), "psql.exe");
   assert.equal(programFor("ssh", "linux"), "ssh");
-  assert.equal(programFor("psql", "darwin"), "psql");
+  assert.equal(programFor("ssh", "darwin"), "ssh");
 });
 
 test("buildSshExecArgs builds key auth arguments", () => {
@@ -151,57 +145,6 @@ const pgConn = {
   sshTunnel: "c-ssh",
 };
 
-test("buildMysqlArgs builds batch flags and env carries the password", () => {
-  assert.deepEqual(buildMysqlArgs(mysqlConn, "SELECT 1"), [
-    "--batch",
-    "--default-character-set=utf8mb4",
-    "--connect-timeout=10",
-    "-h",
-    "db.local",
-    "-P",
-    "3306",
-    "-u",
-    "app",
-    "-D",
-    "appdb",
-    "-e",
-    "SELECT 1",
-  ]);
-  assert.deepEqual(buildMysqlEnv("pw"), { MYSQL_PWD: "pw" });
-});
-
-test("buildPsqlArgs builds csv flags and env carries the password", () => {
-  assert.deepEqual(buildPsqlArgs(pgConn, "SELECT 1"), [
-    "-X",
-    "-q",
-    "--csv",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-h",
-    "pg.local",
-    "-p",
-    "5432",
-    "-U",
-    "reader",
-    "-d",
-    "analytics",
-    "-c",
-    "SELECT 1",
-  ]);
-  assert.deepEqual(buildPsqlEnv("pw"), {
-    PGPASSWORD: "pw",
-    PGCONNECT_TIMEOUT: "10",
-    PGCLIENTENCODING: "UTF8",
-  });
-});
-
-test("buildMysqlArgs and buildPsqlArgs reject bad connection fields", () => {
-  assert.throws(() => buildMysqlArgs({ ...mysqlConn, dbHost: "-evil" }, "SELECT 1"), /数据库主机/);
-  assert.throws(() => buildMysqlArgs({ ...mysqlConn, dbName: "bad db" }, "SELECT 1"), /数据库名/);
-  assert.throws(() => buildPsqlArgs({ ...pgConn, dbUser: "bad user" }, "SELECT 1"), /数据库用户/);
-  assert.throws(() => buildPsqlArgs({ ...pgConn, dbPort: 99999 }, "SELECT 1"), /端口/);
-});
-
 test("sanitizeConnection keeps only non-sensitive metadata", () => {
   const dirty = {
     ...sshConn,
@@ -224,7 +167,6 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
     username: "deploy",
     auth: "key",
     sshKeyChunks: 2,
-    driver: "auto",
     sshTunnel: "",
     dbHost: "",
     dbPort: 0,
@@ -330,43 +272,12 @@ test("validateConnectionInput validates new connections and blank secrets on edi
   assert.ok(noDbPassword.errors.some((e) => /密码/.test(e)));
 });
 
-test("sanitizeConnection defaults unknown driver values to auto", () => {
-  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "builtin" }).driver, "builtin");
-  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "cli" }).driver, "cli");
-  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "weird" }).driver, "auto");
-  assert.equal(sanitizeConnection({ id: "c", kind: "mysql" }).driver, "auto");
-  assert.equal(sanitizeConnection({ id: "c", kind: "ssh", driver: "cli" }).driver, "cli");
-});
-
-test("validateConnectionInput accepts only known database driver modes", () => {
-  const base = {
-    name: "app",
-    kind: "mysql",
-    dbHost: "db.local",
-    dbPort: "3306",
-    dbName: "app",
-    dbUser: "root",
-    dbPassword: "pw",
-    sshTunnel: "",
-  };
-  for (const driver of ["auto", "builtin", "cli", undefined]) {
-    const result = validateConnectionInput(
-      driver === undefined ? { ...base, driver: undefined } : { ...base, driver }
-    );
-    assert.equal(result.ok, true, String(driver) + ": " + result.errors.join("; "));
+test("sanitizeConnection ignores legacy driver fields", () => {
+  for (const driver of ["auto", "builtin", "cli", "weird", undefined]) {
+    const safe = sanitizeConnection({ id: "c", kind: "mysql", driver });
+    assert.equal(Object.prototype.hasOwnProperty.call(safe, "driver"), false, String(driver));
   }
-  const bogus = validateConnectionInput({ ...base, driver: "bogus" });
-  assert.equal(bogus.ok, false);
-  assert.ok(bogus.errors.some((e) => /执行引擎/.test(e)));
-  const ssh = validateConnectionInput({
-    name: "prod",
-    kind: "ssh",
-    host: "10.0.0.5",
-    port: "22",
-    username: "deploy",
-    auth: "key",
-    sshKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
-    driver: "bogus",
-  });
-  assert.equal(ssh.ok, true, ssh.errors.join("; "));
+  const legacy = sanitizeConnection({ id: "c", kind: "mysql", driver: "cli" });
+  assert.equal(legacy.kind, "mysql");
+  assert.equal(legacy.dbPort, 3306);
 });

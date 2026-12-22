@@ -1,5 +1,7 @@
 # 内置数据库驱动（Bun.SQL）+ 可选客户端安装 Implementation Plan
 
+> **历史文档（已废弃部分）**：2026-12-23 已彻底移除系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力；当前仅保留内置 `Bun.SQL` 驱动与相关 RPC。本文档中的 CLI 引擎、客户端安装、`driver` 字段与 `network` capability 任务均不再适用。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** MySQL / PostgreSQL 连接默认经 OpenCode server 半边的 Bun.SQL 内置驱动执行，保留并支持 mysql.exe / psql 切换；连接配置面板提供客户端状态与 Windows MySQL 客户端可选安装。

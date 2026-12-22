@@ -6,7 +6,7 @@ description = "SSH 与 MySQL/PostgreSQL 远程操作：系统钥匙串凭据、�
 license = "MIT"
 app = "app.js"
 entry = "init.js"
-capabilities = ["process", "network", "secrets", "server-rpc"]
+capabilities = ["process", "secrets", "server-rpc"]
 
 [[stores]]
 name = "connections"

@@ -589,7 +589,10 @@ test("connection form inside the manager creates, validates and edits connection
     assert.ok(findByText(dialogTree, "新建连接"));
     assert.ok(findByKey(dialogTree, "form-name"));
     assert.equal(host.dialogOpens.length, 1, "switching views must not reopen the dialog");
-    assert.ok(host.requests.some((r) => r.kind === "refreshClients"));
+    assert.equal(
+      host.requests.some((r) => r.kind === "refreshClients" || r.kind === "installClient"),
+      false
+    );
 
     // validation failure keeps the form and shows an error
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
@@ -745,38 +748,16 @@ test("connection form rejects same-kind duplicate names and allows other kinds",
   }
 });
 
-test("database form exposes driver choice, builtin/client status and optional MySQL install", async () => {
+test("database form shows built-in driver status without engine or client controls", async () => {
   const drivers = {
     checked: true,
     builtin: true,
     mysql: true,
-    postgres: true,
+    postgres: false,
     runtime: "bun",
     version: "1.4.4",
   };
-  const baseClients = {
-    mysql: {
-      available: false,
-      source: "none",
-      version: "",
-      path: "",
-      installable: true,
-      installing: false,
-      phase: "",
-      error: "",
-    },
-    postgres: {
-      available: false,
-      source: "none",
-      version: "",
-      path: "",
-      installable: false,
-      installing: false,
-      phase: "",
-      error: "",
-    },
-  };
-  const host = startWindow({ connections: [dbConnection], drivers, clients: baseClients });
+  const host = startWindow({ connections: [dbConnection], drivers });
   try {
     const dialog = host.dialogs["remote-ops-connections"];
     const tree = host.panel.render(view, panelProps);
@@ -784,100 +765,56 @@ test("database form exposes driver choice, builtin/client status and optional My
     let dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "c2-edit").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
-    assert.ok(host.requests.some((r) => r.kind === "refreshClients"));
-
-    const driverSelect = findByKey(dialogTree, "form-driver");
-    assert.ok(driverSelect);
-    assert.equal(driverSelect.props.value, "auto");
-    assert.deepEqual(
-      driverSelect.props.options.map((o) => o.value),
-      ["auto", "builtin", "cli"]
+    assert.equal(
+      host.requests.some((r) => r.kind === "refreshClients" || r.kind === "installClient"),
+      false
     );
+    assert.equal(findByKey(dialogTree, "form-driver"), null);
+    assert.equal(findByKey(dialogTree, "form-install-client"), null);
     assert.ok(findByText(dialogTree, "内置驱动：可用"));
     assert.equal(findByText(dialogTree, "Bun.SQL"), null);
-    assert.ok(findByText(dialogTree, "未检测到 mysql.exe"));
-    const installButton = findByKey(dialogTree, "form-install-client");
-    assert.ok(installButton);
-    assert.match(installButton.props.text, /安装 MySQL 客户端/);
-    installButton.props.onPress({ kind: "press" });
-    assert.ok(
-      host.requests.some((r) => r.kind === "installClient" && r.payload && r.payload.tool === "mysql")
-    );
+    assert.equal(findByText(dialogTree, "mysql.exe"), null);
 
-    driverSelect.props.onChange({ value: "builtin" });
-    dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
     const saves = host.requests.filter((r) => r.kind === "saveConnection");
     assert.equal(saves.length, 1);
     assert.equal(saves[0].payload.id, "c2");
-    assert.equal(saves[0].payload.driver, "builtin");
+    assert.equal(Object.prototype.hasOwnProperty.call(saves[0].payload, "driver"), false);
 
-    // Back on the list; reopen the edit form for live snapshot status updates.
+    // Reopen the edit form and verify live driver status updates.
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "c2-edit").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [dbConnection],
-        drivers,
-        clients: {
-          ...baseClients,
-          mysql: { ...baseClients.mysql, installing: true, phase: "downloading" },
-        },
+        drivers: { ...drivers, mysql: false },
       })
     );
     dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "正在下载 MySQL 客户端…"));
-    assert.equal(findByKey(dialogTree, "form-install-client"), null);
+    assert.ok(findByText(dialogTree, "内置驱动：不可用"));
 
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [dbConnection],
-        drivers,
-        clients: {
-          ...baseClients,
-          mysql: { ...baseClients.mysql, installing: false, error: "SHA-256 不匹配" },
-        },
+        drivers: { ...drivers, checked: false },
       })
     );
     dialogTree = dialog.render(view, {});
-    const clientError = findByKey(dialogTree, "form-client-error");
-    assert.ok(clientError);
-    assert.match(nodeText(clientError), /SHA-256/);
+    assert.ok(findByText(dialogTree, "内置驱动：检测中…"));
 
-    host.setSnapshot(
-      makeSnapshot(host, {
-        connections: [dbConnection],
-        drivers,
-        clients: {
-          ...baseClients,
-          mysql: {
-            ...baseClients.mysql,
-            available: true,
-            source: "managed",
-            version: "8.0.26",
-            path: "/data/plugin/clients/mysql/8.0.26/mysql.exe",
-          },
-        },
-      })
-    );
-    dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "（已安装）"));
-    assert.equal(findByKey(dialogTree, "form-install-client"), null);
-
-    // PostgreSQL form has no one-click install button and shows psql status.
+    // PostgreSQL uses the same built-in status with its own driver flag.
+    host.setSnapshot(makeSnapshot(host, { connections: [dbConnection], drivers }));
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
-    findPressableWithText(dialogTree, "SSH");
-    const kindSelect = findByKey(dialogTree, "form-kind");
-    kindSelect.props.onChange({ value: "postgres" });
+    findByKey(dialogTree, "form-kind").props.onChange({ value: "postgres" });
     dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-driver"), null);
     assert.equal(findByKey(dialogTree, "form-install-client"), null);
-    assert.ok(findByText(dialogTree, "未检测到 psql"));
-    assert.ok(findByKey(dialogTree, "form-driver"));
+    assert.ok(findByText(dialogTree, "内置驱动：不可用"));
   } finally {
     cleanupWindow(host);
   }

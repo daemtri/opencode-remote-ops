@@ -1,4 +1,4 @@
-// Pure builders/validators for client command lines and connection metadata.
+// Pure builders/validators for SSH command lines and connection metadata.
 
 function programFor(base, platform) {
   return platform === "windows" ? `${base}.exe` : base;
@@ -137,74 +137,6 @@ function buildSshTunnelArgs(conn, tunnel, opts = {}) {
   return args;
 }
 
-function buildMysqlArgs(conn, sql) {
-  const hostError = validateHost(conn.dbHost, "数据库主机");
-  if (hostError) throw new Error(hostError);
-  const port = resolvePort(conn.dbPort, 3306, "端口");
-  const userError = validateUser(conn.dbUser, "数据库用户");
-  if (userError) throw new Error(userError);
-  const dbError = validateUser(conn.dbName, "数据库名");
-  if (dbError) throw new Error(dbError);
-  const text = String(sql ?? "");
-  if (!text.trim()) throw new Error("SQL 不能为空");
-  return [
-    "--batch",
-    "--default-character-set=utf8mb4",
-    "--connect-timeout=10",
-    "-h",
-    String(conn.dbHost).trim(),
-    "-P",
-    port,
-    "-u",
-    String(conn.dbUser).trim(),
-    "-D",
-    String(conn.dbName).trim(),
-    "-e",
-    text,
-  ];
-}
-
-function buildMysqlEnv(password) {
-  return { MYSQL_PWD: String(password ?? "") };
-}
-
-function buildPsqlArgs(conn, sql) {
-  const hostError = validateHost(conn.dbHost, "数据库主机");
-  if (hostError) throw new Error(hostError);
-  const port = resolvePort(conn.dbPort, 5432, "端口");
-  const userError = validateUser(conn.dbUser, "数据库用户");
-  if (userError) throw new Error(userError);
-  const dbError = validateUser(conn.dbName, "数据库名");
-  if (dbError) throw new Error(dbError);
-  const text = String(sql ?? "");
-  if (!text.trim()) throw new Error("SQL 不能为空");
-  return [
-    "-X",
-    "-q",
-    "--csv",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-h",
-    String(conn.dbHost).trim(),
-    "-p",
-    port,
-    "-U",
-    String(conn.dbUser).trim(),
-    "-d",
-    String(conn.dbName).trim(),
-    "-c",
-    text,
-  ];
-}
-
-function buildPsqlEnv(password) {
-  return {
-    PGPASSWORD: String(password ?? ""),
-    PGCONNECT_TIMEOUT: "10",
-    PGCLIENTENCODING: "UTF8",
-  };
-}
-
 function sanitizeConnection(conn) {
   const c = conn || {};
   const kind = c.kind === "ssh" || c.kind === "mysql" || c.kind === "postgres" ? c.kind : String(c.kind ?? "");
@@ -222,7 +154,6 @@ function sanitizeConnection(conn) {
     username: isSsh ? String(c.username ?? "") : "",
     auth: isSsh ? (c.auth === "password" ? "password" : "key") : "",
     sshKeyChunks: isSsh ? Math.max(0, Math.floor(Number(c.sshKeyChunks) || 0)) : 0,
-    driver: c.driver === "builtin" || c.driver === "cli" ? c.driver : "auto",
     sshTunnel: isDb ? String(c.sshTunnel ?? "") : "",
     dbHost: isDb ? String(c.dbHost ?? "") : "",
     dbPort: isDb ? (Number.isInteger(dbPort) && dbPort > 0 ? dbPort : defaultPortFor(kind)) : 0,
@@ -304,14 +235,6 @@ function validateConnectionInput(input, existing = null) {
       }
     }
   } else {
-    if (
-      form.driver !== undefined &&
-      form.driver !== "auto" &&
-      form.driver !== "builtin" &&
-      form.driver !== "cli"
-    ) {
-      errors.push("数据库执行引擎必须是 auto、builtin 或 cli");
-    }
     const hostError = validateHost(form.dbHost, "数据库主机");
     if (hostError) errors.push(hostError);
     const port =
@@ -343,10 +266,6 @@ module.exports = {
   sshConfigPath,
   buildSshExecArgs,
   buildSshTunnelArgs,
-  buildMysqlArgs,
-  buildPsqlArgs,
-  buildMysqlEnv,
-  buildPsqlEnv,
   sanitizeConnection,
   findDuplicateConnectionName,
   connectionTarget,

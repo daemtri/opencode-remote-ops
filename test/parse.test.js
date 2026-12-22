@@ -1,42 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  parseMysqlBatch,
-  parsePsqlCsv,
-  truncateText,
-  formatDbResult,
-  formatExecResult,
-} from "../src/lib/parse.js";
-
-test("parseMysqlBatch reads the header and rows", () => {
-  const out = parseMysqlBatch("id\tname\n1\talice\n2\tbob\n");
-  assert.deepEqual(out.columns, ["id", "name"]);
-  assert.deepEqual(out.rows, [
-    ["1", "alice"],
-    ["2", "bob"],
-  ]);
-});
-
-test("parseMysqlBatch handles empty output and empty fields", () => {
-  assert.deepEqual(parseMysqlBatch(""), { columns: [], rows: [] });
-  const out = parseMysqlBatch("a\tb\tc\n1\t\t3\n");
-  assert.deepEqual(out.columns, ["a", "b", "c"]);
-  assert.deepEqual(out.rows, [["1", "", "3"]]);
-});
-
-test("parsePsqlCsv handles quotes, commas and newlines", () => {
-  const raw = 'id,name,note\n1,"alice, smith","say ""hi"""\n2,bob,"line1\nline2"\n';
-  const out = parsePsqlCsv(raw);
-  assert.deepEqual(out.columns, ["id", "name", "note"]);
-  assert.deepEqual(out.rows, [
-    ["1", "alice, smith", 'say "hi"'],
-    ["2", "bob", "line1\nline2"],
-  ]);
-});
-
-test("parsePsqlCsv handles empty output", () => {
-  assert.deepEqual(parsePsqlCsv(""), { columns: [], rows: [] });
-});
+import { truncateText, formatDbResult, formatExecResult } from "../src/lib/parse.js";
 
 test("truncateText caps text and marks truncation", () => {
   const short = truncateText("hello", 10);

@@ -4,12 +4,10 @@
 
 const plugin = require("@opencode/plugin");
 const commands = require("./lib/commands.js");
-const clientsLib = require("./lib/clients.js");
-const clientInstallLib = require("./lib/client-install.js");
 const secretsLib = require("./lib/secrets.js");
 const { redactSecrets } = require("./lib/redact.js");
 const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
-const { parseMysqlBatch, parsePsqlCsv, formatDbRows } = require("./lib/parse.js");
+const { formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
 
 const CONTRACT_ID = "remote-ops";
@@ -17,7 +15,6 @@ const RPC_ID = "remoteops";
 const POLL_INTERVAL_SEC = 0.3;
 const TUNNEL_PROBE_DEADLINE_MS = 8000;
 const SSH_CONNECT_TIMEOUT_SEC = 15;
-const DB_CONNECT_TIMEOUT_SEC = 10;
 const DB_PROBE_TIMEOUT_SEC = 5;
 const AUTO_CONNECT_TIMEOUT_MS = 30000;
 const MAX_CAPTURE_CHARS = 512 * 1024;
@@ -47,12 +44,6 @@ module.exports = plugin.defineApp((ctx) => {
   } catch (e) {
     Servers = null;
   }
-  let Http = null;
-  try {
-    Http = ctx.GetService("Http");
-  } catch (e) {
-    Http = null;
-  }
 
   const platform = App.Platform;
   const connectionsStore = Store.Value("connections", []);
@@ -67,13 +58,8 @@ module.exports = plugin.defineApp((ctx) => {
     runtime: "",
     version: "",
   };
-  const clientsState = {
-    mysql: newClientState("mysql"),
-    postgres: newClientState("postgres"),
-  };
   let driverStatusPromise = null;
   let driverStatusWarned = false;
-  let clientsRefreshChain = Promise.resolve();
 
   const runtime = new Map();
   const jobs = new Map();
@@ -197,19 +183,6 @@ module.exports = plugin.defineApp((ctx) => {
     return joinPath(App.PluginDataDir(), "known_hosts");
   }
 
-  function newClientState(tool) {
-    return {
-      available: false,
-      source: "none",
-      version: "",
-      path: "",
-      installable: clientsLib.supportsInstall(tool, platform),
-      installing: false,
-      phase: "",
-      error: "",
-    };
-  }
-
   function isSameMachineServer() {
     try {
       if (!Servers || typeof Servers.Endpoint !== "function") return false;
@@ -253,87 +226,6 @@ module.exports = plugin.defineApp((ctx) => {
   function ensureDriverStatus() {
     if (!driverStatusPromise) driverStatusPromise = refreshDriverStatus();
     return driverStatusPromise;
-  }
-
-  async function hasManagedClient(tool) {
-    if (tool !== "mysql") return false;
-    const rel = clientsLib.managedLicenseRel("mysql");
-    if (!rel) return false;
-    try {
-      const content = await App.ReadDataFileAsync(rel);
-      return content !== null && content !== undefined;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  async function resolveClientProgram(tool) {
-    if (
-      tool === "mysql" &&
-      clientsLib.supportsInstall("mysql", platform) &&
-      (await hasManagedClient("mysql"))
-    ) {
-      return clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform);
-    }
-    return commands.programFor(tool, platform);
-  }
-
-  async function probeSystemClient(tool) {
-    const program = commands.programFor(tool, platform);
-    try {
-      const out = await Process.RunAsync({ program, args: ["--version"], timeout: 5 });
-      const ok = out && out.ok === true && out.code === 0;
-      const text = ok ? String(out.stdout || "") + " " + String(out.stderr || "") : "";
-      const match = /(\d+\.\d+(?:\.\d+)?)/.exec(text);
-      if (match) return { available: true, source: "system", version: match[1], path: program };
-    } catch (e) {
-      // Missing client or failed probe: treated as not installed.
-    }
-    return { available: false, source: "none", version: "", path: "" };
-  }
-
-  async function doRefreshClients() {
-    const next = {
-      mysql: { ...clientsState.mysql },
-      postgres: { ...clientsState.postgres },
-    };
-    if (await hasManagedClient("mysql")) {
-      next.mysql.available = true;
-      next.mysql.source = "managed";
-      next.mysql.version = clientsLib.MYSQL_MANIFEST.version;
-      next.mysql.path = clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform);
-    } else {
-      const sys = await probeSystemClient("mysql");
-      next.mysql.available = sys.available;
-      next.mysql.source = sys.source;
-      next.mysql.version = sys.version;
-      next.mysql.path = sys.path;
-    }
-    const pg = await probeSystemClient("psql");
-    next.postgres.available = pg.available;
-    next.postgres.source = pg.source;
-    next.postgres.version = pg.version;
-    next.postgres.path = pg.path;
-    next.mysql.installable = clientsLib.supportsInstall("mysql", platform);
-    next.postgres.installable = clientsLib.supportsInstall("postgres", platform);
-    for (const tool of ["mysql", "postgres"]) {
-      next[tool].installing = clientsState[tool].installing === true;
-      next[tool].phase = clientsState[tool].phase || "";
-      next[tool].error = clientsState[tool].error || "";
-    }
-    clientsState.mysql = next.mysql;
-    clientsState.postgres = next.postgres;
-    bump(true);
-  }
-
-  function refreshClients() {
-    clientsRefreshChain = clientsRefreshChain
-      .catch(() => {})
-      .then(() => doRefreshClients())
-      .catch((e) => {
-        logWarn("[remote-ops] refreshClients failed: " + errorText(e));
-      });
-    return clientsRefreshChain;
   }
 
   async function ensureKnownHosts() {
@@ -428,10 +320,6 @@ module.exports = plugin.defineApp((ctx) => {
       pendingConfirms: confirms,
       settings: readSettings(),
       drivers: { ...drivers },
-      clients: {
-        mysql: { ...clientsState.mysql },
-        postgres: { ...clientsState.postgres },
-      },
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
       auditCount: readAudit().length,
@@ -546,7 +434,6 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   function missingClientMessage(tool, program, error) {
-    const hint = tool === "mysql" ? "，或在连接面板中安装 MySQL 客户端/切换到内置驱动" : "";
     return (
       "未找到或无法启动 " +
       tool +
@@ -556,9 +443,7 @@ module.exports = plugin.defineApp((ctx) => {
       (error || "未知错误") +
       "。请确认已安装 " +
       tool +
-      " 客户端并加入 PATH" +
-      hint +
-      "。"
+      " 客户端并加入 PATH。"
     );
   }
 
@@ -637,8 +522,6 @@ module.exports = plugin.defineApp((ctx) => {
       tunnelKeyRel: "",
       tunnelPort: 0,
       tunnelStderr: "",
-      driver: "",
-      program: "",
     };
   }
 
@@ -675,8 +558,6 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = null;
     rt.tunnelPort = 0;
     rt.tunnelStderr = "";
-    rt.driver = "";
-    rt.program = "";
   }
 
   function disconnectConnection(id, finalStatus, finalError) {
@@ -807,7 +688,6 @@ module.exports = plugin.defineApp((ctx) => {
         username: String(payload.username || "").trim(),
         auth,
         sshKeyChunks: auth === "key" ? Math.max(0, Number(sshKeyChunks) || 0) : 0,
-        driver: "auto",
       };
     }
     return {
@@ -817,7 +697,6 @@ module.exports = plugin.defineApp((ctx) => {
       dbName: String(payload.dbName || "").trim(),
       dbUser: String(payload.dbUser || "").trim(),
       sshTunnel: String(payload.sshTunnel || "").trim(),
-      driver: payload.driver === "builtin" || payload.driver === "cli" ? payload.driver : "auto",
     };
   }
 
@@ -994,8 +873,6 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = null;
     rt.tunnelPort = 0;
     rt.tunnelStderr = "";
-    rt.driver = "";
-    rt.program = "";
     rt.status = "error";
     rt.error = text;
     logWarn("[remote-ops] connect " + connId + " failed: " + text);
@@ -1083,70 +960,6 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  function buildDbArgs(conn, sql) {
-    return conn.kind === "postgres" ? commands.buildPsqlArgs(conn, sql) : commands.buildMysqlArgs(conn, sql);
-  }
-
-  function buildDbEnv(kind, password) {
-    return kind === "postgres" ? commands.buildPsqlEnv(password) : commands.buildMysqlEnv(password);
-  }
-
-  function dbToolName(kind) {
-    return kind === "postgres" ? "psql" : "mysql";
-  }
-
-  function dbProbeFailure(kind, program, out) {
-    const tool = dbToolName(kind);
-    if (out.error) return missingClientMessage(tool, program, out.error);
-    if (out.timedOut) return "数据库连接探测超时";
-    if (out.code !== 0) {
-      const detail = String(out.stderr || out.stdout || "").trim();
-      if (detail) return detail.slice(0, 600);
-      return "数据库连接失败（退出码 " + (out.code === undefined ? "?" : out.code) + "）";
-    }
-    return "";
-  }
-
-  async function probeTunnelDb(conn, rt, token, localPort, program) {
-    const effective = { ...conn, dbHost: "127.0.0.1", dbPort: localPort };
-    const deadline = System.Now() + TUNNEL_PROBE_DEADLINE_MS;
-    await task.wait(0.5);
-    let lastFailure = "";
-    let firstProbe = true;
-    while (runtimeIsCurrent(rt, token)) {
-      const remainingMs = deadline - System.Now();
-      if (!firstProbe && remainingMs <= 0) break;
-      firstProbe = false;
-      const probeTimeoutSec = Math.max(
-        1,
-        Math.min(DB_PROBE_TIMEOUT_SEC, Math.ceil(Math.max(remainingMs, 1000) / 1000))
-      );
-      const out = await runCaptured(
-        {
-          program,
-          args: buildDbArgs(effective, "SELECT 1"),
-          env: buildDbEnv(conn.kind, rt.secrets ? rt.secrets.dbPassword : ""),
-          timeout: probeTimeoutSec,
-          stderrFile: true,
-        },
-        (handle) => {
-          if (runtimeIsCurrent(rt, token)) rt.connectProc = handle;
-          else killHandle(handle);
-        }
-      );
-      if (rt.connectProc) rt.connectProc = null;
-      if (!runtimeIsCurrent(rt, token)) return;
-      const failure = dbProbeFailure(conn.kind, program, out);
-      if (!failure) return;
-      lastFailure = failure;
-      if (out.error) break;
-      if (System.Now() >= deadline) break;
-      await task.wait(0.5);
-    }
-    if (!runtimeIsCurrent(rt, token)) return;
-    throw new Error(lastFailure || "无法通过 SSH 隧道连接数据库");
-  }
-
   function onTunnelExited(conn, rt, token, tunnelProc, exit) {
     if (!runtimeIsCurrent(rt, token) || rt.tunnel !== tunnelProc) return;
     rt.tunnel = null;
@@ -1216,25 +1029,14 @@ module.exports = plugin.defineApp((ctx) => {
     return "插件已卸载";
   }
 
-  async function resolveDbEngine(conn) {
-    const mode = conn.driver === "builtin" || conn.driver === "cli" ? conn.driver : "auto";
-    const tool = dbToolName(conn.kind);
-    const kindKey = conn.kind === "postgres" ? "postgres" : "mysql";
-    if (mode === "cli") {
-      return { engine: "cli", program: await resolveClientProgram(tool) };
-    }
+  async function ensureBuiltinDbReady(conn) {
     await ensureDriverStatus();
-    const builtinReady = drivers.builtin === true && drivers[kindKey] === true && isSameMachineServer();
-    if (mode === "builtin") {
-      if (!builtinReady) {
-        throw new Error(
-          "内置驱动不可用（当前 OpenCode server 运行时未提供 Bun.SQL 或不是本机 server）；请切换为自动或系统客户端。"
-        );
-      }
-      return { engine: "builtin" };
+    const kindKey = conn.kind === "postgres" ? "postgres" : "mysql";
+    if (!(drivers.builtin === true && drivers[kindKey] === true && isSameMachineServer())) {
+      throw new Error(
+        "内置驱动不可用：当前 OpenCode server 不支持 Bun.SQL 或不是本机 server。"
+      );
     }
-    if (builtinReady) return { engine: "builtin" };
-    return { engine: "cli", program: await resolveClientProgram(tool) };
   }
 
   async function startDbTunnel(conn, rt, token) {
@@ -1370,71 +1172,26 @@ module.exports = plugin.defineApp((ctx) => {
 
   async function connectDb(conn, rt, token, secrets) {
     const defaultPort = conn.kind === "postgres" ? 5432 : 3306;
-    const selection = await resolveDbEngine(conn);
+    await ensureBuiltinDbReady(conn);
     if (!runtimeIsCurrent(rt, token)) return;
-    if (selection.engine === "builtin") {
-      let host = conn.dbHost;
-      let port = Number(conn.dbPort || defaultPort);
-      if (conn.sshTunnel) {
-        const localPort = await startDbTunnel(conn, rt, token);
-        if (!runtimeIsCurrent(rt, token)) return;
-        if (!localPort) return;
-        host = "127.0.0.1";
-        port = localPort;
-      }
-      try {
-        await probeBuiltinDb(conn, rt, token, secrets, host, port);
-      } catch (e) {
-        if (!runtimeIsCurrent(rt, token)) return;
-        const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
-        const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
-        throw new Error(errorText(e) + suffix);
-      }
-      if (!runtimeIsCurrent(rt, token)) return;
-      rt.driver = "builtin";
-      rt.program = "";
-      rt.status = "connected";
-      rt.error = "";
-      bump(true);
-      return;
-    }
-    const program = selection.program || commands.programFor(dbToolName(conn.kind), platform);
-    rt.driver = "cli";
-    rt.program = program;
+    let host = conn.dbHost;
+    let port = Number(conn.dbPort || defaultPort);
     if (conn.sshTunnel) {
       const localPort = await startDbTunnel(conn, rt, token);
       if (!runtimeIsCurrent(rt, token)) return;
       if (!localPort) return;
-      try {
-        await probeTunnelDb(conn, rt, token, localPort, program);
-      } catch (e) {
-        const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
-        const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
-        throw new Error(errorText(e) + suffix);
-      }
-      if (!runtimeIsCurrent(rt, token)) return;
-      rt.status = "connected";
-      rt.error = "";
-      bump(true);
-      return;
+      host = "127.0.0.1";
+      port = localPort;
     }
-    const out = await runCaptured(
-      {
-        program,
-        args: buildDbArgs(conn, "SELECT 1"),
-        env: buildDbEnv(conn.kind, secrets.dbPassword || ""),
-        timeout: DB_CONNECT_TIMEOUT_SEC,
-        stderrFile: true,
-      },
-      (handle) => {
-        if (runtimeIsCurrent(rt, token)) rt.connectProc = handle;
-        else killHandle(handle);
-      }
-    );
-    if (rt.connectProc) rt.connectProc = null;
+    try {
+      await probeBuiltinDb(conn, rt, token, secrets, host, port);
+    } catch (e) {
+      if (!runtimeIsCurrent(rt, token)) return;
+      const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
+      const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
+      throw new Error(errorText(e) + suffix);
+    }
     if (!runtimeIsCurrent(rt, token)) return;
-    const failure = dbProbeFailure(conn.kind, program, out);
-    if (failure) throw new Error(failure);
     rt.status = "connected";
     rt.error = "";
     bump(true);
@@ -1940,7 +1697,6 @@ module.exports = plugin.defineApp((ctx) => {
       });
       return;
     }
-    const tool = dbToolName(conn.kind);
     let sql = "";
     try {
       sql =
@@ -1995,252 +1751,127 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
-    if (rt.driver === "builtin") {
-      let effective = conn;
-      if (conn.sshTunnel) {
-        if (!rt.tunnel || !rt.tunnelPort) {
-          const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
-          op.status = "error";
-          op.error = msg;
-          await finalizeJob(job, {
-            status: "error",
-            exitCode: null,
-            error: msg,
-            result: dbErrorResult(job, msg, null, op, { sql }),
-          });
-          return;
-        }
-        effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
-      }
-      const requestId = "db-" + job.id + "-" + safeRandomId().slice(0, 8);
-      job.builtinRequestId = requestId;
-      let res;
-      try {
-        res = await rpcCall(
-          "dbRun",
-          {
-            requestId,
-            kind: conn.kind,
-            host: effective.dbHost,
-            port: Number(effective.dbPort || (conn.kind === "postgres" ? 5432 : 3306)),
-            username: conn.dbUser,
-            password: rt.secrets.dbPassword || "",
-            database: conn.dbName,
-            sql,
-            timeoutSec,
-            maxRows:
-              job.action === "db_schema"
-                ? 200
-                : Math.min(200, Math.max(1, Number(job.payload.maxRows) || 200)),
-          },
-          job.dir,
-          timeoutSec + 30
-        );
-      } catch (e) {
-        if (job.cancelRequested) {
-          await finalizeCancelled(job, sql);
-        } else {
-          const msg = errorText(e);
-          op.status = "error";
-          op.error = msg;
-          await finalizeJob(job, {
-            status: "error",
-            exitCode: null,
-            error: msg,
-            result: dbErrorResult(job, msg, null, op, { sql }),
-          });
-        }
-        return;
-      } finally {
-        if (job.builtinRequestId === requestId) job.builtinRequestId = "";
-      }
-      if (job.cancelRequested || (res && res.cancelled === true)) {
-        await finalizeCancelled(job, sql);
-        return;
-      }
-      const r = res && typeof res === "object" ? res : {};
-      if (r.timedOut === true) {
-        await finalizeJob(job, {
-          status: "timeout",
-          exitCode: null,
-          error: "",
-          result: {
-            sql,
-            columns: [],
-            rows: [],
-            exitCode: null,
-            stderr: "",
-            timedOut: true,
-            cancelled: false,
-            error: "",
-          },
-        });
-        return;
-      }
-      if (r.error) {
-        const msg = String(r.error);
+    let effective = conn;
+    if (conn.sshTunnel) {
+      if (!rt.tunnel || !rt.tunnelPort) {
+        const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
         op.status = "error";
         op.error = msg;
         await finalizeJob(job, {
           status: "error",
           exitCode: null,
           error: msg,
-          result: {
-            sql,
-            columns: [],
-            rows: [],
-            exitCode: null,
-            stderr: "",
-            timedOut: false,
-            cancelled: false,
-            error: msg,
-          },
+          result: dbErrorResult(job, msg, null, op, { sql }),
         });
         return;
       }
-      const columns = Array.isArray(r.columns) ? r.columns.map(String) : [];
-      const rows = Array.isArray(r.rows) ? r.rows : [];
-      op.stdout = appendCapped("", formatDbRows(columns, rows));
+      effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
+    }
+    const requestId = "db-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinRequestId = requestId;
+    let res;
+    try {
+      res = await rpcCall(
+        "dbRun",
+        {
+          requestId,
+          kind: conn.kind,
+          host: effective.dbHost,
+          port: Number(effective.dbPort || (conn.kind === "postgres" ? 5432 : 3306)),
+          username: conn.dbUser,
+          password: rt.secrets.dbPassword || "",
+          database: conn.dbName,
+          sql,
+          timeoutSec,
+          maxRows:
+            job.action === "db_schema"
+              ? 200
+              : Math.min(200, Math.max(1, Number(job.payload.maxRows) || 200)),
+        },
+        job.dir,
+        timeoutSec + 30
+      );
+    } catch (e) {
+      if (job.cancelRequested) {
+        await finalizeCancelled(job, sql);
+      } else {
+        const msg = errorText(e);
+        op.status = "error";
+        op.error = msg;
+        await finalizeJob(job, {
+          status: "error",
+          exitCode: null,
+          error: msg,
+          result: dbErrorResult(job, msg, null, op, { sql }),
+        });
+      }
+      return;
+    } finally {
+      if (job.builtinRequestId === requestId) job.builtinRequestId = "";
+    }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job, sql);
+      return;
+    }
+    const r = res && typeof res === "object" ? res : {};
+    if (r.timedOut === true) {
       await finalizeJob(job, {
-        status: "ok",
-        exitCode: 0,
+        status: "timeout",
+        exitCode: null,
         error: "",
         result: {
           sql,
-          columns,
-          rows,
-          exitCode: 0,
+          columns: [],
+          rows: [],
+          exitCode: null,
           stderr: "",
-          timedOut: false,
+          timedOut: true,
           cancelled: false,
           error: "",
-          ...(r.truncated === true ? { truncated: true } : {}),
         },
       });
       return;
     }
-    const program = rt.program || commands.programFor(tool, platform);
-    let handle = null;
-    try {
-      let effective = conn;
-      if (conn.sshTunnel) {
-        if (!rt.tunnel || !rt.tunnelPort) {
-          throw new Error("SSH 隧道未运行，请重新连接该数据库连接。");
-        }
-        effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
-      }
-      const args = buildDbArgs(effective, sql);
-      const env = buildDbEnv(conn.kind, rt.secrets.dbPassword || "");
-      try {
-        handle = Process.Spawn({ program, args, env, timeout: timeoutSec, stderrFile: true });
-      } catch (e) {
-        throw new Error(missingClientMessage(tool, program, errorText(e)));
-      }
-      job.handle = handle;
-      if (job.cancelRequested) killHandle(handle);
-      handle.Output.Connect((stream, text) => {
-        if (stream === "stderr") op.stderr = appendCapped(op.stderr, String(text));
-        else op.stdout = appendCapped(op.stdout, String(text));
-        publishSoon();
-      });
-      let exit;
-      try {
-        exit = await handle.WaitAsync();
-      } catch (e) {
-        exit = { error: errorText(e), timedOut: false, killed: true };
-      }
-      if (job.handle === handle) job.handle = null;
-      const e = exit || {};
-      const cancelled = job.cancelRequested === true;
-      const timedOut = e.timedOut === true && !cancelled;
-      let errorMsg = "";
-      if (e.error) errorMsg = missingClientMessage(tool, program, e.error);
-      if (job.cancelReason) errorMsg = job.cancelReason;
-      const exitCode = e.code !== undefined && e.code !== null ? e.code : null;
-      const durationMs = Math.max(0, System.Now() - op.startedAt);
-      let status;
-      if (cancelled) status = "cancelled";
-      else if (timedOut) status = "timeout";
-      else if (e.error) status = "error";
-      else if (exitCode === 0) status = "ok";
-      else status = "error";
-      let result;
-      if (status === "ok") {
-        const parsed =
-          conn.kind === "postgres" ? parsePsqlCsv(op.stdout) : parseMysqlBatch(op.stdout);
-        result = {
-          sql,
-          columns: parsed.columns,
-          rows: parsed.rows,
-          exitCode: exitCode === null ? 0 : exitCode,
-          stderr: op.stderr,
-          timedOut: false,
-          cancelled: false,
-          error: "",
-        };
-      } else if (cancelled) {
-        result = {
-          sql,
-          columns: [],
-          rows: [],
-          exitCode,
-          stderr: op.stderr,
-          timedOut: false,
-          cancelled: true,
-          error: job.cancelReason && job.cancelReason !== "已取消" ? job.cancelReason : "",
-        };
-      } else if (timedOut) {
-        result = {
-          sql,
-          columns: [],
-          rows: [],
-          exitCode,
-          stderr: op.stderr,
-          timedOut: true,
-          cancelled: false,
-          error: "",
-        };
-      } else {
-        result = {
-          sql,
-          columns: [],
-          rows: [],
-          exitCode,
-          stderr: op.stderr,
-          timedOut: false,
-          cancelled: false,
-          error: errorMsg,
-        };
-      }
-      const auditError =
-        job.cancelReason && cancelled
-          ? job.cancelReason
-          : errorMsg ||
-            (status === "timeout"
-              ? "执行超时"
-              : status === "error"
-                ? String(op.stderr || "").trim().slice(0, 500)
-                : "");
-      await finalizeJob(job, { status, exitCode, error: auditError, result });
-    } catch (e) {
-      const msg = errorText(e);
-      const cancelled = job.cancelRequested === true;
-      const reason =
-        cancelled && job.cancelReason
-          ? job.cancelReason
-          : msg;
+    if (r.error) {
+      const msg = String(r.error);
+      op.status = "error";
+      op.error = msg;
       await finalizeJob(job, {
-        status: cancelled ? "cancelled" : "error",
+        status: "error",
         exitCode: null,
-        error: reason,
-        result: dbErrorResult(job, cancelled && job.cancelReason === "已取消" ? "" : reason, null, op, {
-          cancelled,
+        error: msg,
+        result: {
           sql,
-        }),
+          columns: [],
+          rows: [],
+          exitCode: null,
+          stderr: "",
+          timedOut: false,
+          cancelled: false,
+          error: msg,
+        },
       });
-    } finally {
-      if (job.handle === handle) job.handle = null;
+      return;
     }
+    const columns = Array.isArray(r.columns) ? r.columns.map(String) : [];
+    const rows = Array.isArray(r.rows) ? r.rows : [];
+    op.stdout = appendCapped("", formatDbRows(columns, rows));
+    await finalizeJob(job, {
+      status: "ok",
+      exitCode: 0,
+      error: "",
+      result: {
+        sql,
+        columns,
+        rows,
+        exitCode: 0,
+        stderr: "",
+        timedOut: false,
+        cancelled: false,
+        error: "",
+        ...(r.truncated === true ? { truncated: true } : {}),
+      },
+    });
   }
 
   function cancelJob(id, reason) {
@@ -2394,80 +2025,6 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
-  function handleInstallClient(payload) {
-    const p = payload && typeof payload === "object" ? payload : {};
-    const tool = String(p.tool || "");
-    if (tool !== "mysql" || !clientsLib.supportsInstall(tool, platform)) {
-      setNotice(
-        "error",
-        "当前平台仅支持一键安装 MySQL 客户端；PostgreSQL 请使用内置驱动或手动安装 psql。"
-      );
-      return;
-    }
-    if (clientsState.mysql.installing === true) return;
-    if (!Http || typeof Http.FetchAsync !== "function") {
-      clientsState.mysql = {
-        ...clientsState.mysql,
-        installing: false,
-        phase: "",
-        error: "缺少网络权限（network），无法下载客户端安装包",
-      };
-      bump(true);
-      return;
-    }
-    const manifest = clientsLib.getManifest("mysql");
-    clientsState.mysql = {
-      ...clientsState.mysql,
-      installing: true,
-      phase: "downloading",
-      error: "",
-    };
-    bump(true);
-    task.spawn(async () => {
-      let result;
-      try {
-        result = await clientInstallLib.installClientPackage({
-          manifest,
-          platform,
-          Http,
-          App,
-          Process,
-          onPhase: (phase) => {
-            if (clientsState.mysql.installing) {
-              clientsState.mysql.phase = phase;
-              bump(true);
-            }
-          },
-        });
-      } catch (e) {
-        result = { ok: false, error: errorText(e) };
-      }
-      if (result && result.ok === true) {
-        clientsState.mysql = {
-          available: true,
-          source: "managed",
-          version: manifest.version,
-          path: clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform),
-          installable: clientsLib.supportsInstall("mysql", platform),
-          installing: false,
-          phase: "",
-          error: "",
-        };
-        bump(true);
-      } else {
-        const message = redactSecrets(String((result && result.error) || "安装客户端失败")).slice(0, 600);
-        clientsState.mysql = {
-          ...clientsState.mysql,
-          installing: false,
-          phase: "",
-          error: message,
-        };
-        logWarn("[remote-ops] install mysql client failed: " + message);
-        bump(true);
-      }
-    });
-  }
-
   function handleUpdateSettings(payload) {
     const current = readSettings();
     const p = payload && typeof payload === "object" ? payload : {};
@@ -2513,12 +2070,6 @@ module.exports = plugin.defineApp((ctx) => {
       } else if (kind === "clearNotice") {
         notice = null;
         bump(true);
-      } else if (kind === "refreshClients") {
-        task.spawn(async () => {
-          await refreshClients();
-        });
-      } else if (kind === "installClient") {
-        handleInstallClient(p);
       } else {
         logWarn("[remote-ops] unknown contract request: " + String(kind));
       }
@@ -2645,7 +2196,6 @@ module.exports = plugin.defineApp((ctx) => {
   knownHostsReady = ensureKnownHosts();
   publishNow();
   ensureDriverStatus();
-  refreshClients();
 
   task.spawn(async () => {
     while (!disposed) {
