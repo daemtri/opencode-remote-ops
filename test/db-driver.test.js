@@ -92,28 +92,33 @@ const VALID_INPUT = {
   timeoutSec: 5,
 };
 
-test("detectBuiltin reports Bun.SQL availability", () => {
+test("detectBuiltin reports Bun.SQL and Bun.RedisClient availability", () => {
   assert.deepEqual(detectBuiltin({}), {
     builtin: false,
     mysql: false,
     postgres: false,
+    redis: false,
     runtime: "node",
     version: "",
   });
-  assert.deepEqual(detectBuiltin({ Bun: { SQL: function () {}, version: "1.4.5" } }), {
+  assert.deepEqual(detectBuiltin({ Bun: { SQL: function () {}, RedisClient: function () {}, version: "1.4.5" } }), {
     builtin: true,
     mysql: true,
     postgres: true,
+    redis: true,
     runtime: "bun",
     version: "1.4.5",
   });
+  assert.equal(detectBuiltin({ Bun: { SQL: function () {}, version: "1.4.5" } }).redis, false);
   assert.deepEqual(detectBuiltin({ Bun: { version: "1.4.5" } }), {
     builtin: false,
     mysql: false,
     postgres: false,
+    redis: false,
     runtime: "bun",
     version: "1.4.5",
   });
+  assert.equal(detectBuiltin({ Bun: { RedisClient: function () {}, version: "1.4.5" } }).redis, true);
 });
 
 test("buildSqlUrl encodes credentials and IPv6 hosts", () => {

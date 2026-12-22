@@ -72,3 +72,29 @@ export function formatExecResult(result, { maxChars = 65536 } = {}) {
   const capped = capText(lines.join("\n"), maxChars);
   return { text: capped.text, truncated: capped.truncated };
 }
+
+function redisArgText(arg) {
+  const text = String(arg ?? "");
+  if (text && !/[\s"\\\x00-\x1f\x7f]/.test(text)) return text;
+  return JSON.stringify(text);
+}
+
+export function formatRedisResult({
+  args,
+  resultText,
+  truncated: inputTruncated = false,
+  maxChars = 65536,
+}) {
+  const list = Array.isArray(args) ? args : [];
+  let truncated = inputTruncated === true;
+  const lines = [`command: ${list.map(redisArgText).join(" ")}`];
+  const value =
+    resultText === undefined || resultText === null || resultText === ""
+      ? "(nil)"
+      : String(resultText);
+  lines.push(`result: ${value}`);
+  if (truncated) lines.push("… (output truncated)");
+  const capped = capText(lines.join("\n"), maxChars);
+  if (capped.truncated) truncated = true;
+  return { text: capped.text, truncated };
+}

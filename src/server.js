@@ -5,7 +5,8 @@
 import { classifyCommand, classifySql } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
-import { formatDbResult, formatExecResult } from "./lib/parse.js";
+import { formatDbResult, formatExecResult, formatRedisResult } from "./lib/parse.js";
+import { createRedisDriver } from "./lib/redis-driver.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const MAX_SSH_TIMEOUT_SEC = 3600;
@@ -17,6 +18,8 @@ const MAX_DB_REQUEST_ID_CHARS = 128;
 const MAX_DB_HOST_CHARS = 255;
 const MAX_DB_IDENT_CHARS = 128;
 const MAX_DB_SQL_CHARS = 512 * 1024;
+const MAX_REDIS_ARGS = 256;
+const MAX_REDIS_ARGS_CHARS = 64 * 1024;
 
 export const rpcDefinition = {
   id: "remoteops",
@@ -89,10 +92,11 @@ export const rpcDefinition = {
           builtin: { type: "boolean" },
           mysql: { type: "boolean" },
           postgres: { type: "boolean" },
+          redis: { type: "boolean" },
           runtime: { type: "string" },
           version: { type: "string" },
         },
-        required: ["builtin", "mysql", "postgres", "runtime", "version"],
+        required: ["builtin", "mysql", "postgres", "redis", "runtime", "version"],
         additionalProperties: false,
       },
     },
@@ -157,6 +161,62 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    redisRun: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          host: { type: "string" },
+          port: { type: "integer" },
+          username: { type: "string" },
+          password: { type: "string" },
+          database: { type: "string" },
+          args: { type: "array", items: { type: "string" } },
+          timeoutSec: { type: "integer" },
+        },
+        required: [
+          "requestId",
+          "host",
+          "port",
+          "username",
+          "password",
+          "database",
+          "args",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          resultText: { type: "string" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+          truncated: { type: "boolean" },
+        },
+        required: ["resultText", "error", "cancelled", "timedOut"],
+        additionalProperties: false,
+      },
+    },
+    redisCancel: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+        },
+        required: ["requestId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {
     changed: {
@@ -180,6 +240,79 @@ function invalidDbResult(detail) {
     error: "参数无效：" + detail,
     cancelled: false,
     timedOut: false,
+  };
+}
+
+function invalidRedisResult(detail) {
+  return {
+    resultText: "",
+    error: "参数无效：" + detail,
+    cancelled: false,
+    timedOut: false,
+  };
+}
+
+function validateRedisRunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+  if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
+    return { ok: false, error: "requestId 不能为空且不能超过 128 个字符" };
+  }
+  const host = typeof data.host === "string" ? data.host.trim() : "";
+  if (!host || host.length > MAX_DB_HOST_CHARS) {
+    return { ok: false, error: "host 不能为空且不能超过 255 个字符" };
+  }
+  const port = data.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, error: "port 必须是 1..65535 的整数" };
+  }
+  const username = typeof data.username === "string" ? data.username.trim() : "";
+  if (username.length > MAX_DB_IDENT_CHARS) {
+    return { ok: false, error: "username 不能超过 128 个字符" };
+  }
+  if (/[\x00-\x1f\x7f]/.test(username)) {
+    return { ok: false, error: "username 不能包含控制字符" };
+  }
+  if (typeof data.password !== "string") {
+    return { ok: false, error: "password 必须是字符串" };
+  }
+  const databaseRaw = typeof data.database === "string" ? data.database.trim() : "";
+  const database = databaseRaw || "0";
+  if (!/^\d+$/.test(database) || Number(database) < 0 || Number(database) > 65535) {
+    return { ok: false, error: "database 必须是 0..65535 的十进制整数字符串" };
+  }
+  if (!Array.isArray(data.args) || data.args.length < 1 || data.args.length > MAX_REDIS_ARGS) {
+    return { ok: false, error: `args 必须包含 1..${MAX_REDIS_ARGS} 项` };
+  }
+  if (!data.args.every((item) => typeof item === "string")) {
+    return { ok: false, error: "args 每一项都必须是字符串" };
+  }
+  const command = data.args[0].trim();
+  if (!command) return { ok: false, error: "命令名不能为空" };
+  if (/[\x00-\x20\x7f]/.test(command)) {
+    return { ok: false, error: "命令名不能包含空白或控制字符" };
+  }
+  let totalChars = 0;
+  for (const item of data.args) totalChars += item.length;
+  if (totalChars > MAX_REDIS_ARGS_CHARS) {
+    return { ok: false, error: "args 总长度不能超过 64K 字符" };
+  }
+  const timeoutSec = data.timeoutSec;
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+    return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
+  }
+  return {
+    ok: true,
+    value: {
+      requestId,
+      host,
+      port,
+      username,
+      password: data.password,
+      database,
+      args: data.args.slice(),
+      timeoutSec,
+    },
   };
 }
 
@@ -386,6 +519,7 @@ export async function createRemoteOps(ctx, options = {}) {
 
   const store = createJobStore();
   const dbDriver = options.dbDriver || createDbDriver();
+  const redisDriver = options.redisDriver || createRedisDriver();
   const jobProgress = new Map();
   let rpcRegistration = null;
   let toolRegistration = null;
@@ -500,6 +634,40 @@ export async function createRemoteOps(ctx, options = {}) {
       if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) return { ok: false };
       try {
         return { ok: dbDriver.cancelQuery(requestId) === true };
+      } catch {
+        return { ok: false };
+      }
+    },
+    async redisRun(input) {
+      const validation = validateRedisRunInput(input);
+      if (!validation.ok) return invalidRedisResult(validation.error);
+      try {
+        const result = await redisDriver.runCommand(validation.value);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        const output = {
+          resultText: typeof r.resultText === "string" ? r.resultText : "",
+          error: typeof r.error === "string" ? r.error : "",
+          cancelled: r.cancelled === true,
+          timedOut: r.timedOut === true,
+        };
+        if (r.truncated === true) output.truncated = true;
+        return output;
+      } catch (e) {
+        const message = "Redis 命令执行失败：" + (e && e.message ? e.message : String(e));
+        return {
+          resultText: "",
+          error: redactError(message, validation.value.password),
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+    },
+    async redisCancel(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) return { ok: false };
+      try {
+        return { ok: redisDriver.cancelCommand(requestId) === true };
       } catch {
         return { ok: false };
       }
@@ -684,6 +852,11 @@ export async function createRemoteOps(ctx, options = {}) {
       dbDriver.cancelAll();
     } catch {
       // Best-effort cancellation of in-flight built-in queries.
+    }
+    try {
+      redisDriver.cancelAll();
+    } catch {
+      // Best-effort cancellation of in-flight Redis commands.
     }
     try {
       if (rpcRegistration && typeof rpcRegistration.dispose === "function") {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { truncateText, formatDbResult, formatExecResult } from "../src/lib/parse.js";
+import { truncateText, formatDbResult, formatExecResult, formatRedisResult } from "../src/lib/parse.js";
 
 test("truncateText caps text and marks truncation", () => {
   const short = truncateText("hello", 10);
@@ -65,4 +65,20 @@ test("formatExecResult reports timeouts and cancellation", () => {
   assert.match(timedOut.text, /timed out/i);
   const cancelled = formatExecResult({ cancelled: true, stdout: "", stderr: "", durationMs: 5 });
   assert.match(cancelled.text, /cancelled/i);
+});
+
+test("formatRedisResult renders command, result and truncation", () => {
+  const out = formatRedisResult({ args: ["GET", "user:1"], resultText: '"alice"' });
+  assert.equal(out.text, 'command: GET user:1\nresult: "alice"');
+  assert.equal(out.truncated, false);
+  const spaced = formatRedisResult({ args: ["SET", "k", "hello world"], resultText: '"OK"' });
+  assert.equal(spaced.text, 'command: SET k "hello world"\nresult: "OK"');
+  const nil = formatRedisResult({ args: ["GET", "k"], resultText: "(nil)" });
+  assert.equal(nil.text.includes("(nil)"), true);
+  const truncated = formatRedisResult({ args: ["GET", "k"], resultText: '"x"', truncated: true });
+  assert.match(truncated.text, /truncated/i);
+  assert.equal(truncated.truncated, true);
+  const capped = formatRedisResult({ args: ["GET", "k"], resultText: "x".repeat(500), maxChars: 80 });
+  assert.equal(capped.truncated, true);
+  assert.ok(capped.text.length <= 80);
 });

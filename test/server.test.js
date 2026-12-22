@@ -79,6 +79,8 @@ test("setup registers four tools and the remoteops RPC", async () => {
     "driverStatus",
     "finish",
     "poll",
+    "redisCancel",
+    "redisRun",
   ]);
   assert.ok(rpc.definition.events.changed);
   assert.equal(rpc.definition, rpcDefinition);
@@ -413,6 +415,7 @@ test("driverStatus returns the injected driver status", async () => {
     builtin: true,
     mysql: true,
     postgres: true,
+    redis: true,
     runtime: "bun",
     version: "1.4.4",
   };
@@ -689,4 +692,158 @@ test("dbRun catch path redacts the database password", async () => {
   assert.match(result.error, /\[REDACTED\]/);
   assert.ok(!result.error.includes("secret-pw"));
   await cleanup();
+});
+
+test("redisRun validates input without calling the Redis driver", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let calls = 0;
+  const fakeRedis = {
+    runCommand: async () => {
+      calls += 1;
+      return {};
+    },
+    cancelCommand: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { redisDriver: fakeRedis });
+  const base = {
+    requestId: "r1",
+    host: "redis.local",
+    port: 6379,
+    username: "",
+    password: "",
+    database: "0",
+    args: ["GET", "k"],
+    timeoutSec: 5,
+  };
+  const invalids = [
+    {},
+    { ...base, requestId: "" },
+    { ...base, requestId: "x".repeat(129) },
+    { ...base, host: "" },
+    { ...base, host: "x".repeat(256) },
+    { ...base, port: 0 },
+    { ...base, port: 70000 },
+    { ...base, username: "x".repeat(129) },
+    { ...base, password: 123 },
+    { ...base, database: "x" },
+    { ...base, database: "70000" },
+    { ...base, args: [] },
+    { ...base, args: "GET" },
+    { ...base, args: ["GET", 1] },
+    { ...base, args: ["   "] },
+    { ...base, args: ["GE T"] },
+    { ...base, args: ["GET", "x".repeat(70000)] },
+    { ...base, timeoutSec: 0 },
+    { ...base, timeoutSec: 3601 },
+  ];
+  for (const input of invalids) {
+    const result = await rpc.handlers.redisRun(input, {});
+    assert.match(result.error, /参数无效/, JSON.stringify(input));
+    assert.equal(result.resultText, "");
+    assert.equal(result.cancelled, false);
+    assert.equal(result.timedOut, false);
+  }
+  assert.equal(calls, 0);
+
+  const definition = rpc.definition.methods.redisRun;
+  assert.equal(definition.input.additionalProperties, false);
+  assert.equal(definition.output.additionalProperties, false);
+  const cancelDef = rpc.definition.methods.redisCancel;
+  assert.equal(cancelDef.input.additionalProperties, false);
+  assert.equal(cancelDef.output.additionalProperties, false);
+  await cleanup();
+});
+
+test("redisRun delegates valid commands, defaults database and returns driver results", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const fakeResult = {
+    resultText: '"v"',
+    error: "",
+    cancelled: false,
+    timedOut: false,
+    truncated: true,
+  };
+  const fakeRedis = {
+    runCommand: async (input) => {
+      calls.push(input);
+      return fakeResult;
+    },
+    cancelCommand: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { redisDriver: fakeRedis });
+  const input = {
+    requestId: "r1",
+    host: "redis.local",
+    port: 6379,
+    username: "acl",
+    password: "secret-pw",
+    database: "2",
+    args: ["GET", "k"],
+    timeoutSec: 10,
+  };
+  const result = await rpc.handlers.redisRun(input, {});
+  assert.deepEqual(result, fakeResult);
+  assert.deepEqual(calls[0], input);
+
+  const emptyDb = await rpc.handlers.redisRun({ ...input, requestId: "r2", database: "" }, {});
+  assert.equal(emptyDb.error, "");
+  assert.equal(calls[1].database, "0");
+  await cleanup();
+});
+
+test("redisRun catch path redacts the Redis password", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const fakeRedis = {
+    runCommand: async () => {
+      throw new Error("boom redis://u:secret-pw@redis.local:6379/0 password=secret-pw");
+    },
+    cancelCommand: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { redisDriver: fakeRedis });
+  const result = await rpc.handlers.redisRun(
+    {
+      requestId: "r1",
+      host: "redis.local",
+      port: 6379,
+      username: "u",
+      password: "secret-pw",
+      database: "0",
+      args: ["PING"],
+      timeoutSec: 5,
+    },
+    {}
+  );
+  assert.match(result.error, /\[REDACTED\]/);
+  assert.ok(!result.error.includes("secret-pw"));
+  assert.equal(result.resultText, "");
+  await cleanup();
+});
+
+test("redisCancel reports whether a command was cancelled and cleanup cancels all", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cancelledIds = [];
+  let cancelAllCount = 0;
+  const fakeRedis = {
+    runCommand: async () => ({}),
+    cancelCommand: (id) => {
+      cancelledIds.push(id);
+      return id === "r1";
+    },
+    cancelAll: () => {
+      cancelAllCount += 1;
+      return 0;
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { redisDriver: fakeRedis });
+  assert.deepEqual(await rpc.handlers.redisCancel({ requestId: "r1" }, {}), { ok: true });
+  assert.deepEqual(await rpc.handlers.redisCancel({ requestId: "missing" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.redisCancel({ requestId: "" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.redisCancel({}, {}), { ok: false });
+  assert.deepEqual(cancelledIds, ["r1", "missing"]);
+  await cleanup();
+  assert.equal(cancelAllCount, 1);
 });
