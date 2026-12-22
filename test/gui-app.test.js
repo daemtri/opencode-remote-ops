@@ -77,7 +77,16 @@ function createHost(options = {}) {
     tunnels: [],
     listeners: [],
     storeValues: {},
-    rpc: { incoming: [], cancelSet: new Set(), finishCalls: [], pollCalls: [], calls: [] },
+    rpc: {
+      incoming: [],
+      cancelSet: new Set(),
+      finishCalls: [],
+      pollCalls: [],
+      calls: [],
+      dbCancelCalls: [],
+      dbRunHandler: null,
+      dbCancelHandler: null,
+    },
     driverStatusResponse: options.driverStatusResponse
       ? clone(options.driverStatusResponse)
       : { builtin: false, mysql: false, postgres: false, runtime: "node", version: "" },
@@ -365,6 +374,28 @@ function createHost(options = {}) {
         const output = clone(host.driverStatusResponse);
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
+      if (method === "dbRun") {
+        const output =
+          typeof host.rpc.dbRunHandler === "function"
+            ? await host.rpc.dbRunHandler(input, opts, host)
+            : {
+                columns: [],
+                rows: [],
+                affectedRows: 0,
+                error: "unexpected dbRun",
+                cancelled: false,
+                timedOut: false,
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "dbCancel") {
+        host.rpc.dbCancelCalls.push({ input: clone(input), options: clone(opts) || null });
+        const output =
+          typeof host.rpc.dbCancelHandler === "function"
+            ? await host.rpc.dbCancelHandler(input, opts, host)
+            : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       if (method === "poll") {
         host.rpc.pollCalls.push({ input: clone(input), options: clone(opts) || null });
         const dir = opts && opts.directory;
@@ -589,6 +620,217 @@ test("driver status probe and refreshClients populate the snapshot", async () =>
     assert.equal(host.latest.clients.mysql.available, true);
     assert.equal(host.latest.clients.mysql.version, "8.0.26");
     assert.equal(host.latest.clients.mysql.path, "/data/plugin/clients/mysql/8.0.26/mysql.exe");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("builtin database connect probes through the SSH tunnel port", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const dbRunCalls = [];
+    host.rpc.dbRunHandler = (input) => {
+      dbRunCalls.push(input);
+      return { columns: ["1"], rows: [["1"]], affectedRows: 0, error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const ssh = host.latest.connections[0];
+    host.latest.request("saveConnection", {
+      name: "tunneled-builtin",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.internal",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: ssh.id,
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const db = host.latest.connections.find((c) => c.name === "tunneled-builtin");
+    host.latest.request("connect", { id: db.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === db.id);
+      return c && c.status === "connected";
+    });
+    assert.equal(dbRunCalls.length, 1);
+    assert.match(dbRunCalls[0].requestId, /^probe-/);
+    assert.equal(dbRunCalls[0].kind, "mysql");
+    assert.equal(dbRunCalls[0].host, "127.0.0.1");
+    assert.equal(dbRunCalls[0].port, 40001);
+    assert.equal(dbRunCalls[0].username, "app");
+    assert.equal(dbRunCalls[0].password, "pw");
+    assert.equal(dbRunCalls[0].database, "app");
+    assert.equal(dbRunCalls[0].sql, "SELECT 1");
+    assert.equal(dbRunCalls[0].timeoutSec, 5);
+    assert.equal(host.processes.some((p) => p.spec.program.includes("mysql")), false);
+    assert.equal(host.tunnels.length, 1);
+    assert.ok(host.tunnels[0].spec.args.includes("127.0.0.1:40001:db.internal:3306"));
+    assert.equal(host.latest.connections.find((x) => x.id === db.id).driver, "auto");
+
+    host.latest.request("saveConnection", {
+      name: "direct-builtin",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app2",
+      dbUser: "app2",
+      dbPassword: "pw2",
+      sshTunnel: "",
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 3);
+    const direct = host.latest.connections.find((c) => c.name === "direct-builtin");
+    host.latest.request("connect", { id: direct.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === direct.id);
+      return c && c.status === "connected";
+    });
+    const directCalls = dbRunCalls.filter((c) => c.database === "app2");
+    assert.equal(directCalls.length, 1);
+    assert.equal(directCalls[0].host, "db.local");
+    assert.equal(directCalls[0].port, 3306);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("auto falls back to CLI and explicit builtin fails when unavailable", async () => {
+  const host = start({ platform: "windows" });
+  try {
+    host.latest.request("saveConnection", {
+      name: "db-auto",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const auto = host.latest.connections[0];
+    host.latest.request("connect", { id: auto.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === auto.id);
+      return c && c.status === "connected";
+    });
+    const autoProbe = host.processes.find((p) => p.spec.program.includes("mysql"));
+    assert.ok(autoProbe);
+    assert.equal(autoProbe.spec.program, "mysql.exe");
+    assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false);
+
+    host.latest.request("saveConnection", {
+      name: "db-builtin",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db2.local",
+      dbPort: "3306",
+      dbName: "app2",
+      dbUser: "app",
+      dbPassword: "pw2",
+      sshTunnel: "",
+      driver: "builtin",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const builtin = host.latest.connections.find((c) => c.name === "db-builtin");
+    const processesBefore = host.processes.length;
+    host.latest.request("connect", { id: builtin.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === builtin.id);
+      return c && c.status === "error";
+    });
+    const failedBuiltin = host.latest.connections.find((x) => x.id === builtin.id);
+    assert.match(failedBuiltin.error, /内置驱动不可用/);
+    assert.equal(host.processes.length, processesBefore);
+
+    host.dataFiles.set("data:clients/mysql/8.0.26/LICENSE.txt", "GPL");
+    host.latest.request("saveConnection", {
+      name: "db-cli",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db3.local",
+      dbPort: "3306",
+      dbName: "app3",
+      dbUser: "app",
+      dbPassword: "pw3",
+      sshTunnel: "",
+      driver: "cli",
+    });
+    await waitFor(() => host.latest.connections.length === 3);
+    const cli = host.latest.connections.find((c) => c.name === "db-cli");
+    host.latest.request("connect", { id: cli.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === cli.id);
+      return c && c.status === "connected";
+    });
+    const cliProbe = host.processes.find(
+      (p) => p.spec.program === "/data/plugin/clients/mysql/8.0.26/mysql.exe"
+    );
+    assert.ok(cliProbe);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("builtin is disabled when the server is not on the same machine", async () => {
+  const host = start({
+    platform: "windows",
+    serverEndpoint: { sameMachine: false },
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    host.latest.request("saveConnection", {
+      name: "db-auto",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const auto = host.latest.connections[0];
+    host.latest.request("connect", { id: auto.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === auto.id);
+      return c && c.status === "connected";
+    });
+    assert.ok(host.processes.some((p) => p.spec.program === "mysql.exe"));
+    assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false);
+
+    host.latest.request("saveConnection", {
+      name: "db-builtin",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db2.local",
+      dbPort: "3306",
+      dbName: "app2",
+      dbUser: "app",
+      dbPassword: "pw2",
+      sshTunnel: "",
+      driver: "builtin",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const builtin = host.latest.connections.find((c) => c.name === "db-builtin");
+    host.latest.request("connect", { id: builtin.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === builtin.id);
+      return c && c.status === "error";
+    });
+    assert.match(host.latest.connections.find((x) => x.id === builtin.id).error, /内置驱动不可用/);
+    assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false);
   } finally {
     cleanupHost(host);
   }

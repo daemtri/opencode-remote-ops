@@ -535,6 +535,7 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   function missingClientMessage(tool, program, error) {
+    const hint = tool === "mysql" ? "，或在连接面板中安装 MySQL 客户端/切换到内置驱动" : "";
     return (
       "未找到或无法启动 " +
       tool +
@@ -544,7 +545,9 @@ module.exports = plugin.defineApp((ctx) => {
       (error || "未知错误") +
       "。请确认已安装 " +
       tool +
-      " 客户端并加入 PATH。"
+      " 客户端并加入 PATH" +
+      hint +
+      "。"
     );
   }
 
@@ -623,6 +626,8 @@ module.exports = plugin.defineApp((ctx) => {
       tunnelKeyRel: "",
       tunnelPort: 0,
       tunnelStderr: "",
+      driver: "",
+      program: "",
     };
   }
 
@@ -659,6 +664,8 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = null;
     rt.tunnelPort = 0;
     rt.tunnelStderr = "";
+    rt.driver = "";
+    rt.program = "";
   }
 
   function disconnectConnection(id, finalStatus, finalError) {
@@ -976,6 +983,8 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = null;
     rt.tunnelPort = 0;
     rt.tunnelStderr = "";
+    rt.driver = "";
+    rt.program = "";
     rt.status = "error";
     rt.error = text;
     logWarn("[remote-ops] connect " + connId + " failed: " + text);
@@ -1196,114 +1205,228 @@ module.exports = plugin.defineApp((ctx) => {
     return "插件已卸载";
   }
 
-  async function connectDb(conn, rt, token, secrets) {
+  async function resolveDbEngine(conn) {
+    const mode = conn.driver === "builtin" || conn.driver === "cli" ? conn.driver : "auto";
     const tool = dbToolName(conn.kind);
-    const program = commands.programFor(tool, platform);
-    if (conn.sshTunnel) {
-      const tunnelConn = readConnections().find((c) => c.id === conn.sshTunnel);
-      if (!tunnelConn || tunnelConn.kind !== "ssh") {
-        throw new Error("SSH 隧道连接不存在：请编辑连接并重新选择 SSH 隧道。");
-      }
-      const tunnelReadyError = await ensureTunnelConnection(tunnelConn, () =>
-        runtimeIsCurrent(rt, token)
-      );
-      if (!runtimeIsCurrent(rt, token)) return;
-      if (tunnelReadyError) throw new Error(tunnelReadyError);
-      const tunnelRt = runtime.get(tunnelConn.id);
-      if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.listener || !tunnelRt.secrets) {
-        throw new Error("SSH 隧道连接「" + tunnelConn.name + "」未就绪");
-      }
-      const localPort = System.FreePort();
-      if (!localPort) throw new Error("无法分配本地空闲端口用于 SSH 隧道");
-      let tempKey = null;
-      let tunnelProc = null;
-      try {
-        let keyPath = "";
-        if (tunnelConn.auth === "key") {
-          tempKey = await writeTempKey(tunnelRt.secrets.sshKey || "");
-          keyPath = tempKey.path;
-        }
-        if (!runtimeIsCurrent(rt, token)) {
-          if (tempKey) await deleteTempKey(tempKey.rel);
-          return;
-        }
-        const args = commands.buildSshTunnelArgs(
-          tunnelConn,
-          { localPort, dbHost: conn.dbHost, dbPort: conn.dbPort },
-          {
-            keyPath,
-            knownHostsPath: knownHostsPath(),
-            hasPassphrase: tunnelConn.auth === "key" && !!tunnelRt.secrets.sshPassphrase,
-          }
+    const kindKey = conn.kind === "postgres" ? "postgres" : "mysql";
+    if (mode === "cli") {
+      return { engine: "cli", program: await resolveClientProgram(tool) };
+    }
+    await ensureDriverStatus();
+    const builtinReady = drivers.builtin === true && drivers[kindKey] === true && isSameMachineServer();
+    if (mode === "builtin") {
+      if (!builtinReady) {
+        throw new Error(
+          "内置驱动不可用（当前 OpenCode server 运行时未提供 Bun.SQL 或不是本机 server）；请切换为自动或系统客户端。"
         );
-        try {
-          tunnelProc = Process.Spawn({
-            program: commands.programFor("ssh", platform),
-            args,
-            keepStdin: true,
-            stderrFile: false,
-            env: tunnelRt.listener.Env || {},
-          });
-        } catch (e) {
-          if (tempKey) await deleteTempKey(tempKey.rel);
-          throw new Error(missingClientMessage("ssh", commands.programFor("ssh", platform), errorText(e)));
-        }
-        rt.tunnel = tunnelProc;
-        rt.tunnelPort = localPort;
-        rt.tunnelKeyRel = tempKey ? tempKey.rel : "";
-        rt.tunnelStderr = "";
-        try {
-          tunnelProc.Output.Connect((stream, text) => {
-            if (stream === "stderr" && runtimeIsCurrent(rt, token) && rt.tunnel === tunnelProc) {
-              rt.tunnelStderr = (rt.tunnelStderr + String(text)).slice(-4096);
-            }
-          });
-        } catch (e) {
-          // ignore
-        }
-        try {
-          tunnelProc.Exited.Connect((exit) => {
-            onTunnelExited(conn, rt, token, tunnelProc, exit);
-          });
-        } catch (e) {
-          // ignore
-        }
-        try {
-          await probeTunnelDb(conn, rt, token, localPort, program);
-        } catch (e) {
-          const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
-          const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
-          throw new Error(errorText(e) + suffix);
-        }
-        if (!runtimeIsCurrent(rt, token)) return;
-        rt.status = "connected";
-        rt.error = "";
-        bump(true);
-      } catch (e) {
-        throw e;
       }
-    } else {
-      const out = await runCaptured(
+      return { engine: "builtin" };
+    }
+    if (builtinReady) return { engine: "builtin" };
+    return { engine: "cli", program: await resolveClientProgram(tool) };
+  }
+
+  async function startDbTunnel(conn, rt, token) {
+    const tunnelConn = readConnections().find((c) => c.id === conn.sshTunnel);
+    if (!tunnelConn || tunnelConn.kind !== "ssh") {
+      throw new Error("SSH 隧道连接不存在：请编辑连接并重新选择 SSH 隧道。");
+    }
+    const tunnelReadyError = await ensureTunnelConnection(tunnelConn, () =>
+      runtimeIsCurrent(rt, token)
+    );
+    if (!runtimeIsCurrent(rt, token)) return 0;
+    if (tunnelReadyError) throw new Error(tunnelReadyError);
+    const tunnelRt = runtime.get(tunnelConn.id);
+    if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.listener || !tunnelRt.secrets) {
+      throw new Error("SSH 隧道连接「" + tunnelConn.name + "」未就绪");
+    }
+    const localPort = System.FreePort();
+    if (!localPort) throw new Error("无法分配本地空闲端口用于 SSH 隧道");
+    let tempKey = null;
+    let tunnelProc = null;
+    try {
+      let keyPath = "";
+      if (tunnelConn.auth === "key") {
+        tempKey = await writeTempKey(tunnelRt.secrets.sshKey || "");
+        keyPath = tempKey.path;
+      }
+      if (!runtimeIsCurrent(rt, token)) {
+        if (tempKey) await deleteTempKey(tempKey.rel);
+        return 0;
+      }
+      const args = commands.buildSshTunnelArgs(
+        tunnelConn,
+        { localPort, dbHost: conn.dbHost, dbPort: conn.dbPort },
         {
-          program,
-          args: buildDbArgs(conn, "SELECT 1"),
-          env: buildDbEnv(conn.kind, secrets.dbPassword || ""),
-          timeout: DB_CONNECT_TIMEOUT_SEC,
-          stderrFile: true,
-        },
-        (handle) => {
-          if (runtimeIsCurrent(rt, token)) rt.connectProc = handle;
-          else killHandle(handle);
+          keyPath,
+          knownHostsPath: knownHostsPath(),
+          hasPassphrase: tunnelConn.auth === "key" && !!tunnelRt.secrets.sshPassphrase,
         }
       );
-      if (rt.connectProc) rt.connectProc = null;
+      try {
+        tunnelProc = Process.Spawn({
+          program: commands.programFor("ssh", platform),
+          args,
+          keepStdin: true,
+          stderrFile: false,
+          env: tunnelRt.listener.Env || {},
+        });
+      } catch (e) {
+        if (tempKey) await deleteTempKey(tempKey.rel);
+        throw new Error(missingClientMessage("ssh", commands.programFor("ssh", platform), errorText(e)));
+      }
+      rt.tunnel = tunnelProc;
+      rt.tunnelPort = localPort;
+      rt.tunnelKeyRel = tempKey ? tempKey.rel : "";
+      rt.tunnelStderr = "";
+      try {
+        tunnelProc.Output.Connect((stream, text) => {
+          if (stream === "stderr" && runtimeIsCurrent(rt, token) && rt.tunnel === tunnelProc) {
+            rt.tunnelStderr = (rt.tunnelStderr + String(text)).slice(-4096);
+          }
+        });
+      } catch (e) {
+        // ignore
+      }
+      try {
+        tunnelProc.Exited.Connect((exit) => {
+          onTunnelExited(conn, rt, token, tunnelProc, exit);
+        });
+      } catch (e) {
+        // ignore
+      }
+      return localPort;
+    } catch (e) {
+      if (tempKey && (!rt.tunnel || rt.tunnelKeyRel !== tempKey.rel)) {
+        await deleteTempKey(tempKey.rel);
+      }
+      throw e;
+    }
+  }
+
+  async function probeBuiltinDb(conn, rt, token, secrets, host, port) {
+    const deadline = System.Now() + (conn.sshTunnel ? TUNNEL_PROBE_DEADLINE_MS : 0);
+    let lastFailure = "";
+    let firstProbe = true;
+    while (runtimeIsCurrent(rt, token)) {
+      const remainingMs = deadline - System.Now();
+      if (!firstProbe && (!conn.sshTunnel || remainingMs <= 0)) break;
+      firstProbe = false;
+      const probeTimeoutSec = conn.sshTunnel
+        ? Math.max(1, Math.min(DB_PROBE_TIMEOUT_SEC, Math.ceil(Math.max(remainingMs, 1000) / 1000)))
+        : Math.min(DB_PROBE_TIMEOUT_SEC, 5);
+      const requestId = "probe-" + safeRandomId().slice(0, 16);
+      let res;
+      try {
+        res = await rpcCall(
+          "dbRun",
+          {
+            requestId,
+            kind: conn.kind,
+            host,
+            port: Number(port),
+            username: conn.dbUser,
+            password: secrets.dbPassword || "",
+            database: conn.dbName,
+            sql: "SELECT 1",
+            timeoutSec: probeTimeoutSec,
+          },
+          null,
+          probeTimeoutSec + 5
+        );
+      } catch (e) {
+        throw new Error(errorText(e));
+      }
       if (!runtimeIsCurrent(rt, token)) return;
-      const failure = dbProbeFailure(conn.kind, program, out);
-      if (failure) throw new Error(failure);
+      if (!res || typeof res !== "object") {
+        lastFailure = "数据库连接探测失败";
+      } else if (res.cancelled === true) {
+        throw new Error("数据库连接探测已取消");
+      } else if (res.timedOut === true) {
+        lastFailure = "数据库连接探测超时";
+      } else if (res.error) {
+        lastFailure = String(res.error);
+      } else {
+        return;
+      }
+      if (!conn.sshTunnel) break;
+      if (System.Now() >= deadline) break;
+      await task.wait(0.5);
+    }
+    if (!runtimeIsCurrent(rt, token)) return;
+    throw new Error(lastFailure || "无法连接数据库");
+  }
+
+  async function connectDb(conn, rt, token, secrets) {
+    const defaultPort = conn.kind === "postgres" ? 5432 : 3306;
+    const selection = await resolveDbEngine(conn);
+    if (!runtimeIsCurrent(rt, token)) return;
+    if (selection.engine === "builtin") {
+      let host = conn.dbHost;
+      let port = Number(conn.dbPort || defaultPort);
+      if (conn.sshTunnel) {
+        const localPort = await startDbTunnel(conn, rt, token);
+        if (!runtimeIsCurrent(rt, token)) return;
+        if (!localPort) return;
+        host = "127.0.0.1";
+        port = localPort;
+      }
+      try {
+        await probeBuiltinDb(conn, rt, token, secrets, host, port);
+      } catch (e) {
+        if (!runtimeIsCurrent(rt, token)) return;
+        const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
+        const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
+        throw new Error(errorText(e) + suffix);
+      }
+      if (!runtimeIsCurrent(rt, token)) return;
+      rt.driver = "builtin";
+      rt.program = "";
       rt.status = "connected";
       rt.error = "";
       bump(true);
+      return;
     }
+    const program = selection.program || commands.programFor(dbToolName(conn.kind), platform);
+    rt.driver = "cli";
+    rt.program = program;
+    if (conn.sshTunnel) {
+      const localPort = await startDbTunnel(conn, rt, token);
+      if (!runtimeIsCurrent(rt, token)) return;
+      if (!localPort) return;
+      try {
+        await probeTunnelDb(conn, rt, token, localPort, program);
+      } catch (e) {
+        const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
+        const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
+        throw new Error(errorText(e) + suffix);
+      }
+      if (!runtimeIsCurrent(rt, token)) return;
+      rt.status = "connected";
+      rt.error = "";
+      bump(true);
+      return;
+    }
+    const out = await runCaptured(
+      {
+        program,
+        args: buildDbArgs(conn, "SELECT 1"),
+        env: buildDbEnv(conn.kind, secrets.dbPassword || ""),
+        timeout: DB_CONNECT_TIMEOUT_SEC,
+        stderrFile: true,
+      },
+      (handle) => {
+        if (runtimeIsCurrent(rt, token)) rt.connectProc = handle;
+        else killHandle(handle);
+      }
+    );
+    if (rt.connectProc) rt.connectProc = null;
+    if (!runtimeIsCurrent(rt, token)) return;
+    const failure = dbProbeFailure(conn.kind, program, out);
+    if (failure) throw new Error(failure);
+    rt.status = "connected";
+    rt.error = "";
+    bump(true);
   }
 
   // ------------------------------------------------------------ operations
