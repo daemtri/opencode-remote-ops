@@ -73,7 +73,13 @@ test("setup registers four tools and the remoteops RPC", async () => {
     "ssh_exec",
   ]);
   assert.equal(rpc.definition.id, "remoteops");
-  assert.deepEqual(Object.keys(rpc.definition.methods).sort(), ["finish", "poll"]);
+  assert.deepEqual(Object.keys(rpc.definition.methods).sort(), [
+    "dbCancel",
+    "dbRun",
+    "driverStatus",
+    "finish",
+    "poll",
+  ]);
   assert.ok(rpc.definition.events.changed);
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
@@ -399,4 +405,173 @@ test("cleanup disposes registrations and rejects pending jobs", async () => {
   assert.equal(getToolsDisposed(), 1);
   const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
   assert.deepEqual(polled.requests, []);
+});
+
+test("driverStatus returns the injected driver status", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const statusObj = {
+    builtin: true,
+    mysql: true,
+    postgres: true,
+    runtime: "bun",
+    version: "1.4.4",
+  };
+  const fake = {
+    status: () => statusObj,
+    runQuery: async () => ({}),
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  assert.deepEqual(await rpc.handlers.driverStatus({}, {}), statusObj);
+  await cleanup();
+});
+
+test("dbRun validates input without calling the driver", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let calls = 0;
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async () => {
+      calls += 1;
+      return {};
+    },
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const invalids = [
+    {},
+    {
+      requestId: "r1",
+      kind: "oracle",
+      host: "h",
+      port: 3306,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "SELECT 1",
+      timeoutSec: 5,
+    },
+    {
+      requestId: "r1",
+      kind: "mysql",
+      host: "h",
+      port: 0,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "SELECT 1",
+      timeoutSec: 5,
+    },
+    {
+      requestId: "r1",
+      kind: "mysql",
+      host: "h",
+      port: 3306,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "   ",
+      timeoutSec: 5,
+    },
+    {
+      requestId: "r1",
+      kind: "mysql",
+      host: "h",
+      port: 3306,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "SELECT 1",
+      timeoutSec: 0,
+    },
+    {
+      requestId: "x".repeat(129),
+      kind: "mysql",
+      host: "h",
+      port: 3306,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "SELECT 1",
+      timeoutSec: 5,
+    },
+  ];
+  for (const input of invalids) {
+    const result = await rpc.handlers.dbRun(input, {});
+    assert.match(result.error, /参数无效/);
+    assert.deepEqual(result.rows, []);
+    assert.equal(result.cancelled, false);
+    assert.equal(result.timedOut, false);
+  }
+  assert.equal(calls, 0);
+  await cleanup();
+});
+
+test("dbRun delegates valid queries and returns driver results", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let lastInput = null;
+  const fakeResult = {
+    columns: ["Database"],
+    rows: [["xinhui"]],
+    affectedRows: 0,
+    error: "",
+    cancelled: false,
+    timedOut: false,
+  };
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async (input) => {
+      lastInput = input;
+      return fakeResult;
+    },
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const input = {
+    requestId: "r1",
+    kind: "mysql",
+    host: "db.local",
+    port: 3306,
+    username: "app",
+    password: "secret-pw",
+    database: "app",
+    sql: "SHOW DATABASES",
+    timeoutSec: 10,
+  };
+  const result = await rpc.handlers.dbRun(input, {});
+  assert.deepEqual(result, fakeResult);
+  assert.deepEqual(lastInput, input);
+  const definition = rpc.definition.methods.dbRun;
+  assert.equal(definition.input.additionalProperties, false);
+  assert.equal(definition.output.additionalProperties, false);
+  await cleanup();
+});
+
+test("dbCancel reports whether a query was cancelled and cleanup cancels all", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cancelledIds = [];
+  let cancelAllCount = 0;
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async () => ({}),
+    cancelQuery: (id) => {
+      cancelledIds.push(id);
+      return id === "r1";
+    },
+    cancelAll: () => {
+      cancelAllCount += 1;
+      return 0;
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  assert.deepEqual(await rpc.handlers.dbCancel({ requestId: "r1" }, {}), { ok: true });
+  assert.deepEqual(await rpc.handlers.dbCancel({ requestId: "missing" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.dbCancel({ requestId: "" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.dbCancel({}, {}), { ok: false });
+  assert.deepEqual(cancelledIds, ["r1", "missing"]);
+  await cleanup();
+  assert.equal(cancelAllCount, 1);
 });

@@ -3,6 +3,7 @@
 // be unit-tested with a mock context.
 
 import { classifyCommand, classifySql } from "./lib/classify.js";
+import { createDbDriver } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
 import { formatDbResult, formatExecResult } from "./lib/parse.js";
 
@@ -12,6 +13,10 @@ const DEFAULT_DB_TIMEOUT_SEC = 60;
 const TOOL_TIMEOUT_MARGIN_MS = 30000;
 const DEFAULT_DB_MAX_ROWS = 200;
 const MAX_OUTPUT_CHARS = 65536;
+const MAX_DB_REQUEST_ID_CHARS = 128;
+const MAX_DB_HOST_CHARS = 255;
+const MAX_DB_IDENT_CHARS = 128;
+const MAX_DB_SQL_CHARS = 512 * 1024;
 
 export const rpcDefinition = {
   id: "remoteops",
@@ -71,6 +76,85 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    driverStatus: {
+      input: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          builtin: { type: "boolean" },
+          mysql: { type: "boolean" },
+          postgres: { type: "boolean" },
+          runtime: { type: "string" },
+          version: { type: "string" },
+        },
+        required: ["builtin", "mysql", "postgres", "runtime", "version"],
+        additionalProperties: false,
+      },
+    },
+    dbRun: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string" },
+          host: { type: "string" },
+          port: { type: "integer" },
+          username: { type: "string" },
+          password: { type: "string" },
+          database: { type: "string" },
+          sql: { type: "string" },
+          timeoutSec: { type: "integer" },
+        },
+        required: [
+          "requestId",
+          "kind",
+          "host",
+          "port",
+          "username",
+          "password",
+          "database",
+          "sql",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          columns: { type: "array", items: { type: "string" } },
+          rows: { type: "array", items: { type: "array" } },
+          affectedRows: { type: "integer" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+        },
+        required: ["columns", "rows", "affectedRows", "error", "cancelled", "timedOut"],
+        additionalProperties: false,
+      },
+    },
+    dbCancel: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+        },
+        required: ["requestId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {
     changed: {
@@ -85,6 +169,72 @@ export const rpcDefinition = {
     },
   },
 };
+
+function invalidDbResult(detail) {
+  return {
+    columns: [],
+    rows: [],
+    affectedRows: 0,
+    error: "参数无效：" + detail,
+    cancelled: false,
+    timedOut: false,
+  };
+}
+
+function validateDbRunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+  if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
+    return { ok: false, error: "requestId 不能为空且不能超过 128 个字符" };
+  }
+  const kind = data.kind;
+  if (kind !== "mysql" && kind !== "postgres") {
+    return { ok: false, error: "kind 必须是 mysql 或 postgres" };
+  }
+  const host = typeof data.host === "string" ? data.host.trim() : "";
+  if (!host || host.length > MAX_DB_HOST_CHARS) {
+    return { ok: false, error: "host 不能为空且不能超过 255 个字符" };
+  }
+  const port = data.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, error: "port 必须是 1..65535 的整数" };
+  }
+  const username = typeof data.username === "string" ? data.username.trim() : "";
+  if (!username || username.length > MAX_DB_IDENT_CHARS) {
+    return { ok: false, error: "username 不能为空且不能超过 128 个字符" };
+  }
+  if (typeof data.password !== "string") {
+    return { ok: false, error: "password 必须是字符串" };
+  }
+  const database = typeof data.database === "string" ? data.database.trim() : "";
+  if (!database || database.length > MAX_DB_IDENT_CHARS) {
+    return { ok: false, error: "database 不能为空且不能超过 128 个字符" };
+  }
+  if (typeof data.sql !== "string" || !data.sql.trim()) {
+    return { ok: false, error: "sql 不能为空" };
+  }
+  if (data.sql.length > MAX_DB_SQL_CHARS) {
+    return { ok: false, error: "sql 过长" };
+  }
+  const timeoutSec = data.timeoutSec;
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+    return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
+  }
+  return {
+    ok: true,
+    value: {
+      requestId,
+      kind,
+      host,
+      port,
+      username,
+      password: data.password,
+      database,
+      sql: data.sql,
+      timeoutSec,
+    },
+  };
+}
 
 function safeProgress(progress, update) {
   if (typeof progress !== "function") return;
@@ -226,6 +376,7 @@ export async function createRemoteOps(ctx, options = {}) {
     options.unclaimedTimeoutMs !== undefined ? options.unclaimedTimeoutMs : UNCONNECTED_GRACE_MS + 100;
 
   const store = createJobStore();
+  const dbDriver = options.dbDriver || createDbDriver();
   const jobProgress = new Map();
   let rpcRegistration = null;
   let toolRegistration = null;
@@ -302,6 +453,44 @@ export async function createRemoteOps(ctx, options = {}) {
       const ok = store.complete(id, result);
       if (ok) jobProgress.delete(id);
       return { ok };
+    },
+    async driverStatus() {
+      return dbDriver.status();
+    },
+    async dbRun(input) {
+      const validation = validateDbRunInput(input);
+      if (!validation.ok) return invalidDbResult(validation.error);
+      try {
+        const result = await dbDriver.runQuery(validation.value);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        return {
+          columns: Array.isArray(r.columns) ? r.columns.map(String) : [],
+          rows: Array.isArray(r.rows) ? r.rows : [],
+          affectedRows: Number.isInteger(r.affectedRows) && r.affectedRows > 0 ? r.affectedRows : 0,
+          error: typeof r.error === "string" ? r.error : "",
+          cancelled: r.cancelled === true,
+          timedOut: r.timedOut === true,
+        };
+      } catch (e) {
+        return {
+          columns: [],
+          rows: [],
+          affectedRows: 0,
+          error: "数据库查询失败：" + (e && e.message ? e.message : String(e)),
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+    },
+    async dbCancel(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) return { ok: false };
+      try {
+        return { ok: dbDriver.cancelQuery(requestId) === true };
+      } catch {
+        return { ok: false };
+      }
     },
   };
 
@@ -479,6 +668,11 @@ export async function createRemoteOps(ctx, options = {}) {
   return async function cleanup() {
     if (cleanedUp) return;
     cleanedUp = true;
+    try {
+      dbDriver.cancelAll();
+    } catch {
+      // Best-effort cancellation of in-flight built-in queries.
+    }
     try {
       if (rpcRegistration && typeof rpcRegistration.dispose === "function") {
         await rpcRegistration.dispose();
