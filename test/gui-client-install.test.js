@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { installClientPackage, psQuote } = require("../gui/lib/client-install.js");
+const { installClientPackage, psQuote, hashFileWithSystem } = require("../gui/lib/client-install.js");
 const { sha256Hex } = require("../gui/lib/sha256.js");
 const clients = require("../gui/lib/clients.js");
 
@@ -116,6 +116,7 @@ test("installClientPackage downloads, verifies, extracts and writes files", asyn
     App: app,
     Process: proc.Process,
     onPhase: (phase) => phases.push(phase),
+    hashFile: async () => sha256Hex(bytes),
   });
   assert.deepEqual(result, { ok: true });
   assert.deepEqual(phases, ["downloading", "verifying", "extracting", "installing"]);
@@ -156,6 +157,7 @@ test("installClientPackage reports download, checksum, extraction and missing-me
       App: app,
       Process: proc.Process,
       onPhase: (phase) => phases.push(phase),
+      hashFile: async () => sha256Hex(bytes),
     });
     assert.equal(result.ok, false);
     assert.match(result.error, /下载/);
@@ -166,7 +168,8 @@ test("installClientPackage reports download, checksum, extraction and missing-me
 
   {
     const app = makeFakeApp();
-    const http = makeFakeHttp({ ok: true, status: 200, bytes: Uint8Array.from([5, 6, 8]) });
+    const badBytes = Uint8Array.from([5, 6, 8]);
+    const http = makeFakeHttp({ ok: true, status: 200, bytes: badBytes });
     const proc = makeFakeProcess();
     const phases = [];
     const result = await installClientPackage({
@@ -176,12 +179,14 @@ test("installClientPackage reports download, checksum, extraction and missing-me
       App: app,
       Process: proc.Process,
       onPhase: (phase) => phases.push(phase),
+      hashFile: async () => sha256Hex(badBytes),
     });
     assert.equal(result.ok, false);
     assert.match(result.error, /SHA-256/);
     assert.deepEqual(phases, ["downloading", "verifying"]);
     assert.equal(proc.calls.length, 0);
     assert.equal(app.files.has("data:clients/mysql/test/a.bin"), false);
+    assert.equal(app.files.has("temp:" + clients.TEMP_ARCHIVE_REL), false);
   }
 
   {
@@ -194,6 +199,7 @@ test("installClientPackage reports download, checksum, extraction and missing-me
       Http: http.Http,
       App: app,
       Process: proc.Process,
+      hashFile: async () => sha256Hex(bytes),
     });
     assert.equal(result.ok, false);
     assert.match(result.error, /解压/);
@@ -213,6 +219,7 @@ test("installClientPackage reports download, checksum, extraction and missing-me
       Http: http.Http,
       App: app,
       Process: proc.Process,
+      hashFile: async () => sha256Hex(bytes),
     });
     assert.equal(result.ok, false);
     assert.match(result.error, /不完整/);
@@ -236,6 +243,7 @@ test("installClientPackage falls back to PowerShell extraction on Windows", asyn
     Http: http.Http,
     App: app,
     Process: proc.Process,
+    hashFile: async () => sha256Hex(bytes),
   });
   assert.deepEqual(result, { ok: true });
   assert.equal(proc.calls.length, 2);
@@ -268,9 +276,70 @@ test("installClientPackage rolls back final files when a write fails", async () 
     Http: http.Http,
     App: app,
     Process: proc.Process,
+    hashFile: async () => sha256Hex(bytes),
   });
   assert.equal(result.ok, false);
   assert.match(result.error, /quota exceeded|写入/);
   assert.equal(app.files.has("data:clients/mysql/test/a.bin"), false);
   assert.ok(app.deletes.some((d) => d.rel === "clients/mysql/test/a.bin" && d.temp === false));
+});
+
+test("hashFileWithSystem uses platform hash tools and parses their output", async () => {
+  const hex = "2f9b0af7e7e60e5c2c3ad6ca920692b42a92cfadd9a26140a1fcb9ab3c95f077";
+
+  {
+    const proc = makeFakeProcess(() => ({
+      ok: true,
+      code: 0,
+      stdout: "SHA256 hash of file abc:\n" + hex.toUpperCase() + "\nCertUtil: done\n",
+      stderr: "",
+      timedOut: false,
+    }));
+    const hash = await hashFileWithSystem(proc.Process, "windows", "C:/temp/a b.nupkg");
+    assert.equal(hash, hex);
+    assert.equal(proc.calls[0].program, "certutil.exe");
+    assert.deepEqual(proc.calls[0].args, ["-hashfile", "C:/temp/a b.nupkg", "SHA256"]);
+  }
+
+  {
+    const proc = makeFakeProcess((spec) => {
+      if (spec.program === "certutil.exe") {
+        return { ok: false, code: 1, stdout: "", stderr: "certutil failed", timedOut: false };
+      }
+      return { ok: true, code: 0, stdout: hex + "\n", stderr: "", timedOut: false };
+    });
+    const hash = await hashFileWithSystem(proc.Process, "windows", "C:/temp/it's a.nupkg");
+    assert.equal(hash, hex);
+    assert.equal(proc.calls[1].program, "powershell.exe");
+    assert.match(proc.calls[1].args[2], /Get-FileHash/);
+    assert.match(proc.calls[1].args[2], /it''s a\.nupkg/);
+  }
+
+  {
+    const proc = makeFakeProcess(() => ({
+      ok: true,
+      code: 0,
+      stdout: hex + "  /tmp/a.nupkg\n",
+      stderr: "",
+      timedOut: false,
+    }));
+    const hash = await hashFileWithSystem(proc.Process, "linux", "/tmp/a.nupkg");
+    assert.equal(hash, hex);
+    assert.equal(proc.calls[0].program, "sha256sum");
+    assert.deepEqual(proc.calls[0].args, ["/tmp/a.nupkg"]);
+  }
+
+  {
+    const proc = makeFakeProcess(() => ({
+      ok: true,
+      code: 0,
+      stdout: hex + "  /tmp/a.nupkg\n",
+      stderr: "",
+      timedOut: false,
+    }));
+    const hash = await hashFileWithSystem(proc.Process, "macos", "/tmp/a.nupkg");
+    assert.equal(hash, hex);
+    assert.equal(proc.calls[0].program, "shasum");
+    assert.deepEqual(proc.calls[0].args, ["-a", "256", "/tmp/a.nupkg"]);
+  }
 });

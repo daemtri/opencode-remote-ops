@@ -2,10 +2,51 @@
 // Psychoscript GUI runtime.
 
 const clients = require("./clients.js");
-const { sha256Hex } = require("./sha256.js");
 
 function psQuote(text) {
   return "'" + String(text).replace(/'/g, "''") + "'";
+}
+
+function parseSha256(text) {
+  const match = /\b([0-9a-fA-F]{64})\b/.exec(String(text || ""));
+  return match ? match[1].toLowerCase() : "";
+}
+
+async function runHashSpec(Process, spec) {
+  try {
+    const out = await Process.RunAsync(spec);
+    if (!out || out.ok !== true || out.code !== 0) return "";
+    return parseSha256(String(out.stdout || "") + "\n" + String(out.stderr || ""));
+  } catch (e) {
+    return "";
+  }
+}
+
+async function hashFileWithSystem(Process, platform, filePath) {
+  if (!Process || typeof Process.RunAsync !== "function") return "";
+  if (platform === "windows") {
+    let hash = await runHashSpec(Process, {
+      program: "certutil.exe",
+      args: ["-hashfile", filePath, "SHA256"],
+      timeout: 30,
+    });
+    if (hash) return hash;
+    const command = "(Get-FileHash -Algorithm SHA256 -LiteralPath " + psQuote(filePath) + ").Hash";
+    hash = await runHashSpec(Process, {
+      program: "powershell.exe",
+      args: ["-NoProfile", "-Command", command],
+      timeout: 30,
+    });
+    return hash;
+  }
+  if (platform === "macos" || platform === "darwin") {
+    return runHashSpec(Process, {
+      program: "shasum",
+      args: ["-a", "256", filePath],
+      timeout: 30,
+    });
+  }
+  return runHashSpec(Process, { program: "sha256sum", args: [filePath], timeout: 30 });
 }
 
 function joinPath(base, name) {
@@ -27,7 +68,6 @@ async function installClientPackage(input) {
   const App = opts.App;
   const Process = opts.Process;
   const onPhase = typeof opts.onPhase === "function" ? opts.onPhase : () => {};
-  const hashFn = typeof opts.sha256 === "function" ? opts.sha256 : sha256Hex;
 
   if (!manifest || !manifest.url || !Array.isArray(manifest.files)) {
     return { ok: false, error: "客户端安装配置无效" };
@@ -46,6 +86,10 @@ async function installClientPackage(input) {
   const extractDir = joinPath(App.TempDir(), tempExtractRel);
   const cleanupRels = [tempArchiveRel, keepRel].concat(manifest.files.map((file) => file.archivePath));
   const writtenFinal = [];
+  const hashFile =
+    typeof opts.hashFile === "function"
+      ? opts.hashFile
+      : (filePath) => hashFileWithSystem(Process, platform, filePath);
 
   function phase(name) {
     try {
@@ -94,11 +138,6 @@ async function installClientPackage(input) {
     }
 
     phase("verifying");
-    const actual = String(hashFn(bytes)).toLowerCase();
-    if (actual !== String(manifest.sha256 || "").toLowerCase()) {
-      return { ok: false, error: "客户端安装包校验失败（SHA-256 不匹配）" };
-    }
-
     let writeResult = await App.WriteDataFileAsync(tempArchiveRel, bytes, {
       temp: true,
       createDirs: true,
@@ -109,6 +148,19 @@ async function installClientPackage(input) {
         error: "写入临时安装包失败：" + ((writeResult && writeResult.error) || "未知错误"),
       };
     }
+    let actual = "";
+    try {
+      actual = String(await hashFile(archivePath)).toLowerCase();
+    } catch (e) {
+      return { ok: false, error: "客户端安装包校验失败：" + errorText(e) };
+    }
+    if (!actual) {
+      return { ok: false, error: "客户端安装包校验失败（无法计算 SHA-256）" };
+    }
+    if (actual !== String(manifest.sha256 || "").toLowerCase()) {
+      return { ok: false, error: "客户端安装包校验失败（SHA-256 不匹配）" };
+    }
+
     writeResult = await App.WriteDataFileAsync(keepRel, "", { temp: true, createDirs: true });
     if (!writeResult || writeResult.ok === false) {
       return {
@@ -212,4 +264,4 @@ async function installClientPackage(input) {
   }
 }
 
-module.exports = { installClientPackage, psQuote };
+module.exports = { installClientPackage, psQuote, hashFileWithSystem };
