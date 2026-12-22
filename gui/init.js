@@ -16,7 +16,7 @@ const PANEL_ID = "remote-ops";
 const MANAGER_DIALOG_ID = "remote-ops-connections";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
 
-const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL" };
+const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis" };
 const OP_STATUS_LABEL = {
   queued: "排队中",
   waiting_confirm: "等待确认",
@@ -158,6 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function defaultPortForKind(kind) {
     if (kind === "postgres") return 5432;
+    if (kind === "redis") return 6379;
     if (kind === "mysql") return 3306;
     return 22;
   }
@@ -305,10 +306,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function setFormKind(kind) {
     if (form.editingId) return;
-    form.kind = kind === "mysql" || kind === "postgres" ? kind : "ssh";
+    form.kind = kind === "mysql" || kind === "postgres" || kind === "redis" ? kind : "ssh";
     if (form.kind === "ssh") {
       const port = ed.port.Text().trim();
-      if (!port || port === "3306" || port === "5432") ed.port.SetText("22");
+      if (!port || port === "3306" || port === "5432" || port === "6379") ed.port.SetText("22");
     } else {
       ed.dbPort.SetText(String(defaultPortForKind(form.kind)));
     }
@@ -513,6 +514,7 @@ module.exports = plugin.defineWindow((ctx) => {
               { value: "ssh", label: "SSH" },
               { value: "mysql", label: "MySQL" },
               { value: "postgres", label: "PostgreSQL" },
+              { value: "redis", label: "Redis" },
             ],
             onChange: view.Handler((ev) => {
               if (ev && ev.value) setFormKind(ev.value);
@@ -660,7 +662,8 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.field({
               key: "form-dbhost",
               editor: ed.dbHost,
-              placeholder: "db.internal 或 127.0.0.1",
+              placeholder:
+                form.kind === "redis" ? "redis.internal 或 127.0.0.1" : "db.internal 或 127.0.0.1",
               w: "full",
               mono: true,
               dir: "ltr",
@@ -671,7 +674,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.field({
               key: "form-dbport",
               editor: ed.dbPort,
-              placeholder: form.kind === "postgres" ? "5432" : "3306",
+              placeholder: form.kind === "postgres" ? "5432" : form.kind === "redis" ? "6379" : "3306",
               w: "full",
               mono: true,
               dir: "ltr",
@@ -682,21 +685,21 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.row({ key: "form-db-ident", w: "full", gap: 8, align: "end" }, [
           ui.col({ key: "form-dbname-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel("数据库名"),
+            formLabel(form.kind === "redis" ? "数据库编号" : "数据库名"),
             ui.field({
               key: "form-dbname",
               editor: ed.dbName,
-              placeholder: "app",
+              placeholder: form.kind === "redis" ? "0" : "app",
               w: "full",
               dir: "ltr",
             }),
           ]),
           ui.col({ key: "form-dbuser-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel("用户名"),
+            formLabel(form.kind === "redis" ? "用户名（可选）" : "用户名"),
             ui.field({
               key: "form-dbuser",
               editor: ed.dbUser,
-              placeholder: "app",
+              placeholder: form.kind === "redis" ? "留空或 ACL 用户名" : "app",
               w: "full",
               dir: "ltr",
             }),
@@ -706,11 +709,15 @@ module.exports = plugin.defineWindow((ctx) => {
       const savedDbPassword = editing && editing.kind !== "ssh";
       body.push(
         ui.col({ key: "form-dbpassword-col", w: "full", gap: 4 }, [
-          formLabel("数据库密码"),
+          formLabel(form.kind === "redis" ? "密码（可选）" : "数据库密码"),
           ui.field({
             key: "form-dbpassword",
             editor: ed.dbPassword,
-            placeholder: savedDbPassword ? "已保存，留空保持不变" : "数据库用户密码",
+            placeholder: savedDbPassword
+              ? "已保存，留空保持不变"
+              : form.kind === "redis"
+                ? "可留空"
+                : "数据库用户密码",
             secure: true,
             w: "full",
             dir: "ltr",
@@ -894,7 +901,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "conn-empty", w: "full", center: true, gap: 8, py: 24, px: 12 }, [
           ui.icon("server", { size: 22, color: "icon-weaker" }),
           ui.text("还没有连接", { size: 13, weight: "semibold", color: "text-strong" }),
-          ui.text("添加 SSH 或 MySQL / PostgreSQL 连接。", {
+          ui.text("添加 SSH、MySQL / PostgreSQL 或 Redis 连接。", {
             size: 11,
             color: "text-weak",
             textAlign: "center",
@@ -1642,7 +1649,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "open",
     title: "Remote Ops: 切换面板",
     description: "SSH / 数据库远程操作与审计",
-    keywords: "remote ssh mysql postgres database panel",
+    keywords: "remote ssh mysql postgres redis database panel",
     slash: { name: "remote-ops" },
     requiresSession: true,
     run: () => {
@@ -1654,7 +1661,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "connections",
     title: "Remote Ops: 管理连接",
     description: "新建、编辑或删除 SSH / 数据库连接",
-    keywords: "remote ssh mysql postgres database connection manage",
+    keywords: "remote ssh mysql postgres redis database connection manage",
     requiresSession: true,
     run: () => {
       openManager("list");

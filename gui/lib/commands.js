@@ -58,6 +58,7 @@ function sshConfigPath(path) {
 
 function defaultPortFor(kind) {
   if (kind === "postgres") return 5432;
+  if (kind === "redis") return 6379;
   if (kind === "mysql") return 3306;
   return 22;
 }
@@ -139,11 +140,15 @@ function buildSshTunnelArgs(conn, tunnel, opts = {}) {
 
 function sanitizeConnection(conn) {
   const c = conn || {};
-  const kind = c.kind === "ssh" || c.kind === "mysql" || c.kind === "postgres" ? c.kind : String(c.kind ?? "");
+  const kind =
+    c.kind === "ssh" || c.kind === "mysql" || c.kind === "postgres" || c.kind === "redis"
+      ? c.kind
+      : String(c.kind ?? "");
   const isSsh = kind === "ssh";
-  const isDb = kind === "mysql" || kind === "postgres";
+  const isDb = kind === "mysql" || kind === "postgres" || kind === "redis";
   const port = Number(c.port);
   const dbPort = Number(c.dbPort);
+  const dbNameRaw = isDb ? String(c.dbName ?? "") : "";
   return {
     id: String(c.id ?? ""),
     name: String(c.name ?? ""),
@@ -157,7 +162,7 @@ function sanitizeConnection(conn) {
     sshTunnel: isDb ? String(c.sshTunnel ?? "") : "",
     dbHost: isDb ? String(c.dbHost ?? "") : "",
     dbPort: isDb ? (Number.isInteger(dbPort) && dbPort > 0 ? dbPort : defaultPortFor(kind)) : 0,
-    dbName: isDb ? String(c.dbName ?? "") : "",
+    dbName: isDb ? (kind === "redis" ? dbNameRaw.trim() || "0" : dbNameRaw) : "",
     dbUser: isDb ? String(c.dbUser ?? "") : "",
   };
 }
@@ -188,7 +193,11 @@ function connectionTarget(conn) {
     return `${String(c.username ?? "")}@${String(c.host ?? "")}:${port}`;
   }
   const port = Number(c.dbPort) > 0 ? Number(c.dbPort) : defaultPortFor(c.kind);
-  return `${String(c.dbUser ?? "")}@${String(c.dbHost ?? "")}:${port}/${String(c.dbName ?? "")}`;
+  const user = String(c.dbUser ?? "");
+  const host = String(c.dbHost ?? "");
+  const dbName = String(c.dbName ?? "") || (c.kind === "redis" ? "0" : "");
+  if (c.kind === "redis" && !user) return `${host}:${port}/${dbName}`;
+  return `${user}@${host}:${port}/${dbName}`;
 }
 
 function validateConnectionInput(input, existing = null) {
@@ -198,8 +207,8 @@ function validateConnectionInput(input, existing = null) {
   if (nameError) errors.push(nameError);
 
   const kind = form.kind;
-  if (kind !== "ssh" && kind !== "mysql" && kind !== "postgres") {
-    errors.push("连接类型必须是 ssh、mysql 或 postgres");
+  if (kind !== "ssh" && kind !== "mysql" && kind !== "postgres" && kind !== "redis") {
+    errors.push("连接类型必须是 ssh、mysql、postgres 或 redis");
     return { ok: false, errors };
   }
 
@@ -243,14 +252,30 @@ function validateConnectionInput(input, existing = null) {
         : form.dbPort;
     const portError = validatePort(port, "端口");
     if (portError) errors.push(portError);
-    const dbNameError = validateUser(form.dbName, "数据库名");
-    if (dbNameError) errors.push(dbNameError);
-    const dbUserError = validateUser(form.dbUser, "数据库用户");
-    if (dbUserError) errors.push(dbUserError);
 
-    const hasStoredPassword = !!prev && prev.kind === kind;
-    if (!hasStoredPassword && !String(form.dbPassword ?? "")) {
-      errors.push("数据库密码必填");
+    if (kind === "redis") {
+      const dbRaw = String(form.dbName ?? "").trim();
+      if (dbRaw) {
+        const dbNumber = Number(dbRaw);
+        if (!/^\d+$/.test(dbRaw) || !Number.isInteger(dbNumber) || dbNumber < 0 || dbNumber > 65535) {
+          errors.push("数据库编号必须是 0..65535 的整数");
+        }
+      }
+      const dbUserRaw = String(form.dbUser ?? "").trim();
+      if (dbUserRaw) {
+        const dbUserError = validateUser(form.dbUser, "用户名");
+        if (dbUserError) errors.push(dbUserError);
+      }
+    } else {
+      const dbNameError = validateUser(form.dbName, "数据库名");
+      if (dbNameError) errors.push(dbNameError);
+      const dbUserError = validateUser(form.dbUser, "数据库用户");
+      if (dbUserError) errors.push(dbUserError);
+
+      const hasStoredPassword = !!prev && prev.kind === kind;
+      if (!hasStoredPassword && !String(form.dbPassword ?? "")) {
+        errors.push("数据库密码必填");
+      }
     }
   }
 

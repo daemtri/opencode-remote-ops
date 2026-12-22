@@ -439,6 +439,27 @@ const dbConnection = {
   target: "app@127.0.0.1:3306/app",
 };
 
+const redisConnection = {
+  id: "c3",
+  name: "cache",
+  kind: "redis",
+  readOnly: false,
+  host: "",
+  port: 0,
+  username: "",
+  auth: "",
+  sshKeyChunks: 0,
+  sshTunnel: "",
+  dbHost: "redis.local",
+  dbPort: 6379,
+  dbName: "2",
+  dbUser: "acl",
+  status: "disconnected",
+  connected: false,
+  error: "",
+  target: "acl@redis.local:6379/2",
+};
+
 function makeOperation(overrides = {}) {
   return {
     id: "job-a",
@@ -1082,6 +1103,79 @@ test("confirmation pump prompts once per pending write job and sends the answer"
       kind: "confirm",
       payload: { jobId: "job-2", allow: false },
     });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("Redis connection form exposes optional auth and database index fields", async () => {
+  const host = startWindow({ connections: [sshConnection, redisConnection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "cache"));
+    assert.equal(findByKey(dialogTree, "c3-kind").props.text, "Redis");
+    assert.ok(findByText(dialogTree, "acl@redis.local:6379/2"));
+
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    const kindSelect = findByKey(dialogTree, "form-kind");
+    assert.deepEqual(
+      kindSelect.props.options.map((o) => ({ value: o.value, label: o.label })),
+      [
+        { value: "ssh", label: "SSH" },
+        { value: "mysql", label: "MySQL" },
+        { value: "postgres", label: "PostgreSQL" },
+        { value: "redis", label: "Redis" },
+      ]
+    );
+    kindSelect.props.onChange({ value: "redis" });
+    dialogTree = dialog.render(view, {});
+    const fields = () => allNodes(dialog.render(view, {})).filter((node) => node.type === "field");
+    const editorFor = (key) => fields().find((f) => f.props.key === key).props.editor;
+    assert.equal(editorFor("form-dbport").Text(), "6379");
+    assert.ok(findByText(dialogTree, "数据库编号"));
+    assert.ok(findByText(dialogTree, "用户名（可选）"));
+    assert.ok(findByText(dialogTree, "密码（可选）"));
+    assert.ok(findByText(dialogTree, "SSH 隧道"));
+
+    editorFor("form-name").SetText("cache2");
+    editorFor("form-dbhost").SetText("redis.local");
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].payload.kind, "redis");
+    assert.equal(saves[0].payload.dbHost, "redis.local");
+    assert.equal(saves[0].payload.dbPort, "6379");
+    assert.equal(saves[0].payload.dbName, "");
+    assert.equal(saves[0].payload.dbUser, "");
+    assert.equal(saves[0].payload.dbPassword, "");
+    assert.equal(saves[0].payload.sshTunnel, "");
+    assert.equal(Object.prototype.hasOwnProperty.call(saves[0].payload, "driver"), false);
+
+    // Edit the saved Redis connection: metadata is prefilled and password stays blank.
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "c3-edit").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    const editFields = allNodes(dialogTree).filter((node) => node.type === "field");
+    const editEditor = (key) => editFields.find((f) => f.props.key === key).props.editor;
+    assert.equal(editEditor("form-name").Text(), "cache");
+    assert.equal(editEditor("form-dbhost").Text(), "redis.local");
+    assert.equal(editEditor("form-dbport").Text(), "6379");
+    assert.equal(editEditor("form-dbname").Text(), "2");
+    assert.equal(editEditor("form-dbuser").Text(), "acl");
+    assert.equal(editEditor("form-dbpassword").Text(), "");
+    const passwordField = editFields.find((f) => f.props.key === "form-dbpassword");
+    assert.match(passwordField.props.placeholder, /已保存，留空保持不变/);
+
+    // Empty state mentions Redis too.
+    findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
+    host.setSnapshot(makeSnapshot(host, { connections: [] }));
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "添加 SSH、MySQL / PostgreSQL 或 Redis 连接"));
   } finally {
     cleanupWindow(host);
   }

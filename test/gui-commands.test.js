@@ -281,3 +281,72 @@ test("sanitizeConnection ignores legacy driver fields", () => {
   assert.equal(legacy.kind, "mysql");
   assert.equal(legacy.dbPort, 3306);
 });
+
+const redisConn = {
+  id: "c-redis",
+  name: "cache",
+  kind: "redis",
+  readOnly: false,
+  dbHost: "redis.local",
+  dbPort: 6379,
+  dbName: "0",
+  dbUser: "",
+  sshTunnel: "",
+};
+
+test("sanitizeConnection supports Redis and defaults database index", () => {
+  const safe = sanitizeConnection({ ...redisConn, dbPassword: "secret" });
+  assert.equal(safe.kind, "redis");
+  assert.equal(safe.dbHost, "redis.local");
+  assert.equal(safe.dbPort, 6379);
+  assert.equal(safe.dbName, "0");
+  assert.equal(safe.dbUser, "");
+  assert.equal(safe.sshTunnel, "");
+  assert.equal(safe.dbPassword, undefined);
+
+  const emptyDb = sanitizeConnection({ ...redisConn, dbName: "" });
+  assert.equal(emptyDb.dbName, "0");
+  const defaultPort = sanitizeConnection({ ...redisConn, dbPort: 0 });
+  assert.equal(defaultPort.dbPort, 6379);
+});
+
+test("connectionTarget formats Redis with optional username", () => {
+  assert.equal(connectionTarget(redisConn), "redis.local:6379/0");
+  assert.equal(connectionTarget({ ...redisConn, dbUser: "acl" }), "acl@redis.local:6379/0");
+  assert.equal(connectionTarget({ ...redisConn, dbName: "" }), "redis.local:6379/0");
+  assert.equal(connectionTarget({ ...redisConn, dbName: "2", dbUser: "acl" }), "acl@redis.local:6379/2");
+});
+
+test("validateConnectionInput accepts optional Redis auth and validates database index", () => {
+  const base = {
+    name: "cache",
+    kind: "redis",
+    dbHost: "redis.local",
+    dbPort: "6379",
+    dbName: "",
+    dbUser: "",
+    dbPassword: "",
+    sshTunnel: "",
+  };
+  const ok = validateConnectionInput(base);
+  assert.equal(ok.ok, true, ok.errors.join("; "));
+
+  const withAuth = validateConnectionInput({ ...base, dbName: "3", dbUser: "acl", dbPassword: "pw" });
+  assert.equal(withAuth.ok, true, withAuth.errors.join("; "));
+
+  const editBlank = validateConnectionInput({ ...base }, { id: "c-redis", kind: "redis" });
+  assert.equal(editBlank.ok, true, editBlank.errors.join("; "));
+
+  const badDb = validateConnectionInput({ ...base, dbName: "70000" });
+  assert.equal(badDb.ok, false);
+  assert.ok(badDb.errors.some((e) => /数据库编号/.test(e)));
+  const badDbText = validateConnectionInput({ ...base, dbName: "abc" });
+  assert.equal(badDbText.ok, false);
+  const badUser = validateConnectionInput({ ...base, dbUser: "bad user" });
+  assert.equal(badUser.ok, false);
+  assert.ok(badUser.errors.some((e) => /用户名/.test(e)));
+  const missingHost = validateConnectionInput({ ...base, dbHost: "" });
+  assert.equal(missingHost.ok, false);
+  const badPort = validateConnectionInput({ ...base, dbPort: "0" });
+  assert.equal(badPort.ok, false);
+});
