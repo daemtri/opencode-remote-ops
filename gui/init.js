@@ -1096,7 +1096,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const saveSummary = !!(snap.settings && snap.settings.saveOutputSummary === true);
     const auditCount = Number(snap.auditCount) || 0;
     return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
-      buildDialogHeader(view, "settings", "设置", "审计记录与显示", () => {
+      buildDialogHeader(view, "settings", "设置", "", () => {
         Dialog.Close();
       }),
       ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, [
@@ -1138,12 +1138,6 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           }),
         ]),
-        ui.text("操作流仅保存在内存中，重启应用后清空。", {
-          key: "settings-note",
-          size: 11,
-          color: "text-weaker",
-          wrap: true,
-        }),
       ]),
     ]);
   }
