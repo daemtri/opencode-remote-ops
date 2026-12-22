@@ -1076,7 +1076,7 @@ module.exports = plugin.defineApp((ctx) => {
             program: commands.programFor("ssh", platform),
             args,
             keepStdin: true,
-            stderrFile: true,
+            stderrFile: false,
             env: tunnelRt.listener.Env || {},
           });
         } catch (e) {
@@ -1103,7 +1103,13 @@ module.exports = plugin.defineApp((ctx) => {
         } catch (e) {
           // ignore
         }
-        await probeTunnelDb(conn, rt, token, localPort, program);
+        try {
+          await probeTunnelDb(conn, rt, token, localPort, program);
+        } catch (e) {
+          const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
+          const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
+          throw new Error(errorText(e) + suffix);
+        }
         if (!runtimeIsCurrent(rt, token)) return;
         rt.status = "connected";
         rt.error = "";
