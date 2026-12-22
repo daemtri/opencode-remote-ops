@@ -760,6 +760,109 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
   }
 });
 
+test("AI operations auto-connect a saved disconnected connection and share one probe", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.equal(conn.status, "disconnected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-auto-1",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls -la", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      }),
+      makeReq({
+        id: "job-auto-2",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "pwd", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-auto-1"));
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-auto-2"));
+    const f1 = host.rpc.finishCalls.find((f) => f.input.id === "job-auto-1");
+    const f2 = host.rpc.finishCalls.find((f) => f.input.id === "job-auto-2");
+    assert.equal(f1.input.result.exitCode, 0);
+    assert.equal(f2.input.result.exitCode, 0);
+    assert.match(f1.input.result.stdout, /hello/);
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const probes = host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok"));
+    assert.equal(probes.length, 1);
+    assert.equal(host.listeners.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("auto-connect failure is returned to the AI with the connection error", async () => {
+  const host = start();
+  try {
+    host.probeResult = {
+      stderr: "Permission denied (publickey).",
+      exit: { code: 255, timedOut: false, killed: false },
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-auto-fail",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-auto-fail"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-auto-fail");
+    assert.match(finish.input.result.error, /Permission denied/);
+    await waitFor(() => host.latest.connections[0].status === "error");
+    assert.match(host.latest.connections[0].error, /Permission denied/);
+    await waitFor(() => host.storeValues.audit.some((e) => e.id === "job-auto-fail" && e.status === "error"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("write confirmation happens before auto-connect and execution", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-write-auto",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/auto-confirmed", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-write-auto"));
+    assert.equal(host.latest.connections[0].status, "disconnected");
+    assert.equal(host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok")).length, 0);
+    host.latest.request("confirm", { jobId: "job-write-auto", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-write-auto"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-write-auto");
+    assert.equal(finish.input.result.exitCode, 0);
+    assert.ok(host.processes.some((p) => p.spec.args.includes("touch /tmp/auto-confirmed")));
+    await waitFor(() => host.latest.connections[0].status === "connected");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("askpass answers secret prompts with the stored credential and ignores non-secret prompts", async () => {
   const host = start();
   try {
@@ -1005,8 +1108,6 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
     host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
     await waitFor(() => host.latest.connections.length === 1);
     const ssh = host.latest.connections[0];
-    host.latest.request("connect", { id: ssh.id });
-    await waitFor(() => host.latest.connections[0].status === "connected");
 
     host.latest.request("saveConnection", {
       name: "tunneled-db",
@@ -1021,11 +1122,17 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
     });
     await waitFor(() => host.latest.connections.length === 2);
     const db = host.latest.connections.find((c) => c.kind === "mysql");
+    // Connecting the DB connection automatically connects its SSH tunnel connection.
     host.latest.request("connect", { id: db.id });
     await waitFor(() => {
       const c = host.latest.connections.find((x) => x.id === db.id);
       return c && c.status === "connected";
     });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === ssh.id);
+      return c && c.status === "connected";
+    });
+    assert.equal(host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok")).length, 1);
     assert.equal(host.tunnels.length, 1);
     const tunnel = host.tunnels[0];
     assert.ok(tunnel.spec.args.includes("-N"));

@@ -412,9 +412,11 @@ test("window registers panel, dialog and command and renders connection cards", 
     assert.ok(findByText(tree, "远程操作"));
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "deploy@10.0.0.5:22"));
-    assert.ok(findByKey(tree, "c1-connect"));
+    assert.equal(findByKey(tree, "c1-connect"), null);
+    assert.equal(findByKey(tree, "c1-disconnect"), null);
     assert.ok(findByKey(tree, "c1-edit"));
     assert.ok(findByKey(tree, "c1-delete"));
+    assert.ok(findByText(tree, "未连接（AI 操作时自动连接）"));
     assert.ok(findByText(tree, "审计 2 条"));
     await flush();
     assert.ok(host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/a"));
@@ -684,8 +686,8 @@ test("panel filters operations, expands output and sends card/footer actions", a
     findByKey(tree, "ops-clear").props.onPress({ kind: "press" });
     assert.ok(host.requests.some((r) => r.kind === "clearDisplay"));
 
-    findByKey(tree, "c1-connect").props.onPress({ kind: "press" });
-    assert.ok(host.requests.some((r) => r.kind === "disconnect" && r.payload.id === "c1"));
+    assert.equal(findByKey(tree, "c1-connect"), null);
+    assert.equal(host.requests.some((r) => r.kind === "connect" || r.kind === "disconnect"), false);
 
     host.confirmQueue.push(true);
     findByKey(tree, "c1-delete").props.onPress({ kind: "press" });

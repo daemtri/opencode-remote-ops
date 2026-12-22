@@ -17,6 +17,7 @@ const TUNNEL_PROBE_DEADLINE_MS = 8000;
 const SSH_CONNECT_TIMEOUT_SEC = 15;
 const DB_CONNECT_TIMEOUT_SEC = 10;
 const DB_PROBE_TIMEOUT_SEC = 5;
+const AUTO_CONNECT_TIMEOUT_MS = 30000;
 const MAX_CAPTURE_CHARS = 512 * 1024;
 const MAX_OPERATIONS = 200;
 const MAX_SNAPSHOT_OUTPUT_CHARS = 65536;
@@ -1004,6 +1005,32 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
+  async function ensureTunnelConnection(tunnelConn, isStillWanted) {
+    const deadline = System.Now() + AUTO_CONNECT_TIMEOUT_MS;
+    let connectStarted = false;
+    while (!disposed) {
+      if (isStillWanted && !isStillWanted()) return "";
+      const rt = runtime.get(tunnelConn.id);
+      const status = rt ? rt.status : "disconnected";
+      if (status === "connected" && rt && rt.listener && rt.secrets) return "";
+      if (status === "connecting") {
+        if (System.Now() > deadline) {
+          return "SSH 隧道连接「" + tunnelConn.name + "」自动连接超时";
+        }
+        await task.wait(0.12);
+        continue;
+      }
+      if (connectStarted) {
+        const detail = rt && rt.error ? rt.error : "连接已断开或不存在";
+        return "SSH 隧道连接「" + tunnelConn.name + "」自动连接失败：" + detail;
+      }
+      connectStarted = true;
+      connectConnection(tunnelConn.id);
+      await task.wait(0.05);
+    }
+    return "插件已卸载";
+  }
+
   async function connectDb(conn, rt, token, secrets) {
     const tool = dbToolName(conn.kind);
     const program = commands.programFor(tool, platform);
@@ -1012,9 +1039,14 @@ module.exports = plugin.defineApp((ctx) => {
       if (!tunnelConn || tunnelConn.kind !== "ssh") {
         throw new Error("SSH 隧道连接不存在：请编辑连接并重新选择 SSH 隧道。");
       }
+      const tunnelReadyError = await ensureTunnelConnection(tunnelConn, () =>
+        runtimeIsCurrent(rt, token)
+      );
+      if (!runtimeIsCurrent(rt, token)) return;
+      if (tunnelReadyError) throw new Error(tunnelReadyError);
       const tunnelRt = runtime.get(tunnelConn.id);
       if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.listener || !tunnelRt.secrets) {
-        throw new Error("SSH 隧道连接「" + tunnelConn.name + "」未连接：请先在面板中连接它。");
+        throw new Error("SSH 隧道连接「" + tunnelConn.name + "」未就绪");
       }
       const localPort = System.FreePort();
       if (!localPort) throw new Error("无法分配本地空闲端口用于 SSH 隧道");
@@ -1275,7 +1307,6 @@ module.exports = plugin.defineApp((ctx) => {
     if (jobs.has(id)) return;
     const payload = req.payload && typeof req.payload === "object" ? req.payload : {};
     const conn = readConnections().find((c) => c.id === String(req.connectionId || ""));
-    const rt = conn ? runtime.get(conn.id) : null;
     const rawSummary = makeSummaryRaw(action, payload);
     const op = createOp(req, conn, rawSummary);
     const readOnlyOp =
@@ -1311,18 +1342,7 @@ module.exports = plugin.defineApp((ctx) => {
         status: "error",
         exitCode: null,
         error: op.error,
-        result: { error: "连接不存在或已被删除：" + job.connectionId },
-      });
-      return;
-    }
-    if (!rt || rt.status !== "connected") {
-      op.status = "error";
-      op.error = "连接未开启";
-      finalizeJob(job, {
-        status: "error",
-        exitCode: null,
-        error: "连接未开启：请先在右侧面板中手动连接",
-        result: { error: "连接「" + conn.name + "」未开启，请在右侧面板中手动连接后再试。" },
+        result: { error: "连接不存在或已被删除：" + job.connectionId + "。请让用户在右侧面板中新建连接。" },
       });
       return;
     }
@@ -1363,6 +1383,33 @@ module.exports = plugin.defineApp((ctx) => {
     op.startedAt = System.Now();
     bump(true);
     startJobExecution(job);
+  }
+
+  async function ensureConnectionReady(job) {
+    const connectionId = job.connectionId;
+    const deadline = System.Now() + AUTO_CONNECT_TIMEOUT_MS;
+    let connectStarted = false;
+    while (!disposed) {
+      if (job.cancelRequested) return "__cancelled__";
+      const conn = readConnections().find((c) => c.id === connectionId);
+      if (!conn) return "连接不存在或已被删除";
+      const rt = runtime.get(connectionId);
+      const status = rt ? rt.status : "disconnected";
+      if (status === "connected") return "";
+      if (status === "connecting") {
+        if (System.Now() > deadline) return "自动连接超时，请在右侧面板检查连接配置";
+        await task.wait(0.12);
+        continue;
+      }
+      if (connectStarted) {
+        if (status === "error" && rt && rt.error) return rt.error;
+        return "自动连接失败或连接已断开";
+      }
+      connectStarted = true;
+      connectConnection(connectionId);
+      await task.wait(0.05);
+    }
+    return "插件已卸载";
   }
 
   function startJobExecution(job) {
@@ -1407,8 +1454,49 @@ module.exports = plugin.defineApp((ctx) => {
   async function executeSshJob(job) {
     const op = job.op;
     const conn = readConnections().find((c) => c.id === job.connectionId);
+    if (!conn) {
+      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: {
+          exitCode: null,
+          stdout: op.stdout,
+          stderr: op.stderr,
+          durationMs: 0,
+          timedOut: false,
+          cancelled: false,
+          error: msg,
+        },
+      });
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (ready) {
+      const msg = ready;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: {
+          exitCode: null,
+          stdout: op.stdout,
+          stderr: op.stderr,
+          durationMs: op.startedAt > 0 ? Math.max(0, System.Now() - op.startedAt) : 0,
+          timedOut: false,
+          cancelled: false,
+          error: msg,
+        },
+      });
+      return;
+    }
     const rt = runtime.get(job.connectionId);
-    if (!conn || !rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
+    if (!rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
       const msg = "连接未开启或已断开，请重新连接后再试。";
       await finalizeJob(job, {
         status: "error",
@@ -1533,9 +1621,8 @@ module.exports = plugin.defineApp((ctx) => {
   async function executeDbJob(job) {
     const op = job.op;
     const conn = readConnections().find((c) => c.id === job.connectionId);
-    const rt = runtime.get(job.connectionId);
-    if (!conn || !rt || rt.status !== "connected" || !rt.secrets) {
-      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+    if (!conn) {
+      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -1569,6 +1656,36 @@ module.exports = plugin.defineApp((ctx) => {
     job.sql = sql;
     if (job.cancelRequested) {
       await finalizeCancelled(job, sql);
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job, sql);
+      return;
+    }
+    if (ready) {
+      const msg = ready;
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: dbErrorResult(job, msg, null, op, { sql }),
+      });
+      return;
+    }
+    const rt = runtime.get(job.connectionId);
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
+      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: dbErrorResult(job, msg, null, op, { sql }),
+      });
       return;
     }
     const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
@@ -1913,11 +2030,9 @@ module.exports = plugin.defineApp((ctx) => {
 
   function buildPollInput() {
     const running = Array.from(jobs.keys());
-    const connected = [];
-    for (const conn of readConnections()) {
-      const rt = runtime.get(conn.id);
-      if (rt && rt.status === "connected") connected.push(conn.id);
-    }
+    // Every saved connection is claimable: the app half auto-connects it when
+    // the AI operation actually runs (write operations still confirm first).
+    const connected = readConnections().map((conn) => conn.id);
     return { clientId, running, connected };
   }
 

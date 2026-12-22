@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（100 个测试全绿）；已修复新建连接弹窗字段无法点击聚焦与控制台评审发现的注入/轮询/保存原子性问题；待真实 SSH/DB 连接与面板 UI 目检。**
+> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（103 个测试全绿）；AI 工具调用已改为自动连接（含 SSH 隧道依赖自动连接），真实 SSH 自动连接只读命令已实测；待真实 DB 客户端连接与面板 UI 目检。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -12,7 +12,7 @@
 
 - 在右侧面板里管理 **SSH / MySQL / PostgreSQL** 连接（凭据由用户填写，AI 永远拿不到明文秘钥/密码）。
 - AI 通过插件注册的工具对远端执行 SSH 命令、执行 SQL、查看表结构。
-- 右侧面板手动点「连接」后 AI 才能操作；写操作每次都要人工确认；只读连接禁止写操作。
+- AI 调用工具时若连接未连接会自动连接（SSH/DB/SSH 隧道依赖）；连接状态自动维护，面板不显示连接/断开按钮（仅状态、编辑、删除）；写操作每次都要人工确认；只读连接禁止写操作。
 - 右侧面板实时显示 AI 的远程操作流（不含手动执行框），审计记录脱敏保存在 Store（SQLite）。
 
 **硬约束**
@@ -33,7 +33,7 @@
 - 面板只做连接管理 + 实时操作流，**不做手动执行输入框**。
 
 ### 2.2 安全策略
-- 连接必须由用户在面板中手动点「连接」；未连接时 AI 工具调用必须快速失败并提示去面板连接。
+- （2026-12-22 用户变更需求）不再要求先手动点「连接」：AI 调用工具时自动连接已保存的连接（失败返回连接错误）；连接状态自动维护，界面移除连接/断开按钮；写操作仍每次人工确认；只读连接仍拒绝写操作。
 - 写操作每次人工确认（`Dialog.ConfirmAsync`）；只读操作直接执行并记审计。
 - 每个连接有「只读」开关；只读连接直接拒绝写操作（不弹确认）。
 - AI 不接触秘钥：`secrets` 能力只在 GUI 半边使用，server 半边（Node）只有 `ctx.storage`（明文 JSON），**绝不用它存凭据**。
@@ -75,7 +75,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（右侧面板、连接表单、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets / redact / audit / commands / schema / parse
-├─ test/                     # 14 个测试文件，node --test 100/100 通过
+├─ test/                     # 14 个测试文件，node --test 103/103 通过
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
 
@@ -105,7 +105,7 @@ export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
   2. `registration.events.emit("changed", { reason: "queued" })`（唤醒 GUI 立即 poll）
   3. 把 `job.promise` 与 `context.signal`、超时竞速：
      - `context.signal` abort → `store.cancel(job.id, "已取消")`（下一次 poll 会让 GUI kill 子进程）并返回取消结果；
-     - 工具超时（如 `timeoutSec + 15s`，或 `timeoutSec + 20s`）→ `store.cancel`；
+     - 工具超时（`timeoutSec + 30s`，含自动连接等待余量）→ `store.cancel`；
      - 注意：读取 `context.signal` 即表示选择协作式停止（见 `dist/promise/tool.d.ts`）。
   4. `context.progress({ status: "..." })` 可上报等待确认/运行中（**Tool.Metadata 具体字段待核对**，文档示例用 `{ status: "greeting" }`）。
   5. 返回 `{ content: text }`（**待核对 `Tool.Result` 结构**，文档示例就是 `{ content: "..." }`；错误可用内容文本或抛错，待定）。
@@ -115,7 +115,7 @@ export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
   - 输出上限默认 64KB / 200 行；`maxRows` 参数限制 1..200。
 - `createJobStore()`（`src/lib/jobs.js`）当前行为：
   - `add({ action, connectionId, payload, needsConfirm, meta })` → `{ id, promise, ... }`；`ACTIONS` 目前是 `["ssh_exec","db_query"]`，**需加 `"list_connections"`、`"db_schema"`**（同时补测试）。
-  - `poll(clientId, runningIds, connectedIds)`：只认领 `connectionId ∈ connectedIds` 的未认领 job；若 `connectedIds` 是数组且 job 未连接且 `Date.now() - createdAt > UNCONNECTED_GRACE_MS (1200ms)` → reject，错误信息提示去右侧面板手动连接。**注意**：GUI 必须每 ≤1s poll 一次（建议 300ms）或把宽限调大到 2500ms。
+  - `poll(clientId, runningIds, connectedIds)`：只认领 `connectionId ∈ connectedIds` 的未认领 job；若 `connectedIds` 是数组且不在其中且 `Date.now() - createdAt > UNCONNECTED_GRACE_MS (2500ms)` → reject。现在 app 半边把**所有已保存连接 ID** 作为 `connected` 传给 poll，使未连接连接的任务也能被认领并在执行前自动连接；不存在的连接仍走宽限失败；list_connections 为全局动作不受 gating。
   - `runningIds` 中若在 `cancelledIds` 里 → 返回 `cancelled: [ids]` 一次后清除（GUI 据此 kill 进程）。
   - `complete(id, result)` / `cancel(id, reason)`；重复/已结束返回 false。
   - 测试在 `test/jobs.test.js`（已包含「只认领已连接连接」的测试）。
@@ -383,10 +383,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands、schema、parse | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、RPC 300ms 轮询、确认、取消/超时、审计、contract、清理 | ✅ 宿主模拟测试 + 实测轮询应答 |
 | `gui/init.js` | window 半边：面板、连接表单、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 |
-| `test/*.test.js` | 14 个文件 100 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 14 个文件 103 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 100 / pass 100 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 103 / pass 103 / fail 0`（2026-12-22）。
 
 **Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
@@ -430,7 +430,7 @@ node --test
 - [ ] 连接状态点正确（连接中 → 已连接/错误）；断开后隧道/子进程被杀。
 - [ ] 只读命令直接执行并出现在操作流；写命令弹确认；拒绝有记录；只读连接写命令直接拒绝。
 - [ ] 超时 kill 子进程并返回「timed out」；工具取消后下一次 poll 会 kill 子进程。
-- [ ] 未连接时 AI 工具在 ~1–3 秒内失败并提示去面板连接。
+- [x] 未连接但已保存的连接：AI 工具调用会自动连接后执行（并发任务共享单次连接探测；DB 隧道会自动连接依赖的 SSH 连接）；连接不存在/GUI 未响应时快速失败并提示。
 - [ ] 操作流按连接/只看写过滤、点开看输出、清空显示只清 UI。
 - [ ] 审计 ≤500 条，口令/私钥不落 Store，输出摘要开关生效。
 - [ ] 重启插件/退出 app 时进程/隧道被清理。
@@ -468,6 +468,7 @@ node --test
 - `gui/app.js` 额外修正：动作与连接类型不匹配（如对 MySQL 连接调 `ssh_exec`）直接拒绝；工具未认领时 server 侧 2.6s 定时失败（`unclaimedTimeoutMs` 可测试覆盖）；window 半边在 setup/路由变化时通过 `App.Route()` 上报目录，无需先打开面板。
 - **新建连接弹窗字段无法鼠标聚焦修复**：`ctx.AddDialog` 的 `view.Memo` 版本必须包含所有 `Editor.Version()`（焦点/选区/文本变化都会变）；否则真实 Desktop 中 `ui.field` 点击无法获得焦点（UIA 结构正常但焦点留在 Dialog Window）。已修复并用 UIA + 真实鼠标点击实测输入框可聚焦、可输入（`gui/init.js` dialog render）。
 - **评审修复**：`buildSchemaSql` 对 MySQL 表名同时转义 `\` 与 `'` 并拒绝控制字符（防 `mysql -e` 多语句注入）；`persistConnection` 保存前备份旧凭据、失败回滚，编辑与并发删除不复活连接；目录轮询改为按目标并发/独立 inflight（慢目录不阻塞其他目录）并限制目录数；`live.Changed` 仅在状态切入 active 时复位目录；job id 加每 store 随机前缀避免跨目录实例同毫秒冲突。未处理的小问题（deferred）：多窗口同时弹同一写确认、多语句 SQL 输出只按单一结果集解析。
+- **自动连接实测（2026-12-22 用户变更需求）**：插件重载后 `remote_list_connections` 显示「信汇 | ssh | 未连接」，直接调用 `ssh_exec(c-82b69e59ce7d, "find /mnt/app -mindepth 1 -maxdepth 1 -type d")` 未手动点连接，插件自动连接并在约 1.4 秒内成功返回目录列表，随后连接状态变为「已连接」；写操作仍先在确认后连接/执行（测试覆盖）、只读连接拒绝写操作、SSH 隧道依赖自动连接（测试覆盖）。界面已移除连接/断开按钮，卡片状态自动显示，仅保留编辑/删除（window 测试覆盖）。
 
 ---
 

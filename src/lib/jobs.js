@@ -65,7 +65,7 @@ export function createJobStore() {
             job.settled = true;
             job.reject(
               new Error(
-                `连接 "${job.connectionId}" 未开启或不存在：请在右侧面板中手动连接后再试。`
+                `连接 "${job.connectionId}" 不存在或未就绪：请在右侧面板中确认已保存该连接（执行时会自动连接）。`
               )
             );
           }

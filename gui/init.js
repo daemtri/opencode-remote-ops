@@ -593,7 +593,7 @@ module.exports = plugin.defineWindow((ctx) => {
               rev.Fire();
             }),
           }),
-          ui.text("通过 SSH 连接转发到数据库主机；需要该 SSH 连接先处于已连接状态。", {
+          ui.text("通过 SSH 连接转发到数据库主机；使用时若该 SSH 连接未连接会自动连接。", {
             size: 11,
             color: "text-weaker",
             wrap: true,
@@ -736,7 +736,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     } else if (status === "error" && c.error) {
       children.push(
-        ui.text("连接失败：" + c.error, {
+        ui.text("连接失败：" + c.error + "（下次 AI 操作时会自动重试）", {
           key: c.id + "-error",
           size: 11,
           color: "status-danger",
@@ -751,22 +751,17 @@ module.exports = plugin.defineWindow((ctx) => {
           color: "status-success",
         })
       );
+    } else {
+      children.push(
+        ui.text("未连接（AI 操作时自动连接）", {
+          key: c.id + "-idle",
+          size: 11,
+          color: "text-weaker",
+        })
+      );
     }
     children.push(
       ui.row({ key: c.id + "-actions", w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.button({
-          key: c.id + "-connect",
-          text: status === "connected" ? "断开" : status === "error" ? "重试连接" : "连接",
-          icon: status === "connected" ? "close" : "link",
-          variant: status === "connected" ? "outline" : "primary",
-          size: "small",
-          loading: busy,
-          disabled: busy,
-          onPress: view.Handler(() => {
-            if (busy) return;
-            send(status === "connected" ? "disconnect" : "connect", { id: c.id });
-          }),
-        }),
         ui.button({
           key: c.id + "-edit",
           text: "编辑",
@@ -845,7 +840,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text("连接", { size: 12, weight: "semibold", color: "text-strong" }),
         ui.text("(" + conns.length + ")", { size: 11, color: "text-weaker" }),
         ui.spacer(),
-        ui.text("AI 只能操作已连接的连接", { size: 11, color: "text-weaker" }),
+        ui.text("AI 操作时会自动连接", { size: 11, color: "text-weaker" }),
       ]),
     ];
     if (!conns.length) {
@@ -864,7 +859,7 @@ module.exports = plugin.defineWindow((ctx) => {
           [
             ui.icon("server", { size: 22, color: "icon-weaker" }),
             ui.text("还没有连接", { size: 12, weight: "semibold", color: "text-strong" }),
-            ui.text("添加 SSH 或 MySQL / PostgreSQL 连接。连接后 AI 才能通过工具操作远端。", {
+            ui.text("添加 SSH 或 MySQL / PostgreSQL 连接。AI 调用工具时会自动连接，写操作仍会弹窗确认。", {
               size: 11,
               color: "text-weak",
               textAlign: "center",

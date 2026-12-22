@@ -9,7 +9,7 @@ import { formatDbResult, formatExecResult } from "./lib/parse.js";
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const MAX_SSH_TIMEOUT_SEC = 3600;
 const DEFAULT_DB_TIMEOUT_SEC = 60;
-const TOOL_TIMEOUT_MARGIN_MS = 15000;
+const TOOL_TIMEOUT_MARGIN_MS = 30000;
 const DEFAULT_DB_MAX_ROWS = 200;
 const MAX_OUTPUT_CHARS = 65536;
 
@@ -139,10 +139,10 @@ function formatDbOutcome(outcome, { sql, maxRows }) {
 function formatConnectionList(result) {
   const list = Array.isArray(result.connections) ? result.connections : [];
   if (!list.length) {
-    return "没有已保存的连接。请让用户在右侧面板「远程操作」中新建连接并点击「连接」。";
+    return "没有已保存的连接。请让用户在右侧面板「远程操作」中新建连接（AI 调用工具时会自动连接）。";
   }
   const lines = [
-    `已保存连接（共 ${list.length} 个）。只有「已连接」的连接才能执行操作；未连接时请让用户在右侧面板「远程操作」中手动点击「连接」。`,
+    `已保存连接（共 ${list.length} 个）。直接用 connectionId 操作即可：未连接时插件会自动连接；只读连接会拒绝写操作，写操作会请求用户确认。`,
   ];
   for (const raw of list) {
     const c = raw || {};
@@ -266,7 +266,7 @@ export async function createRemoteOps(ctx, options = {}) {
     // hanging until the tool timeout (useful when the GUI half is not running).
     const unclaimedTimer = setTimeout(() => {
       if (store.has(job.id) && job.claimedBy === null) {
-        store.cancel(job.id, "面板未响应或连接未开启：请在右侧面板中手动连接后再试。");
+        store.cancel(job.id, "面板未响应：请在右侧面板中确认插件已加载且连接已保存（AI 操作会自动连接）。");
       }
     }, Math.max(0, Number(unclaimedTimeoutMs) || 0));
     let outcome;
@@ -312,7 +312,7 @@ export async function createRemoteOps(ctx, options = {}) {
       name: "remote_list_connections",
       description:
         "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL 连接（仅安全元数据，不含密码或私钥）。" +
-        "执行远程操作前先调用它获取 connectionId；连接必须由用户在右侧「远程操作」面板中手动点击连接后才能使用。",
+        "执行远程操作前先调用它获取 connectionId；调用操作工具时若连接未连接会自动连接，无需用户手动点连接。",
       input: {
         type: "object",
         properties: {},
@@ -336,8 +336,9 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "ssh_exec",
       description:
-        "在用户已在右侧面板手动连接的 SSH 连接上执行命令。只读命令直接执行，写操作会弹窗请求用户确认；" +
-        "只读连接会直接拒绝写操作。timeoutSec 为 1..3600 秒（默认 60）。输出上限约 64KB。",
+        "在已保存的 SSH 连接上执行命令；连接未连接时会自动连接（失败会返回连接错误）。" +
+        "只读命令直接执行，写操作会弹窗请求用户确认；只读连接会直接拒绝写操作。" +
+        "timeoutSec 为 1..3600 秒（默认 60）。输出上限约 64KB。",
       input: {
         type: "object",
         properties: {
@@ -387,8 +388,9 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "db_query",
       description:
-        "在用户已连接的 MySQL / PostgreSQL 连接上执行 SQL。只读查询直接执行，写操作会弹窗请求用户确认；" +
-        "只读连接会直接拒绝写操作。maxRows 为 1..200（默认 200），输出上限约 64KB。",
+        "在已保存的 MySQL / PostgreSQL 连接上执行 SQL；连接未连接时会自动连接（必要时自动连接其 SSH 隧道）。" +
+        "只读查询直接执行，写操作会弹窗请求用户确认；只读连接会直接拒绝写操作。" +
+        "maxRows 为 1..200（默认 200），输出上限约 64KB。",
       input: {
         type: "object",
         properties: {
@@ -439,8 +441,8 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "db_schema",
       description:
-        "查看用户已连接的 MySQL / PostgreSQL 数据库表结构（始终只读）。table 留空列出所有表；" +
-        "传入表名列出该表的字段。",
+        "查看已保存的 MySQL / PostgreSQL 数据库表结构（始终只读；未连接时会自动连接）。" +
+        "table 留空列出所有表；传入表名列出该表的字段。",
       input: {
         type: "object",
         properties: {
