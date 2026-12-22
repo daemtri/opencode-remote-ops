@@ -92,6 +92,8 @@ function createHost(options = {}) {
       : { builtin: false, mysql: false, postgres: false, runtime: "node", version: "" },
     serverEndpoint: options.serverEndpoint ? clone(options.serverEndpoint) : { sameMachine: true },
     runAsyncHandler: options.runAsyncHandler || null,
+    httpCalls: [],
+    httpHandler: null,
     logs: { warn: [], error: [] },
     timers: new Set(),
     disposed: false,
@@ -266,12 +268,19 @@ function createHost(options = {}) {
     },
     async WriteDataFileAsync(rel, content, opts) {
       host.dataWrites.push({ rel, temp: !!(opts && opts.temp) });
-      host.dataFiles.set(dataKey(rel, opts), String(content));
+      host.dataFiles.set(dataKey(rel, opts), content);
       return { ok: true };
     },
     async ReadDataFileAsync(rel, opts) {
       const key = dataKey(rel, opts);
       return host.dataFiles.has(key) ? host.dataFiles.get(key) : null;
+    },
+    async ReadDataBytesAsync(rel, opts) {
+      const key = dataKey(rel, opts);
+      if (!host.dataFiles.has(key)) return null;
+      const value = host.dataFiles.get(key);
+      if (typeof value === "string") return new TextEncoder().encode(value);
+      return value;
     },
     async DeleteDataFileAsync(rel, opts) {
       const key = dataKey(rel, opts);
@@ -427,6 +436,15 @@ function createHost(options = {}) {
       return host.serverEndpoint || { sameMachine: true };
     },
   };
+  services.Http = options.noHttp
+    ? undefined
+    : {
+        async FetchAsync(req) {
+          host.httpCalls.push(clone(req));
+          if (host.httpHandler) return host.httpHandler(req);
+          return { ok: false, error: "no handler" };
+        },
+      };
   services.Console = {
     Log() {},
     Warn(...args) {
@@ -1106,6 +1124,75 @@ test("builtin query timeout, cancellation and errors map to operation states", a
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-cancel" && op.status === "cancelled"));
     const cancelAudit = host.storeValues.audit.find((e) => e.id === "job-cancel");
     assert.equal(cancelAudit.status, "cancelled");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("installClient guards unsupported tools, platforms and duplicate installs", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    await waitFor(() => host.latest.drivers && host.latest.drivers.checked);
+    host.latest.request("installClient", { tool: "postgres" });
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.equal(host.httpCalls.length, 0);
+
+    let resolveHttp = null;
+    host.httpHandler = () =>
+      new Promise((resolve) => {
+        resolveHttp = resolve;
+      });
+    host.latest.request("installClient", { tool: "mysql" });
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        host.latest.clients.mysql.installing === true &&
+        host.latest.clients.mysql.phase === "downloading"
+    );
+    assert.equal(host.httpCalls.length, 1);
+    host.latest.request("installClient", { tool: "mysql" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.httpCalls.length, 1);
+    assert.equal(host.latest.clients.mysql.installing, true);
+    resolveHttp({ ok: true, status: 200, bytes: Uint8Array.from([1, 2, 3]) });
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        host.latest.clients.mysql.installing === false &&
+        /SHA-256/.test(host.latest.clients.mysql.error)
+    );
+    assert.equal(
+      host.dataWrites.some((w) => w.rel.startsWith("clients/")),
+      false
+    );
+  } finally {
+    cleanupHost(host);
+  }
+
+  const linuxHost = start({ platform: "linux" });
+  try {
+    linuxHost.latest.request("installClient", { tool: "mysql" });
+    await waitFor(() => linuxHost.latest.notice && linuxHost.latest.notice.level === "error");
+    assert.equal(linuxHost.httpCalls.length, 0);
+  } finally {
+    cleanupHost(linuxHost);
+  }
+});
+
+test("installClient reports missing network service inline", async () => {
+  const host = start({ platform: "windows", noHttp: true });
+  try {
+    host.latest.request("installClient", { tool: "mysql" });
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        /network/.test(host.latest.clients.mysql.error || "") &&
+        host.latest.clients.mysql.installing === false
+    );
+    assert.equal(host.httpCalls.length, 0);
   } finally {
     cleanupHost(host);
   }

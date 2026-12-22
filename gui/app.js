@@ -5,6 +5,7 @@
 const plugin = require("@opencode/plugin");
 const commands = require("./lib/commands.js");
 const clientsLib = require("./lib/clients.js");
+const clientInstallLib = require("./lib/client-install.js");
 const secretsLib = require("./lib/secrets.js");
 const { redactSecrets } = require("./lib/redact.js");
 const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
@@ -45,6 +46,12 @@ module.exports = plugin.defineApp((ctx) => {
     Servers = ctx.GetService("Servers");
   } catch (e) {
     Servers = null;
+  }
+  let Http = null;
+  try {
+    Http = ctx.GetService("Http");
+  } catch (e) {
+    Http = null;
   }
 
   const platform = App.Platform;
@@ -2366,6 +2373,80 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
+  function handleInstallClient(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const tool = String(p.tool || "");
+    if (tool !== "mysql" || !clientsLib.supportsInstall(tool, platform)) {
+      setNotice(
+        "error",
+        "当前平台仅支持一键安装 MySQL 客户端；PostgreSQL 请使用内置驱动或手动安装 psql。"
+      );
+      return;
+    }
+    if (clientsState.mysql.installing === true) return;
+    if (!Http || typeof Http.FetchAsync !== "function") {
+      clientsState.mysql = {
+        ...clientsState.mysql,
+        installing: false,
+        phase: "",
+        error: "缺少网络权限（network），无法下载客户端安装包",
+      };
+      bump(true);
+      return;
+    }
+    const manifest = clientsLib.getManifest("mysql");
+    clientsState.mysql = {
+      ...clientsState.mysql,
+      installing: true,
+      phase: "downloading",
+      error: "",
+    };
+    bump(true);
+    task.spawn(async () => {
+      let result;
+      try {
+        result = await clientInstallLib.installClientPackage({
+          manifest,
+          platform,
+          Http,
+          App,
+          Process,
+          onPhase: (phase) => {
+            if (clientsState.mysql.installing) {
+              clientsState.mysql.phase = phase;
+              bump(true);
+            }
+          },
+        });
+      } catch (e) {
+        result = { ok: false, error: errorText(e) };
+      }
+      if (result && result.ok === true) {
+        clientsState.mysql = {
+          available: true,
+          source: "managed",
+          version: manifest.version,
+          path: clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform),
+          installable: clientsLib.supportsInstall("mysql", platform),
+          installing: false,
+          phase: "",
+          error: "",
+        };
+        bump(true);
+      } else {
+        const message = redactSecrets(String((result && result.error) || "安装客户端失败")).slice(0, 600);
+        clientsState.mysql = {
+          ...clientsState.mysql,
+          installing: false,
+          phase: "",
+          error: message,
+        };
+        logWarn("[remote-ops] install mysql client failed: " + message);
+        bump(true);
+      }
+    });
+  }
+
   function handleUpdateSettings(payload) {
     const current = readSettings();
     const p = payload && typeof payload === "object" ? payload : {};
@@ -2415,6 +2496,8 @@ module.exports = plugin.defineApp((ctx) => {
         task.spawn(async () => {
           await refreshClients();
         });
+      } else if (kind === "installClient") {
+        handleInstallClient(p);
       } else {
         logWarn("[remote-ops] unknown contract request: " + String(kind));
       }
