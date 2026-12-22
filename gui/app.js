@@ -319,7 +319,6 @@ module.exports = plugin.defineApp((ctx) => {
       operations,
       pendingConfirms: confirms,
       settings: readSettings(),
-      drivers: { ...drivers },
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
       auditCount: readAudit().length,

@@ -741,27 +741,6 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         ])
       );
-
-      const dbKind = form.kind === "postgres" ? "postgres" : "mysql";
-      const driversSnap = snap.drivers && typeof snap.drivers === "object" ? snap.drivers : {};
-      const builtinAvailable = driversSnap.builtin === true && driversSnap[dbKind] === true;
-      const builtinText =
-        driversSnap.checked === true
-          ? builtinAvailable
-            ? "内置驱动：可用"
-            : "内置驱动：不可用"
-          : "内置驱动：检测中…";
-      body.push(
-        ui.col({ key: "form-driver-status", w: "full", gap: 4 }, [
-          formLabel("数据库驱动"),
-          ui.text(builtinText, {
-            key: "form-builtin-status",
-            size: 11,
-            color: builtinAvailable ? "status-success" : "text-weak",
-            wrap: true,
-          }),
-        ])
-      );
     }
 
     if (form.error) {

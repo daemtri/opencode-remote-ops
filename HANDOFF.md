@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**数据库统一由内置驱动（OpenCode server 的 Bun.SQL）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除（134 个测试全绿，15 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅显示内置驱动状态。**
+> 当前阶段：**数据库统一由内置驱动（OpenCode server 的 Bun.SQL）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除（134 个测试全绿，15 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -74,7 +74,7 @@ D:\Workspace\opencode-remote-ops
 ├─ gui/
 │  ├─ plugin.toml            # 已实现：GUI manifest（contract 1.22，capabilities=process/secrets/server-rpc，package.json exports ./gui-experimental）
 │  ├─ app.js                 # 已实现：app 半边（Askpass、Secrets、连接/隧道、内置驱动调用与同机检查、RPC 轮询、确认、审计、contract）
-│  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单仅显示内置驱动状态、写确认、命令、路由目录上报）
+│  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单仅连接字段、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse
 ├─ test/                     # 15 个测试文件，node --test 134/134 通过
@@ -383,7 +383,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities process/secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands（SSH 参数与连接校验，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置驱动同机检查、driverStatus 探测、内置 `dbRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
-| `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（仅内置驱动状态）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
+| `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（仅连接字段，无驱动/客户端控件）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
 | `test/*.test.js` | 15 个文件 134 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动/已知限制/实测记录 | ✅ |
 

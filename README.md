@@ -36,7 +36,7 @@ robocopy D:\Workspace\opencode-remote-ops `
 1. 在 OpenCode Desktop 右侧面板打开 **「远程操作」**（或命令面板执行 `Remote Ops: 切换面板` / 输入 `/remote-ops`）。主面板是操作流控制台，顶部只显示连接状态摘要和「连接管理」入口。
 2. 点「连接管理」打开连接管理弹窗，再点「新建连接」填写连接信息（也可用命令面板 `Remote Ops: 管理连接` 直接打开）：
    - **SSH**：主机、端口、用户名、认证方式（私钥 PEM / 密码）；私钥口令可选。
-   - **MySQL / PostgreSQL**：主机、端口、数据库名、用户名、密码；可选通过某个已配置的 SSH 连接做隧道（使用时若该 SSH 连接未连接会自动连接）。表单只显示内置驱动状态（可用 / 不可用 / 检测中），没有执行引擎选择或客户端安装控件。
+   - **MySQL / PostgreSQL**：主机、端口、数据库名、用户名、密码；可选通过某个已配置的 SSH 连接做隧道（使用时若该 SSH 连接未连接会自动连接）。表单只包含连接字段，不显示执行引擎、驱动状态或客户端安装控件。
    - 可打开「只读连接」开关；编辑时敏感字段留空表示保持原值。
    - 同一类型（SSH / MySQL / PostgreSQL）下连接名称不能重复（忽略首尾空白和大小写）；不同类型允许同名。
 3. 连接无需先手动连接：AI 调用工具时会自动连接并执行；面板只显示自动维护的连接状态，没有连接/断开按钮。
@@ -85,7 +85,7 @@ robocopy D:\Workspace\opencode-remote-ops `
 node --test        # 或 npm test
 ```
 
-当前共 134 个测试（15 个测试文件），覆盖：读写分类、结果格式化与截断、schema SQL、分片、脱敏、审计裁剪、SSH 参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理）；GUI 侧纯逻辑（连接校验/重名检测/旧 `driver` 字段忽略、格式化）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、内置驱动可用性与同机关闭失败保护、`SELECT 1` 与 SSH 隧道端口探测、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接与断开、已移除客户端管理请求被忽略、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、仅内置驱动状态显示、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
+当前共 134 个测试（15 个测试文件），覆盖：读写分类、结果格式化与截断、schema SQL、分片、脱敏、审计裁剪、SSH 参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理）；GUI 侧纯逻辑（连接校验/重名检测/旧 `driver` 字段忽略、格式化）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、内置驱动可用性与同机关闭失败保护、`SELECT 1` 与 SSH 隧道端口探测、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接与断开、已移除客户端管理请求被忽略、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、无驱动/客户端控件、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
 
 目录结构：
 
@@ -95,7 +95,7 @@ src/server.js          工具注册、RPC（poll/finish/driverStatus/dbRun/dbCan
 src/lib/               分类、结果格式化、分片、schema SQL、任务队列、db-driver（Bun.SQL 内置驱动）
 gui/plugin.toml        GUI manifest（id=remote-ops, contract=1.22, capabilities=process/secrets/server-rpc）
 gui/app.js             app 半边：连接/隧道/Askpass/RPC 轮询/凭据/审计/contract/内置驱动调用与同机检查
-gui/init.js            window 半边：面板、连接表单弹窗（仅内置驱动状态）、写确认、命令
+gui/init.js            window 半边：面板、连接表单弹窗（仅连接字段）、写确认、命令
 gui/lib/               GUI 侧 CJS 纯逻辑（secrets/redact/audit/commands/schema/parse）
 gui/package.json       {"type":"commonjs"}（仅供 Node 测试直接加载 GUI CJS 模块）
 test/                  单元与宿主模拟测试（15 个文件，134 个测试）
@@ -114,7 +114,7 @@ RPC（server 注册，GUI 调用）：
 ## 已知限制与实测记录
 
 - 在 OpenCode Desktop 2.6.7 上实测：本地插件目录混合包可被识别（`plugin.list` 显示 `server + gui`），server 工具注册成功；真实调用 `remote_list_connections` 由 GUI app 半边在约 0.3 秒内应答；插件重载后「信汇」显示未连接，直接调用 `ssh_exec` 自动连接（总计约 1.4 秒）并成功执行只读命令，随后状态变为已连接；`known_hosts` 已在插件数据目录创建；Win32-OpenSSH 接受 `UserKnownHostsFile=C:/...` 形式的路径与临时目录中的私钥文件。
-- 内置驱动真实联调（OpenCode Desktop 2.6.7 / `opencode-cli.exe` Bun 1.4.4）：直接用「信汇」MySQL 连接（SSH 隧道）调用 `db_query(SHOW DATABASES)` 由内置 `Bun.SQL` 通过 `127.0.0.1:<隧道端口>` 成功返回 7 个库（`__recycle_bin__`、`information_schema`、`mysql`、`performance_schema`、`sys`、`xinhui`、`xinhui_book`）；`db_schema` 成功列出 `xinhui` 的 127 张表并在面板操作流展开输出；连接表单显示 `内置驱动：可用`。`maxRows` 截断标记在真实查询中验证通过。
+- 内置驱动真实联调（OpenCode Desktop 2.6.7 / `opencode-cli.exe` Bun 1.4.4）：直接用「信汇」MySQL 连接（SSH 隧道）调用 `db_query(SHOW DATABASES)` 由内置 `Bun.SQL` 通过 `127.0.0.1:<隧道端口>` 成功返回 7 个库（`__recycle_bin__`、`information_schema`、`mysql`、`performance_schema`、`sys`、`xinhui`、`xinhui_book`）；`db_schema` 成功列出 `xinhui` 的 127 张表并在面板操作流展开输出；连接表单仅包含连接字段，无驱动/客户端控件。`maxRows` 截断标记在真实查询中验证通过。
 - 内置驱动健壮性修复：取消/超时强制 `client.close({timeout:0})` 并将 `connectionTimeout` 设为 `timeoutSec`；同机校验 fail-closed（`Servers.Endpoint().sameMachine === true` 才启用内置驱动，缺服务/抛错/缺字段均显示不可用并拒绝连接，真机确认无需额外 `servers` capability）；读取 Bun SQL 数组上的 `columns`/`affectedRows` 元数据（空结果保留列名、写操作返回受影响行数）；显式传递连接字段避免 `MYSQL_DATABASE` 覆盖；loopback MySQL 启用 `allowPublicKeyRetrieval`；驱动侧结果行/字符上限并传递 `truncated`；server `dbRun` catch 路径补密码脱敏。
 - PostgreSQL 本机无服务，未做真实 PG 端到端；真实写操作未执行（写确认/只读拒绝/取消由宿主模拟测试覆盖）。
 - PowerShell 下调用 `opencode-cli api` 传 JSON 时注意引号转义；RPC 请求体必须是 `{"input":{...}}`。

@@ -748,16 +748,8 @@ test("connection form rejects same-kind duplicate names and allows other kinds",
   }
 });
 
-test("database form shows built-in driver status without engine or client controls", async () => {
-  const drivers = {
-    checked: true,
-    builtin: true,
-    mysql: true,
-    postgres: false,
-    runtime: "bun",
-    version: "1.4.4",
-  };
-  const host = startWindow({ connections: [dbConnection], drivers });
+test("database form has no driver or client controls", async () => {
+  const host = startWindow({ connections: [dbConnection] });
   try {
     const dialog = host.dialogs["remote-ops-connections"];
     const tree = host.panel.render(view, panelProps);
@@ -769,11 +761,12 @@ test("database form shows built-in driver status without engine or client contro
       host.requests.some((r) => r.kind === "refreshClients" || r.kind === "installClient"),
       false
     );
-    assert.equal(findByKey(dialogTree, "form-driver"), null);
-    assert.equal(findByKey(dialogTree, "form-install-client"), null);
-    assert.ok(findByText(dialogTree, "内置驱动：可用"));
-    assert.equal(findByText(dialogTree, "Bun.SQL"), null);
-    assert.equal(findByText(dialogTree, "mysql.exe"), null);
+    for (const key of ["form-driver", "form-driver-status", "form-builtin-status", "form-install-client"]) {
+      assert.equal(findByKey(dialogTree, key), null, key);
+    }
+    for (const text of ["数据库驱动", "内置驱动", "执行引擎", "系统客户端", "mysql.exe", "Bun.SQL"]) {
+      assert.equal(findByText(dialogTree, text), null, text);
+    }
 
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
     const saves = host.requests.filter((r) => r.kind === "saveConnection");
@@ -781,30 +774,9 @@ test("database form shows built-in driver status without engine or client contro
     assert.equal(saves[0].payload.id, "c2");
     assert.equal(Object.prototype.hasOwnProperty.call(saves[0].payload, "driver"), false);
 
-    // Reopen the edit form and verify live driver status updates.
+    // PostgreSQL form exposes the same connection fields only.
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "c2-edit").props.onPress({ kind: "press" });
-    dialogTree = dialog.render(view, {});
-    host.setSnapshot(
-      makeSnapshot(host, {
-        connections: [dbConnection],
-        drivers: { ...drivers, mysql: false },
-      })
-    );
-    dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "内置驱动：不可用"));
-
-    host.setSnapshot(
-      makeSnapshot(host, {
-        connections: [dbConnection],
-        drivers: { ...drivers, checked: false },
-      })
-    );
-    dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "内置驱动：检测中…"));
-
-    // PostgreSQL uses the same built-in status with its own driver flag.
-    host.setSnapshot(makeSnapshot(host, { connections: [dbConnection], drivers }));
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
@@ -812,9 +784,12 @@ test("database form shows built-in driver status without engine or client contro
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "form-kind").props.onChange({ value: "postgres" });
     dialogTree = dialog.render(view, {});
-    assert.equal(findByKey(dialogTree, "form-driver"), null);
-    assert.equal(findByKey(dialogTree, "form-install-client"), null);
-    assert.ok(findByText(dialogTree, "内置驱动：不可用"));
+    for (const key of ["form-driver", "form-driver-status", "form-builtin-status", "form-install-client"]) {
+      assert.equal(findByKey(dialogTree, key), null, key);
+    }
+    for (const text of ["数据库驱动", "内置驱动", "执行引擎", "系统客户端", "psql", "Bun.SQL"]) {
+      assert.equal(findByText(dialogTree, text), null, text);
+    }
   } finally {
     cleanupWindow(host);
   }

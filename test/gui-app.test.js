@@ -549,7 +549,7 @@ test("saveConnection stores database metadata and drops legacy driver fields", a
   }
 });
 
-test("driver status probe populates the snapshot", async () => {
+test("driver status probe runs internally without exposing driver state in the snapshot", async () => {
   const host = start({
     platform: "windows",
     driverStatusResponse: {
@@ -561,17 +561,8 @@ test("driver status probe populates the snapshot", async () => {
     },
   });
   try {
-    await waitFor(() => host.latest.drivers && host.latest.drivers.checked && host.latest.drivers.builtin);
-    assert.deepEqual(host.latest.drivers, {
-      checked: true,
-      sameMachine: true,
-      builtin: true,
-      mysql: true,
-      postgres: true,
-      runtime: "bun",
-      version: "1.4.4",
-    });
-    assert.ok(host.rpc.calls.some((c) => c.method === "driverStatus"));
+    await waitFor(() => host.rpc.calls.some((c) => c.method === "driverStatus"));
+    assert.equal(host.latest.drivers, undefined);
     assert.equal(host.latest.clients, undefined);
   } finally {
     cleanupHost(host);
@@ -998,7 +989,7 @@ test("builtin query timeout, cancellation and errors map to operation states", a
 test("removed client-management requests are ignored", async () => {
   const host = start({ platform: "windows" });
   try {
-    await waitFor(() => host.latest.drivers && host.latest.drivers.checked);
+    await waitFor(() => host.rpc.calls.some((c) => c.method === "driverStatus"));
     host.latest.request("refreshClients", {});
     host.latest.request("installClient", { tool: "mysql" });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1025,10 +1016,8 @@ test("same-machine guard fails closed when the local endpoint cannot be confirme
       ...scenario.options,
     });
     try {
-      await waitFor(() => host.latest.drivers && host.latest.drivers.checked);
-      assert.equal(host.latest.drivers.sameMachine, false, scenario.name);
-      assert.equal(host.latest.drivers.builtin, false, scenario.name);
-      assert.equal(host.latest.drivers.mysql, false, scenario.name);
+      await waitFor(() => host.rpc.calls.some((c) => c.method === "driverStatus"));
+      assert.equal(host.latest.drivers, undefined, scenario.name);
 
       host.latest.request("saveConnection", {
         name: "db-" + scenario.name,
