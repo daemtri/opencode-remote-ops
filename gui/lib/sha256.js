@@ -11,11 +11,7 @@ const K = [
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-function toBytes(input) {
-  if (input instanceof Uint8Array) return input;
-  if (input instanceof ArrayBuffer) return new Uint8Array(input);
-  if (Array.isArray(input)) return new Uint8Array(input);
-  const text = String(input === undefined || input === null ? "" : input);
+function utf8Bytes(text) {
   const out = [];
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i);
@@ -50,6 +46,34 @@ function toBytes(input) {
     }
   }
   return new Uint8Array(out);
+}
+
+function toBytes(input) {
+  if (typeof input === "string") return utf8Bytes(input);
+  if (input === undefined || input === null) return utf8Bytes("");
+  const tag = Object.prototype.toString.call(input);
+  if (input instanceof Uint8Array && tag === "[object Uint8Array]") return input;
+  if (tag === "[object ArrayBuffer]") {
+    try {
+      return new Uint8Array(input);
+    } catch (e) {
+      // Cross-realm ArrayBuffer: copy through a typed-array view if available.
+      try {
+        return new Uint8Array(new Uint8Array(input));
+      } catch (e2) {
+        return utf8Bytes(String(input));
+      }
+    }
+  }
+  if (typeof input === "object") {
+    const length = Number(input.length);
+    if (Number.isFinite(length) && length >= 0) {
+      const out = new Uint8Array(Math.floor(length));
+      for (let i = 0; i < out.length; i++) out[i] = Number(input[i]) & 255;
+      return out;
+    }
+  }
+  return utf8Bytes(String(input));
 }
 
 function rotr(value, bits) {

@@ -20,6 +20,20 @@ test("sha256Hex matches Node crypto for text and bytes", () => {
   assert.match(sha256Hex("abc"), /^[0-9a-f]{64}$/);
 });
 
+test("sha256Hex accepts cross-realm typed arrays and array buffers", () => {
+  const vm = require("node:vm");
+  const foreignBytes = vm.runInNewContext("new Uint8Array([0, 1, 255, 128, 64])");
+  assert.equal(foreignBytes instanceof Uint8Array, false);
+  const expected = crypto.createHash("sha256").update(Buffer.from([0, 1, 255, 128, 64])).digest("hex");
+  assert.equal(sha256Hex(foreignBytes), expected);
+  const foreignBuffer = vm.runInNewContext("new Uint8Array([9, 8, 7]).buffer");
+  assert.equal(foreignBuffer instanceof ArrayBuffer, false);
+  assert.equal(
+    sha256Hex(foreignBuffer),
+    crypto.createHash("sha256").update(Buffer.from([9, 8, 7])).digest("hex")
+  );
+});
+
 test("MySQL manifest pins the official-derived client package", () => {
   const manifest = clients.getManifest("mysql");
   assert.equal(manifest, clients.MYSQL_MANIFEST);
