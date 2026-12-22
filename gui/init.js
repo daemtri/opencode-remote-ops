@@ -25,6 +25,12 @@ module.exports = plugin.defineWindow((ctx) => {
   const Dialog = ctx.GetService("Dialog");
   const Toast = ctx.GetService("Toast");
   const Layout = ctx.GetService("Layout");
+  let App = null;
+  try {
+    App = ctx.GetService("App");
+  } catch (e) {
+    App = null;
+  }
   const live = Contracts.Use("remote-ops");
   const rev = ctx.CreateSignal();
 
@@ -69,6 +75,7 @@ module.exports = plugin.defineWindow((ctx) => {
     error: "",
   };
   let lastReportedDir = "";
+  let latestDirectory = "";
   let filterConnection = "";
   let onlyWrite = false;
   let expandedOpId = "";
@@ -106,6 +113,33 @@ module.exports = plugin.defineWindow((ctx) => {
         // ignore
       }
       return false;
+    }
+  }
+
+  function reportDirectory(directory) {
+    const dir = directory ? String(directory) : "";
+    if (!dir) return;
+    latestDirectory = dir;
+    if (dir === lastReportedDir) return;
+    if (!apiNow()) return;
+    lastReportedDir = dir;
+    task.defer(() => {
+      const latest = apiNow();
+      if (latest && typeof latest.request === "function") {
+        latest.request("watchDirectory", { directory: dir });
+      } else if (lastReportedDir === dir) {
+        lastReportedDir = "";
+      }
+    });
+  }
+
+  function reportRouteDirectory() {
+    try {
+      if (!App || typeof App.Route !== "function") return;
+      const route = App.Route();
+      if (route && route.directory) reportDirectory(route.directory);
+    } catch (e) {
+      // ignore
     }
   }
 
@@ -1284,16 +1318,7 @@ module.exports = plugin.defineWindow((ctx) => {
     width: 540,
     render: (view, props) => {
       const directory = props && props.directory ? String(props.directory) : "";
-      const snap = apiNow();
-      if (snap && directory && directory !== lastReportedDir) {
-        lastReportedDir = directory;
-        task.defer(() => {
-          const latest = apiNow();
-          if (latest && typeof latest.request === "function") {
-            latest.request("watchDirectory", { directory });
-          }
-        });
-      }
+      if (directory) reportDirectory(directory);
       const version = [
         live.State(),
         live.Generation(),
@@ -1351,8 +1376,22 @@ module.exports = plugin.defineWindow((ctx) => {
     },
   });
 
+  reportRouteDirectory();
+  try {
+    if (App && App.RouteChanged && typeof App.RouteChanged.Connect === "function") {
+      App.RouteChanged.Connect((route) => {
+        if (route && route.directory) reportDirectory(route.directory);
+      });
+    }
+  } catch (e) {
+    // ignore
+  }
+
   live.Changed.Connect((state) => {
-    if (state === "active") lastReportedDir = "";
+    if (state === "active") {
+      lastReportedDir = "";
+      if (latestDirectory) reportDirectory(latestDirectory);
+    }
     rev.Fire();
     task.defer(() => {
       pumpConfirms();

@@ -3,7 +3,7 @@
 // be unit-tested with a mock context.
 
 import { classifyCommand, classifySql } from "./lib/classify.js";
-import { createJobStore } from "./lib/jobs.js";
+import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
 import { formatDbResult, formatExecResult } from "./lib/parse.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
@@ -222,6 +222,8 @@ export async function createRemoteOps(ctx, options = {}) {
     options.defaultDbTimeoutSec !== undefined ? options.defaultDbTimeoutSec : DEFAULT_DB_TIMEOUT_SEC;
   const toolTimeoutMarginMs =
     options.toolTimeoutMarginMs !== undefined ? options.toolTimeoutMarginMs : TOOL_TIMEOUT_MARGIN_MS;
+  const unclaimedTimeoutMs =
+    options.unclaimedTimeoutMs !== undefined ? options.unclaimedTimeoutMs : UNCONNECTED_GRACE_MS + 100;
 
   const store = createJobStore();
   const jobProgress = new Map();
@@ -260,10 +262,18 @@ export async function createRemoteOps(ctx, options = {}) {
     jobProgress.set(job.id, progress);
     emitChanged("queued");
     safeProgress(progress, { status: "queued", action: spec.action });
+    // Even without a window polling, an unclaimed job must fail fast instead of
+    // hanging until the tool timeout (useful when the GUI half is not running).
+    const unclaimedTimer = setTimeout(() => {
+      if (store.has(job.id) && job.claimedBy === null) {
+        store.cancel(job.id, "面板未响应或连接未开启：请在右侧面板中手动连接后再试。");
+      }
+    }, Math.max(0, Number(unclaimedTimeoutMs) || 0));
     let outcome;
     try {
       outcome = await waitForJob(store, job, { signal, timeoutMs: spec.timeoutMs });
     } finally {
+      clearTimeout(unclaimedTimer);
       jobProgress.delete(job.id);
     }
     return { content: spec.format(outcome) };

@@ -876,13 +876,21 @@ module.exports = plugin.defineApp((ctx) => {
     const deadline = System.Now() + TUNNEL_PROBE_DEADLINE_MS;
     await task.wait(0.5);
     let lastFailure = "";
+    let firstProbe = true;
     while (runtimeIsCurrent(rt, token)) {
+      const remainingMs = deadline - System.Now();
+      if (!firstProbe && remainingMs <= 0) break;
+      firstProbe = false;
+      const probeTimeoutSec = Math.max(
+        1,
+        Math.min(DB_PROBE_TIMEOUT_SEC, Math.ceil(Math.max(remainingMs, 1000) / 1000))
+      );
       const out = await runCaptured(
         {
           program,
           args: buildDbArgs(effective, "SELECT 1"),
           env: buildDbEnv(conn.kind, rt.secrets ? rt.secrets.dbPassword : ""),
-          timeout: DB_PROBE_TIMEOUT_SEC,
+          timeout: probeTimeoutSec,
           stderrFile: true,
         },
         (handle) => {
@@ -927,6 +935,8 @@ module.exports = plugin.defineApp((ctx) => {
       rt.status = "error";
       rt.error = reason;
       rt.tunnelStderr = "";
+      killHandle(rt.connectProc);
+      rt.connectProc = null;
       closeListener(rt.listener);
       rt.listener = null;
       rt.secrets = null;

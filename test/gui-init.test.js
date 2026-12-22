@@ -108,8 +108,12 @@ function loadInit() {
 
 const setupWindow = loadInit();
 
-function createInitHost() {
+function createInitHost(options = {}) {
   const host = {
+    setRoute(route) {
+      currentRoute = route;
+      routeChanged.Fire(route);
+    },
     snapshot: null,
     generation: 0,
     requests: [],
@@ -197,11 +201,19 @@ function createInitHost() {
     };
   }
 
+  const routeChanged = createSignal();
+  let currentRoute = options.route || null;
   const services = {
     Contracts: {
       Use() {
         return live;
       },
+    },
+    App: {
+      Route() {
+        return currentRoute;
+      },
+      RouteChanged: routeChanged,
     },
     Dialog: {
       Open(id, data) {
@@ -336,8 +348,8 @@ async function flush() {
   await new Promise((resolve) => setTimeout(resolve, 15));
 }
 
-function startWindow(snapshot) {
-  const host = createInitHost();
+function startWindow(snapshot, options) {
+  const host = createInitHost(options);
   const previousTask = globalThis.task;
   globalThis.task = host.task;
   setupWindow(host.ctx);
@@ -400,6 +412,22 @@ test("window registers panel, dialog and command and renders connection cards", 
     assert.ok(findByText(tree, "审计 2 条"));
     await flush();
     assert.ok(host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/a"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("window reports its routed directory to the app half without the panel being open", async () => {
+  const host = startWindow(null, { route: { kind: "draft", directory: "/ws/route-a" } });
+  try {
+    await flush();
+    assert.ok(
+      host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/route-a"),
+      JSON.stringify(host.requests)
+    );
+    host.setRoute({ kind: "session", directory: "/ws/route-b" });
+    await flush();
+    assert.ok(host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/route-b"));
   } finally {
     cleanupWindow(host);
   }

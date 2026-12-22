@@ -302,6 +302,21 @@ test("a job for an unconnected connection fails with a panel hint", async () => 
   await cleanup();
 });
 
+test(
+  "a job that no window ever polls fails after the unclaimed timeout",
+  { timeout: 1500 },
+  async () => {
+    const { ctx, tools } = createMockCtx();
+    const cleanup = await createRemoteOps(ctx, { unclaimedTimeoutMs: 20 });
+    const { context } = makeToolContext();
+    const result = await tools.get("remote_list_connections").execute({}, context);
+    assert.match(result.content, /右侧面板|面板未响应/);
+    const ssh = await tools.get("ssh_exec").execute({ connectionId: "c1", command: "ls" }, context);
+    assert.match(ssh.content, /右侧面板|面板未响应|未开启/);
+    await cleanup();
+  }
+);
+
 test("a tool timeout cancels the queued job and reports timed out", async () => {
   const { ctx, tools } = createMockCtx();
   const cleanup = await createRemoteOps(ctx, { defaultSshTimeoutSec: 0.02, toolTimeoutMarginMs: 5 });

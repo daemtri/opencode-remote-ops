@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**纯逻辑层完成（26 个测试全绿），服务端插件 / GUI 端 / 安装验证尚未开始。**
+> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（95 个测试全绿）；待真实 SSH/DB 连接与面板 UI 目检。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -61,7 +61,8 @@ D:\Workspace\opencode-remote-ops
 ├─ .gitignore                # 已建
 ├─ HANDOFF.md                # 本文档
 ├─ src/
-│  ├─ index.js               # 【待写】server 半边：注册工具 + RPC + 请求队列
+│  ├─ index.js               # 已实现：server 插件入口（Plugin.define + Rpc.define）
+│  ├─ server.js              # 已实现：4 个工具、RPC poll/finish、超时/取消/未认领失败
 │  └─ lib/
 │     ├─ classify.js         # 已实现 + 已测：SSH/SQL 读写分类
 │     ├─ parse.js            # 已实现 + 已测：mysql batch / psql csv 解析、结果格式化、截断
@@ -69,12 +70,13 @@ D:\Workspace\opencode-remote-ops
 │     ├─ schema-sql.js       # 已实现 + 已测：buildSchemaSql(kind, table)
 │     └─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
 ├─ gui/
-│  ├─ plugin.toml            # 【待写】GUI manifest
-│  ├─ app.js                 # 【待写】app 半边（Askpass + 建议承载连接/进程/轮询引擎）
-│  ├─ init.js                # 【待写】window 半边（右侧面板 + 表单/确认弹窗）
-│  └─ *.js                   # 【待写】GUI 侧 CJS 纯逻辑（分片、脱敏、审计裁剪、命令参数构造等，需补测试）
-├─ test/                     # 已建 5 个测试文件，node --test 26/26 通过
-└─ README.md                 # 【待写】安装/使用/安全说明
+│  ├─ plugin.toml            # 已实现：GUI manifest（contract 1.22，package.json exports ./gui-experimental）
+│  ├─ app.js                 # 已实现：app 半边引擎（Askpass、Secrets 分片、连接/隧道、RPC 轮询、确认、审计、contract）
+│  ├─ init.js                # 已实现：window 半边（右侧面板、连接表单、写确认、命令、路由目录上报）
+│  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
+│  └─ lib/                   # 已实现 + 已测：secrets / redact / audit / commands / schema / parse
+├─ test/                     # 14 个测试文件，node --test 95/95 通过
+└─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
 
 - 测试命令：`node --test` 或 `npm test`（`package.json` 已配 `"test": "node --test"`）。
@@ -368,35 +370,37 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 ### 已完成（代码 + 测试）
 | 文件 | 内容 | 状态 |
 |---|---|---|
-| `package.json` | name `opencode-remote-ops`、ESM、exports、`test: node --test` | ✅ |
-| `.gitignore` | node_modules / *.log / .tmp | ✅ |
+| `package.json` | name `opencode-remote-ops`、ESM、exports（`.` + `./gui-experimental`）、`test: node --test` | ✅ |
+| `.gitignore` | node_modules / *.log / .tmp / .superpowers | ✅ |
 | `src/lib/classify.js` | `classifyCommand`, `classifySql`, `splitSqlStatements` | ✅ 测试通过 |
 | `src/lib/parse.js` | `parseMysqlBatch`, `parsePsqlCsv`, `truncateText`, `formatDbResult`, `formatExecResult` | ✅ 测试通过 |
 | `src/lib/secrets.js` | `SECRET_CHUNK_SIZE=2000`, `chunkSecret`, `joinSecret` | ✅ 测试通过 |
 | `src/lib/schema-sql.js` | `buildSchemaSql(kind, table)`（mysql/postgres，单引号转义） | ✅ 测试通过 |
-| `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=1200` | ✅ 测试通过（需扩充 actions） |
-| `test/*.test.js` | 5 个文件 26 个测试 | ✅ 全部通过（`node --test`） |
+| `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=2500`，支持 `ssh_exec/db_query/db_schema/list_connections`；list_connections 为全局动作；未认领取消不残留 | ✅ 测试通过 |
+| `src/server.js` | 4 个工具 + RPC poll/finish（省略 stream）、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup | ✅ 测试通过 |
+| `src/index.js` | server 插件入口（`@opencode/plugin`） | ✅ 实测加载 |
+| `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities process/secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
+| `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands、schema、parse | ✅ 测试通过 |
+| `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、RPC 300ms 轮询、确认、取消/超时、审计、contract、清理 | ✅ 宿主模拟测试 + 实测轮询应答 |
+| `gui/init.js` | window 半边：面板、连接表单、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 |
+| `test/*.test.js` | 14 个文件 95 个测试 | ✅ 全部通过（`node --test`） |
+| `README.md` | 安装/使用/安全模型/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 26 / pass 26 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 95 / pass 95 / fail 0`（2026-12-22）。
 
-**Git**：仓库已 `git init`，到本文档写入前还没有任何 commit（所有文件都是 untracked）；下一步先做首个 commit（含本文档）。
+**Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
 ### 未开始 / 待办（建议顺序）
-1. [ ] **补 `jobs.js`**：`ACTIONS` 增加 `"db_schema"`、`"list_connections"`，补测试（包括未连接宽限失败的行为测试；必要时把宽限调到 2500ms 并同步注释）。
-2. [ ] **GUI 侧纯逻辑（CJS）+ 测试**：
-   - `gui/lib/secrets.js`（分片/合并，与 `src/lib` 一致，最好按 UTF-8 字节安全切分）
-   - `gui/lib/redact.js`（`redactSecrets(text)`：`password=...`、`--password`、`Authorization: Bearer ...`、连接串 `://user:pass@` 等）
-   - `gui/lib/audit.js`（`pushAudit(list, entry, limit=500)`、裁剪输出摘要）
-   - `gui/lib/commands.js`（构造 ssh / ssh 隧道 / mysql / psql 参数、校验 host/user/port、`sanitizeConnection(conn)` 去掉敏感字段）
-   - `gui/lib/schema.js` 或复用 `buildSchemaSql` 的 CJS 版
-   - 可在 `gui/package.json` 放 `{ "type": "commonjs" }` 方便 Node 测试直接 import（验证不影响加载器；不行就用 `.cjs` 或把可测函数放独立文件）。
-3. [ ] **`src/index.js`** server 插件：RPC 注册、工具 4 个、进度/取消/超时、结果格式化、cleanup。可写一个带 mock ctx 的测试（模拟 `tool.transform` / `rpc.register` 收集工具与 RPC 方法，直接调用 execute 验证 `needsConfirm`、超时、取消、返回文本）。
-4. [ ] **`gui/plugin.toml` + `gui/plugin.schema` 校验**（对照 schema：id 正则、contract、capabilities、stores）。
-5. [ ] **`gui/app.js`** app 半边引擎（§3.4）：Askpass、Secrets 分片、Store CRUD、connect/disconnect、探测/隧道、RPC poll 循环、执行 job、写确认队列、审计、contract 快照、清理。
-6. [ ] **`gui/init.js`** window 半边面板 UI + 连接表单 dialog + 写确认 `Dialog.ConfirmAsync` + 命令。
-7. [ ] **安装与验证**（§6）。
-8. [ ] **README.md**：安装、使用、安全模型、已知限制。
-9. [ ] 最后按 `verification-before-completion` 跑测试/验证再汇报；再 commit。
+1. [x] 补 `jobs.js` actions 与宽限测试。
+2. [x] GUI 侧 CJS 纯逻辑 + 测试（另增 `gui/lib/parse.js`）。
+3. [x] `src/index.js` + `src/server.js` 插件与 mock ctx 测试。
+4. [x] `gui/plugin.toml` + manifest 校验测试。
+5. [x] `gui/app.js` app 半边引擎 + 宿主模拟测试。
+6. [x] `gui/init.js` window 半边 UI + 宿主模拟测试。
+7. [x] 安装到本机插件目录并实测（见 §7 实测结果）。
+8. [x] `README.md`。
+9. [x] 测试全绿 + 提交（在 `feat/mvp` 分支）。
+10. [ ] 用户人工验证：重启/刷新 Desktop 后打开「远程操作」面板新建真实 SSH 连接 → 连接 → 让 AI 调只读/写命令/拒绝确认/只读连接拒绝；数据库连接需先安装 mysql / psql 客户端。
 
 ---
 
@@ -449,6 +453,19 @@ node --test
 12. **图标名**：用 `BuiltinIconName` 里确认存在的（如 `server`, `terminal`, `lock`, `refresh`, `plus`, `trash`, `pencil-line`, `close`, `check`, `circle-check`, `circle-x`, `circle-exclamation`, `warning`, `info`, `eye`, `globe`, `link`, `shield`, `code-lines`），不要凭猜。
 13. **桌面应用正被用户使用**：避免重启/杀进程；验证靠 CLI + 日志 + 让用户看面板。插件改动后热加载行为未知（日志里 `loading plugin` 在运行中曾重复出现，说明有热重载迹象）。
 14. **git**：提交前确认 `git config user.name/email`；不 push。
+
+### 7.1 本次会话实测结果（2026-12-22）
+
+- 安装方式：把 `package.json`、`src/`、`gui/` 复制到 `C:\Users\duanq\.config\opencode\plugins\opencode-remote-ops\`（根有 `package.json` exports `./gui-experimental` → `gui/plugin.toml`）。`opencode-cli.exe api plugin.list` 显示 `id: "remote-ops"`、`features: { server: true, gui: true }`、`state: active`；日志加载入口为 `.../src/index.js`，说明混合包本地发现方式可行（§7 #4 ✅）。
+- server 插件热加载/重载日志出现多次（多个目录实例），同一 RPC id `remoteops` 注册未报错；`POST /api/rpc/remoteops/poll` 带与不带 `location[directory]` 都返回 `{"output":{"requests":[],"cancelled":[]}}`（§7 #1/#2/#3 ✅，返回体是 `{ output }` 包装，`unwrapRpc` 兼容）。
+- 真实工具调用 `remote_list_connections` 在约 245–266ms 内由 GUI app 半边应答（返回「没有已保存的连接…」），证明 GUI app 半边在 Desktop 内运行、300ms RPC 轮询与 `Provide`/snapshot 通路正常。注意：server 插件文件变动会自动热重载，但 **GUI 半边原地覆盖 `gui/*` 后不会自动重新加载**（会把旧 app 半边停掉且不恢复）；实测把插件目录移出再移回（约 5s）触发重新发现后恢复正常。更新 GUI 代码后建议重启 Desktop 或重新发现插件目录。
+- 真实未连接调用：`ssh_exec`（不存在的连接）约 2604ms 失败并提示去右侧面板连接；`db_query` 约 2576ms 失败；空命令 1ms 内失败（§6.3 未连接快速失败 ✅）。
+- `App.WriteDataFileAsync` 已在真实插件数据目录创建 `plugin-data/remote-ops/known_hosts`（0 字节），说明 `App`/`Store`/`Secrets` 服务通路可用。
+- 用 `ssh.exe -G` 验证：`-o UserKnownHostsFile=C:/Users/.../known_hosts`、`StrictHostKeyChecking=accept-new`、`ConnectTimeout=10`、`IdentitiesOnly=yes`、`BatchMode=yes` 均被 Win32-OpenSSH 正确解析；用临时目录中的 ed25519 私钥 `ssh -i` 测试未出现 `UNPROTECTED PRIVATE KEY FILE`（失败于连接测试端口本身）（§7 #7/#8 ✅）。
+- 本机 `Get-Command ssh,mysql,psql`：只有 `ssh.exe`，`mysql`/`psql` 缺失（§7 #9 ✅，缺失时报错路径由测试覆盖）。
+- `Tool.Result` 形状 `{ content: text }` 真实调用正常（§7 #10 ✅）；`Rpc.define` 的 JSON Schema 通过运行时校验。
+- 本次未做/需用户确认：真实 SSH 服务器连接（执行命令、Askpass 密码提示、写确认弹窗、隧道到真实数据库）、真机面板视觉检查（window 半边 `init.js` 仅通过 mock 宿主测试与语法检查）；POSIX `chmod 600`、Keychain/Secret Service 后端未在本机测试。
+- `gui/app.js` 额外修正：动作与连接类型不匹配（如对 MySQL 连接调 `ssh_exec`）直接拒绝；工具未认领时 server 侧 2.6s 定时失败（`unclaimedTimeoutMs` 可测试覆盖）；window 半边在 setup/路由变化时通过 `App.Route()` 上报目录，无需先打开面板。
 
 ---
 
