@@ -1,0 +1,22 @@
+{
+  "name": "opencode-remote-ops",
+  "version": "0.1.0",
+  "description": "SSH and MySQL/PostgreSQL remote operations plugin for OpenCode Desktop: OS-keychain credentials, write confirmations and a live panel.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

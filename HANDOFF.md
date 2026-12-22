@@ -1,0 +1,523 @@
+# opencode-remote-ops — 交接文档
+
+> 更新时间：2026-12-22
+> 当前阶段：**纯逻辑层完成（26 个测试全绿），服务端插件 / GUI 端 / 安装验证尚未开始。**
+> 本文档用于切换会话后无上下文继续开发。
+
+---
+
+## 1. 目标
+
+做一个独立的 OpenCode Desktop 插件 `opencode-remote-ops`：
+
+- 在右侧面板里管理 **SSH / MySQL / PostgreSQL** 连接（凭据由用户填写，AI 永远拿不到明文秘钥/密码）。
+- AI 通过插件注册的工具对远端执行 SSH 命令、执行 SQL、查看表结构。
+- 右侧面板手动点「连接」后 AI 才能操作；写操作每次都要人工确认；只读连接禁止写操作。
+- 右侧面板实时显示 AI 的远程操作流（不含手动执行框），审计记录脱敏保存在 Store（SQLite）。
+
+**硬约束**
+
+- 项目位置：`D:\Workspace\opencode-remote-ops`（独立目录 + 独立 git 仓库，**不要在 `D:\Workspace\novel\codes\novelrs` 里写任何东西**）。
+- 零第三方运行时依赖（插件包本身不引 npm 依赖，Node 仅用内置模块；GUI 半边是 CommonJS + Psychoscript 运行时，不能 require npm 包）。
+- 用户偏好中文、简洁直接。此前对 OpenCode 插件的清理（移除 Quota、Code Editor、git-sidebar）不再变更；保留 `cache-hit`、`canvas`、`superpowers`。
+- 更不能执行 `git push` 等远端操作；本项目暂时只做本地 commit。
+
+---
+
+## 2. 已确认需求（与用户对齐过）
+
+### 2.1 范围（第一批）
+- SSH 命令执行。
+- MySQL / PostgreSQL：数据库直连，或通过 SSH 隧道（复用某个已配置的 SSH 连接）。
+- 本机需安装 `ssh`、`mysql`、`psql` 客户端（缺失时给清晰错误）。
+- 面板只做连接管理 + 实时操作流，**不做手动执行输入框**。
+
+### 2.2 安全策略
+- 连接必须由用户在面板中手动点「连接」；未连接时 AI 工具调用必须快速失败并提示去面板连接。
+- 写操作每次人工确认（`Dialog.ConfirmAsync`）；只读操作直接执行并记审计。
+- 每个连接有「只读」开关；只读连接直接拒绝写操作（不弹确认）。
+- AI 不接触秘钥：`secrets` 能力只在 GUI 半边使用，server 半边（Node）只有 `ctx.storage`（明文 JSON），**绝不用它存凭据**。
+
+### 2.3 认证
+- SSH：私钥 + 密码都支持；私钥口令单独存系统凭据库。
+- DB：用户名 + 密码（存系统凭据库）。
+- 系统凭据库是 GUI 的 `Secrets` 服务（OS Keychain，命名空间 `opencode.plugin.<plugin id>`，key `[A-Za-z0-9._-]{1,128}`，单值 ≤ 2560 字节）。
+- 超长私钥分片存储：每片 2000 字符，key 形如 `conn.<id>.sshKey`、`conn.<id>.sshKey.1`…；分片数记在连接元数据（非敏感）。
+
+### 2.4 面板
+- 连接区：连接卡片（名称 / 类型 / 地址 / 状态点 / 连接·断开 / 只读标记 / 编辑 / 删除）+ 新建/编辑连接表单。
+- 操作流（实时行）：时间、连接、类型、命令/SQL 摘要、状态、耗时、退出码；点开看输出；按连接 / 只看写过滤；清空显示（只清 UI，不删审计）。
+- 审计：Store 保留最近 500 条（脱敏，可配置是否保存输出摘要）。
+
+---
+
+## 3. 方案与架构
+
+### 3.1 目录结构（当前 + 规划）
+
+```
+D:\Workspace\opencode-remote-ops
+├─ package.json              # 已建（type: module；exports "."->src/index.js, "./gui-experimental"->gui/plugin.toml）
+├─ .gitignore                # 已建
+├─ HANDOFF.md                # 本文档
+├─ src/
+│  ├─ index.js               # 【待写】server 半边：注册工具 + RPC + 请求队列
+│  └─ lib/
+│     ├─ classify.js         # 已实现 + 已测：SSH/SQL 读写分类
+│     ├─ parse.js            # 已实现 + 已测：mysql batch / psql csv 解析、结果格式化、截断
+│     ├─ secrets.js          # 已实现 + 已测：chunkSecret / joinSecret（SECRET_CHUNK_SIZE=2000）
+│     ├─ schema-sql.js       # 已实现 + 已测：buildSchemaSql(kind, table)
+│     └─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
+├─ gui/
+│  ├─ plugin.toml            # 【待写】GUI manifest
+│  ├─ app.js                 # 【待写】app 半边（Askpass + 建议承载连接/进程/轮询引擎）
+│  ├─ init.js                # 【待写】window 半边（右侧面板 + 表单/确认弹窗）
+│  └─ *.js                   # 【待写】GUI 侧 CJS 纯逻辑（分片、脱敏、审计裁剪、命令参数构造等，需补测试）
+├─ test/                     # 已建 5 个测试文件，node --test 26/26 通过
+└─ README.md                 # 【待写】安装/使用/安全说明
+```
+
+- 测试命令：`node --test` 或 `npm test`（`package.json` 已配 `"test": "node --test"`）。
+- 注意：根 `package.json` 是 `"type": "module"`；GUI 文件是 CommonJS，若想让 Node 测试直接 import `gui/*.js`，可在 `gui/` 放一个 `{"type":"commonjs"}` 的 `package.json`（**待验证 Psychoscript 加载器是否受其影响**；否则测试 `.cjs` 或把单一事实源放 `src/lib` 并复制极小逻辑到 GUI）。
+
+### 3.2 服务端（`src/index.js`，运行在 OpenCode server，Node ESM）
+
+```js
+import { Plugin, Rpc } from "@opencode/plugin";
+export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
+```
+
+- 工具必须通过同步 transform 注册：
+  ```js
+  await ctx.tool.transform((editor) => {
+    editor.add({ name, description, input: { type: "object", properties, required, additionalProperties: false }, execute });
+  });
+  ```
+  工具名直接用全局名（不加 namespace），四个工具：
+  - `remote_list_connections`：无入参；排队 `list_connections` job，GUI 返回连接的安全元数据（id、name、kind、readOnly、connected、host/db 摘要），让 AI 知道可用连接与是否已连接。
+  - `ssh_exec(connectionId, command, timeoutSec?)`：`classifyCommand(command)` 决定 `needsConfirm = !readOnly`。
+  - `db_query(connectionId, sql, maxRows?)`：`classifySql(sql)` 决定 `needsConfirm`。
+  - `db_schema(connectionId, table?)`：总是只读；server 不知道连接类型，job 只带 `{ table }`，GUI 找到连接后按 `kind` 调 `buildSchemaSql` 生成 SQL。
+- 工具执行流程：
+  1. `const job = store.add({ action, connectionId, payload, needsConfirm });`
+  2. `registration.events.emit("changed", { reason: "queued" })`（唤醒 GUI 立即 poll）
+  3. 把 `job.promise` 与 `context.signal`、超时竞速：
+     - `context.signal` abort → `store.cancel(job.id, "已取消")`（下一次 poll 会让 GUI kill 子进程）并返回取消结果；
+     - 工具超时（如 `timeoutSec + 15s`，或 `timeoutSec + 20s`）→ `store.cancel`；
+     - 注意：读取 `context.signal` 即表示选择协作式停止（见 `dist/promise/tool.d.ts`）。
+  4. `context.progress({ status: "..." })` 可上报等待确认/运行中（**Tool.Metadata 具体字段待核对**，文档示例用 `{ status: "greeting" }`）。
+  5. 返回 `{ content: text }`（**待核对 `Tool.Result` 结构**，文档示例就是 `{ content: "..." }`；错误可用内容文本或抛错，待定）。
+- 结果格式化复用 `src/lib/parse.js`：
+  - `ssh_exec` → `formatExecResult({ exitCode, stdout, stderr, durationMs, timedOut, cancelled, error })`
+  - `db_query` / `db_schema` → GUI 完成后回传 `{ columns, rows, raw?, exitCode, stderr, ... }`，server 用 `formatDbResult({ sql, columns, rows, maxRows, maxChars: 65536 })`
+  - 输出上限默认 64KB / 200 行；`maxRows` 参数限制 1..200。
+- `createJobStore()`（`src/lib/jobs.js`）当前行为：
+  - `add({ action, connectionId, payload, needsConfirm, meta })` → `{ id, promise, ... }`；`ACTIONS` 目前是 `["ssh_exec","db_query"]`，**需加 `"list_connections"`、`"db_schema"`**（同时补测试）。
+  - `poll(clientId, runningIds, connectedIds)`：只认领 `connectionId ∈ connectedIds` 的未认领 job；若 `connectedIds` 是数组且 job 未连接且 `Date.now() - createdAt > UNCONNECTED_GRACE_MS (1200ms)` → reject，错误信息提示去右侧面板手动连接。**注意**：GUI 必须每 ≤1s poll 一次（建议 300ms）或把宽限调大到 2500ms。
+  - `runningIds` 中若在 `cancelledIds` 里 → 返回 `cancelled: [ids]` 一次后清除（GUI 据此 kill 进程）。
+  - `complete(id, result)` / `cancel(id, reason)`；重复/已结束返回 false。
+  - 测试在 `test/jobs.test.js`（已包含「只认领已连接连接」的测试）。
+
+RPC 定义（server 注册，GUI 用 `Server.RpcAsync` 调用）：
+
+```js
+const def = Rpc.define({
+  id: "remoteops",
+  methods: {
+    poll:   { input: { type: "object", properties: { clientId: {type:"string"}, running: {type:"array", items:{type:"string"}}, connected: {type:"array", items:{type:"string"}} }, required: ["clientId","running","connected"], additionalProperties: false },
+              output: { type: "object", properties: { requests: { type:"array", items:{ type:"object", properties: { id:{type:"string"}, action:{type:"string"}, connectionId:{type:"string"}, payload:{type:"object", additionalProperties:true}, needsConfirm:{type:"boolean"}, meta:{type:"object", additionalProperties:true} }, required:["id","action","connectionId","payload","needsConfirm"], additionalProperties: true } }, cancelled: { type:"array", items:{type:"string"} } }, required:["requests","cancelled"], additionalProperties: false } },
+    stream: { input: { type:"object", properties: { id:{type:"string"}, stream:{type:"string"}, chunk:{type:"string"} }, required:["id","stream","chunk"], additionalProperties:false },
+              output: { type:"object", properties: { ok:{type:"boolean"} }, required:["ok"], additionalProperties:false } },
+    finish: { input: { type:"object", properties: { id:{type:"string"}, result:{type:"object", additionalProperties:true} }, required:["id","result"], additionalProperties:false },
+              output: { type:"object", properties: { ok:{type:"boolean"} }, required:["ok"], additionalProperties:false } },
+  },
+  events: { changed: { schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"], additionalProperties: true } } },
+});
+const reg = await ctx.rpc.register(def, { poll, stream, finish });
+// reg.events.emit("changed", { reason: "queued" })  （返回 Promise）
+// cleanup 里 reg.dispose() 并 store.clear()
+```
+
+- 上面 schema 是草案，落地时若运行时校验报错按报错调整（JSON Schema 要求 `events` 必有；事件 schema 必须是 `type: "object"`）。
+- `stream` 可选：GUI 面板本来就能本地拿子进程输出；server 端 `stream` 只是把最近一行喂给 `context.progress`（节流），不是必须。若不用可去掉以免 schema 负担，但保留也不复杂。
+- 工具名/描述用中文写清楚：必须先 `remote_list_connections`，未连接会失败等。
+
+### 3.3 GUI manifest（`gui/plugin.toml`，草案）
+
+```toml
+id = "remote-ops"
+name = "Remote Ops"
+version = "0.1.0"
+contract = "1.22"
+description = "SSH 与 MySQL/PostgreSQL 远程操作：系统钥匙串凭据、写操作人工确认、右侧面板实时操作流"
+license = "MIT"
+app = "app.js"
+entry = "init.js"
+capabilities = ["process", "secrets", "server-rpc"]
+
+[[stores]]
+name = "connections"
+scope = "global"
+
+[[stores]]
+name = "audit"
+scope = "global"
+
+[[stores]]
+name = "settings"
+scope = "global"
+```
+
+- `id` 前缀命令/契约；`Secrets` 命名空间会变成 `opencode.plugin.remote-ops`。
+- GUI manifest 的 `id` 与 server `Plugin.define({ id })` 保持一致 `"remote-ops"`。
+- `contract = "1.22"` 参考 canvas；schema 中可选 capabilities 枚举：`process, network, workspace-write, terminal, server-write, servers, secrets, embeds, windows, microphone, clipboard-read, power, server-rpc, shaders`。
+- 需 `process`（spawn + Askpass）、`secrets`、`server-rpc`。`Contracts` 未标 @capability（待确认）。
+- 可选 `#:schema` 注释行指向 schema（本地路径不固定，可不写或写 `../node_modules/@opencode/plugin/...`——本项目零依赖，可不写）。
+
+### 3.4 GUI 半边架构（**重要新发现，改变了原方案**）
+
+Desktop 插件有**两个半边**（见 `gui-experimental/opencode.d.ts` 第 14176+ / 14489+ 行）：
+
+| | app 半边 (`app.js`, `plugin.defineApp`) | window 半边 (`init.js`, `plugin.defineWindow`) |
+|---|---|---|
+| 运行次数 | 每进程一次，早于 window 半边 | 每个窗口一次 |
+| 专属服务 | **`Askpass`**、`App`、`System`、`Contracts` 等 | `Layout`、`Dialog`、`Popover`、`Toast`… |
+| 都有 | `Process`、`Store`、`Secrets`、`Server`、`Console`、`Http` 等 | 同左（无 `Askpass`） |
+
+**SSH 密码 / 私钥口令认证必须用 `Askpass`，而它只有 app 半边能用**。`Askpass.Listen()` 返回 loopback listener，把 `SSH_ASKPASS` 提示变成 `Prompted` 信号：
+
+```js
+// app 半边（参考内置 SSH 插件 module-0.js）
+const Askpass = ctx.GetService("Askpass");
+const listener = Askpass.Listen();
+// listener.Env → 传给 Process.Spawn({ program: "ssh.exe"|"ssh", args, env: listener.Env, stderrFile: true })
+listener.Prompted.Connect((prompt) => {
+  // prompt: { Id, Prompt, Secret: boolean, Respond(answer?: string|null) }
+  prompt.Respond(prompt.Secret ? passwordOrPassphrase : null);
+});
+listener.Cleared.Connect((id) => { /* 提示结束 */ });
+// 进程结束后 listener.Close()
+```
+
+内置 SSH 插件（`ref-ssh/module-0.js`）的做法：
+- `spawnOpts.env = conn.listener.Env`（只传 listener.Env，说明 Process 会把 env 合并进基础环境）；`stderrFile: true`（Windows OpenSSH 写 stderr 后不退出，必须）。`Output.Connect((stream, text) => ...)` 仍能拿到 stderr 文本。
+- 每次 `ssh` 执行前重置 prompt 状态，`process.WaitAsync()` 拿 `ProcessExit { code, error, timedOut, killed }`。
+- 连接/隧道用 `Process.Spawn` + `keepStdin: true`；杀掉用 `Kill()`；`Exited.Connect` 监听隧道断开。
+- 断开时 `listener.Close()`、`p.Kill()`、`tunnel.Kill()`。
+
+**推荐架构：app 半边当引擎，window 半边只做 UI**（原因：Askpass 只在 app 半边；连接/隧道/轮询在面板关闭或窗口重载后仍存活；凭据读写集中在 app 半边，window 永远不读回明文秘钥）。
+
+- **app 半边（`gui/app.js`）负责**：
+  - Store：`connections`（非敏感元数据）、`audit`（最近 500 条）、`settings`（`{ saveOutputSummary: boolean }`）。
+  - Secrets：按需保存/读取/删除；启动时检查 `Secrets.Available()`，不可用则状态里给出错误，保存带凭据的连接时拒绝并提示。
+  - 连接状态机：`disconnected / connecting / connected / error`；SSH 探测（`ssh ... echo` 或 `true`）；DB 探测（`SELECT 1`）；SSH 隧道（`ssh -N -L 127.0.0.1:<localPort>:<dbHost>:<dbPort>`，`keepStdin: true`、`ExitOnForwardFailure=yes`、`ServerAliveInterval=15`）；断开时杀隧道/子进程、关闭 Askpass listener。
+  - RPC 轮询循环（`task.spawn` + `task.wait`）：`Server.RpcAsync("remoteops", "poll", { clientId, connected, running }, options?)` → 处理 `requests` / `cancelled`；`Server.OnEvent("rpc.remoteops.", ...)` 可触发立即 poll（可选，先纯轮询 300ms 跑通）。**RPC 返回体待实测**：`Server.RpcAsync` 返回 `ServerResponse { ok, status, json, text, error }`，`json` 可能是 `{ output: ... }` 也可能已解包；写防御性 `unwrapRpc(res)`（见 §4.5）。**location/directory 传参待实测**（见 §6 风险）。
+  - 写确认队列：收到 `needsConfirm` 的 job 且连接非只读 → 把待确认项放进 contract 状态快照（`pendingConfirms`），window 弹 `Dialog.ConfirmAsync` 后调用 contract `request("confirm", { jobId, allow })`；拒绝 → `finish` 返回 `{ denied: true, error: "用户拒绝执行" }` 并记审计；只读连接 → 直接 `finish` 报错，不弹确认；等待确认也算 running，收到 cancel 则撤销确认并结束。
+  - 执行 job：`Process.Spawn` 跑 `ssh`/`mysql`/`psql`；把 stdout/stderr 流式累积，更新运行中操作快照；结束拼装结果并 `Server.RpcAsync("remoteops", "finish", { id, result })`；写审计（脱敏、`outputSummary` 仅在设置开启时保存且截断）；更新 contract 快照。
+  - 对 window 的契约接口（`Contracts.Provide("remote-ops", api)` + 每次状态变化重新 `Provide` 新快照）：
+    - 状态快照对象（`live.Get()`，`live.Changed` 触发刷新）：`{ revision, connections: [...sanitized + runtime status], operations: [...最近运行/历史显示], pendingConfirms: [...], settings, secretsAvailable, error/notice }`
+    - `api.request(kind, payload)`：`saveConnection`（含表单明文字段，app 半边负责落 Secrets，编辑时密码/私钥留空表示保持原值）、`deleteConnection`、`connect`、`disconnect`、`confirm`、`clearDisplay`、`updateSettings`、`watchDirectory`（window 汇报当前 `props.directory` 供 RPC 定位）、`clearAudit`、`saveAuditSummary` 等。
+  - `App.BeforeQuit` / `ctx.Disposing`：杀掉所有子进程与隧道、关闭 listener、撤销 contract。
+  - 参考内置 SSH 插件 app 半边完整模式：`C:\Users\duanq\AppData\Local\Temp\opencode\ref-ssh\module-0.js`。
+- **window 半边（`gui/init.js`）负责**：
+  - `ctx.AddPanel({ id: "remote-ops", title: "远程操作", description, icon, order, width, render(view, props), onFocus })`；用 `Contracts.Use("remote-ops")`（`live.State()/Get()/Changed/Generation()`）。
+  - `ui.*` 构建面板：连接卡片区 + 新建按钮 + 操作流（`view.Memo(version, () => ...)`，version 包含 `live.Generation()`、编辑器版本、本地 UI 状态如过滤/选中行）；`ui.each` 可做列表。
+  - 自定义连接表单：`ctx.AddDialog({ id: "connection", title, render, onDismiss })` + `Dialog.Open("connection", data)`；编辑器用 `ctx.CreateEditor("")` 在 setup 时创建（参考 module-6：target/name/response editor），`ui.select`/`ui.switch`/`ui.field`（`secure: true`）。保存时 `api.request("saveConnection", payload)` 后关弹窗。
+  - 写确认：`live.Changed` 或轮询里发现新的 `pendingConfirms` 条目 → `task.defer` 调 `Dialog.ConfirmAsync({ title, body, confirmLabel: "执行", destructive: true })` → `api.request("confirm", { jobId, allow })`；避免 render 中直接弹窗。
+  - `ctx.AddCommand({ id: "open", title: "Remote Ops: 切换面板", slash: { name: "remote-ops" }, requiresSession: true, run: () => Layout.TogglePanel("remote-ops") })`。
+  - `ctx.Disposing.Connect(...)` 清理本地定时器。
+  - 参考内置 SSH 插件 window 半边：`ref-ssh/module-6.js`；对话框/UI：`ref-ssh/module-5.js`、`module-8.js`；canvas 面板：`C:\Users\duanq\.config\opencode\plugins\canvas\init.js`。
+- **备选（若 contract 方案卡住）**：app 半边只做一个 `Askpass` 代理 contract（`open()` 返回 listener id + env；`close(id)`），其余连接/轮询/执行仍放 window 半边（原来的方案）。缺点：面板关闭/窗口重载会丢连接状态，且 window 要自己读 Secrets。**优先做推荐架构**。
+
+### 3.5 数据模型（Store / Secrets）
+
+`Store.Value("connections", [])`（global，数组）：
+```js
+{
+  id: "c-<random>",
+  name: "prod-web",              // 显示名；默认可用 host/dbHost 自动生成
+  kind: "ssh" | "mysql" | "postgres",
+  readOnly: false,
+  // SSH 连接：
+  host: "10.0.0.5", port: 22, username: "deploy",
+  auth: "key" | "password",      // key: 私钥存 Secrets；password: SSH 登录密码存 Secrets
+  sshKeyChunks: 2,               // 私钥分片数（0/未定义=无）
+  // DB 连接：
+  dbHost: "127.0.0.1", dbPort: 3306, dbName: "app", dbUser: "app",
+  sshTunnel: "" | "<ssh connection id>",   // 空 = 直连
+}
+```
+
+`Secrets` key（命名空间 `opencode.plugin.remote-ops` 由宿主加前缀，插件里只传 `key`）：
+- `conn.<id>.sshKey`、`conn.<id>.sshKey.1` …（分片内容；用 `chunkSecret`，2000 字符/片）
+- `conn.<id>.sshPassphrase`（私钥口令）
+- `conn.<id>.sshPassword`（SSH 密码）
+- `conn.<id>.dbPassword`（DB 密码）
+
+`Store.Value("settings", { saveOutputSummary: false, saveOutputSummaryMaxChars: 2000 })`（可只留 `saveOutputSummary`）。
+`Store.Value("audit", [])`：条目示意：
+```js
+{ id, ts, connectionId, connectionName, kind, tool: "ssh_exec"|"db_query"|"db_schema",
+  summary: "rm -rf /tmp/x", readOnly: false,
+  status: "ok"|"error"|"denied"|"cancelled"|"timeout", exitCode, durationMs,
+  outputSummary?: "..." } // 仅设置开启时，≤2000 字符且脱敏
+```
+纯函数 `pushAudit(list, entry, limit=500)`、`redactSecrets(text)` 放 GUI 侧（CJS）并写测试。
+
+### 3.6 执行细节（落地清单）
+
+**SSH 参数（构造器函数写成纯函数并测试）**
+- 基础：`-o StrictHostKeyChecking=accept-new`、`-o UserKnownHostsFile=<绝对路径>`（建议 `App.PluginDataDir() + "/known_hosts"`，启动时 `WriteDataFileAsync` 建空文件；首次 TOFU，指纹变化由 OpenSSH 拒绝）、`-o ConnectTimeout=10`、`-p <port>`、`-l <user>`、`--`（若不支持则改为 `-l user host` 并校验 host/user 不能以 `-` 开头、不能含空白/控制字符）。
+- 私钥：`-o IdentitiesOnly=yes -o BatchMode=yes -i <tempKeyPath>`（无口令时）；有口令时不加 `BatchMode=yes`，用 Askpass 回答 passphrase。私钥临时文件：`App.WriteDataFileAsync("remoteops-key-<rand>", keyText, { temp: true })` → 路径 `App.TempDir() + "/" + rel`，用后 `DeleteDataFileAsync(rel, { temp: true })`；POSIX 上先 `Process.RunAsync({ program: "chmod", args: ["600", path] })`（ssh 会拒绝权限过宽的私钥）；Windows 依赖用户 Temp 目录 ACL（需实测 Win32-OpenSSH 是否接受）。
+- 密码：`-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive`，Askpass listener 回答所有 `Secret` 提示；非 Secret 提示（host key yes/no）回 `null`（配合 `accept-new` 不应出现）。
+- 执行：`ssh ... <target> <command>`（args 数组直传，不经 shell；远端 shell 自然会解析命令本身，这是预期）。
+- 隧道：`ssh -N -L 127.0.0.1:<localPort>:<dbHost>:<dbPort> -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 ... <target>`，`keepStdin: true`；本地端口用 `System.FreePort()`；启动后等待 ~500ms 并通过 `SELECT 1` 探测（带重试，最长 ~8s）确认；失败则 kill 并报错。`Exited` 时把连接标记为 error/断开。
+- 程序名：`App.Platform === "windows"` → `ssh.exe` / `mysql.exe` / `psql.exe`，否则 `ssh` / `mysql` / `psql`。
+
+**MySQL**
+- `mysql --batch --default-character-set=utf8mb4 --connect-timeout=10 -h <host> -P <port> -u <user> -D <db> -e <sql>`
+- 密码经 env `MYSQL_PWD`（不要放命令行）；不用 `--raw`（保持 batch 转义）；`parseMysqlBatch` 解析 tab 分隔 + 首行表头。
+
+**PostgreSQL**
+- `psql -X -q --csv -v ON_ERROR_STOP=1 -h <host> -p <port> -U <user> -d <db> -c <sql>`
+- 密码经 env `PGPASSWORD`、`PGCONNECT_TIMEOUT=10`、`PGCLIENTENCODING=UTF8`；`parsePsqlCsv` 解析 CSV。
+
+**DB 结果**：解析成 `{ columns, rows }` 回传 server；server `formatDbResult` 输出文本并截断（`maxChars=65536`、`maxRows=200`）。
+**退出/失败**：`ProcessExit { code?, error?, timedOut, killed }`；`exit.error` 表示可执行文件缺失/启动失败 → 明确提示「未找到 ssh/mysql/psql 客户端」。`timedOut` → `timedOut: true`；取消用 `Handle.Kill()`。
+**清理**：无论成功失败都删除临时私钥文件、关闭 Askpass listener。
+
+### 3.7 读写分类（已实现，`src/lib/classify.js`）
+
+- 只读 SSH 白名单 + 特例：`ls/cat/head/grep/rg/wc/stat/file/du/df/pwd/whoami/id/uname/hostname/uptime/date/free/ps/ss/netstat/ifconfig/lsof/lsblk/env/printenv/echo/which/whereis`；`tail`（拒绝 `-f/-F/--follow`）；`find`（拒绝 `-delete/-exec/-execdir/-ok/-okdir/-fprint* /-fls`）；`systemctl` 只读子命令；`journalctl`（拒绝 vacuum/rotate/flush 等）；`docker`（ps/images/logs/inspect/version/info/stats --no-stream 及分组只读子命令）；`kubectl` 只读子命令；`git`（status/log/diff/show/rev-parse/describe/blame/shortlog/ls-files/ls-tree/cat-file/grep；`branch`/`remote`/`tag`/`config` 特判）；`crontab -l`；`ip` 只读查询；`service X status`。
+- 含 shell 元字符 `; & < > \n \r \` $( ||` → 非只读；管道 `|` 要求每一段都只读（注意：`|` 被排除在 SHELL_META 外，逐段判断；`|&` 会因 `&` 触发非只读）。
+- SQL：按顶层分号切分（处理单/双/反引号、`--`、`#`、`/* */`、PostgreSQL `$tag$...$tag$`）；每条必须首关键字是 `select/show/describe/desc/explain/with`（另有 `table/values` 在集合里，待确认是否要收紧）；`EXPLAIN ANALYZE`、`INTO`、`FOR UPDATE/SHARE`、`LOCK IN SHARE MODE`、`nextval/setval(`、`WITH` 中出现写关键字 → 非只读；`SELECT 'insert into x'`、注释里的写关键字不算。
+- 这些只用于决定 `needsConfirm`（server 端）；只读连接由 GUI 根据连接的 `readOnly` 拦截所有非只读作业。
+
+---
+
+## 4. 关键 API 事实（已查证，省得重新摸索）
+
+### 4.1 本地 API 资料
+- GUI 类型：`C:\Users\duanq\AppData\Local\Temp\opencode\plugin-api-2.6.7\package\gui-experimental\opencode.d.ts`（2.6.7，约 14500 行）
+- GUI manifest schema：`...\package\gui-experimental\plugin.schema.json`
+- server 插件文档：`C:\Users\duanq\.local\share\opencode\tool-output\tool_29ddcfbe3001ywszRkfOtQN73y`（Tools 从第 1008 行起、Transforms 第 90 行起）
+- server 类型：`...\plugin-api-2.6.7\package\dist\promise\{plugin,tool,rpc,registration}.d.ts`
+- RPC schema 类型：`C:\Users\duanq\AppData\Local\Temp\opencode\schema-inspect\package\dist\rpc.d.ts`
+- client 包（RPC HTTP 细节）：`C:\Users\duanq\AppData\Local\Temp\opencode\client-inspect\package\dist\...`
+- 内置 SSH 插件源码参考（从 `opencode-desktop.dll` 抽出的可读 JS）：
+  - `C:\Users\duanq\AppData\Local\Temp\opencode\ref-ssh\module-0.js`（app 半边：Askpass、Process.Spawn、隧道、contract）
+  - `...\module-5.js`（连接/认证对话框）
+  - `...\module-6.js`（window 半边：Contracts.Use、对话框、命令）
+  - `...\module-8.js`（Server 行 UI 写法）
+  - 提取脚本：`...\scan-dll*.cjs`、`...\split-modules.cjs`
+- 现有可工作的 GUI 插件参考：`C:\Users\duanq\.config\opencode\plugins\canvas\{plugin.toml,init.js,lib.js}`、`cache-hit\init.js`
+- CLI：`C:\Users\duanq\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe`；日志：`C:\Users\duanq\.local\share\opencode\log\opencode.log`
+
+### 4.2 混合插件包（server + GUI）的布局
+- `package.json`：`"exports": { ".": "./src/index.js", "./gui-experimental": "./gui/plugin.toml" }`（`@opencode/plugin` README：Export `./gui-experimental` pointing directly at `plugin.toml` on OpenCode Desktop）。
+- 旧 `opencode-git-sidebar` 就放在 `~/.config/opencode/plugins/<dir>/`，日志显示 server 加载了 `<dir>/src/index.ts`。本地 GUI 插件（canvas/cache-hit）是 `~/.config/opencode/plugins/<dir>/{plugin.toml,init.js}`。
+- 我们计划把项目目录**复制**（或目录联接）到 `C:\Users\duanq\.config\opencode\plugins\opencode-remote-ops` 安装，再用日志/CLI 验证 `gui-experimental` 是否被 GUI 识别（**待实测**；如需也可试 `opencode-cli.exe plugin add <path>`，其帮助写的是 npm/Git spec）。
+
+### 4.3 GUI 服务速查（d.ts 行号）
+- `WindowContext`（13896+）：`CreateSignal()`（`ScriptSignal`：`Fire(...args)`, `Version()`, `Connect(cb)`）、`CreateEditor(initial)`（`Text()/SetText()/Version()/Changed/Submitted/...`）、`BindHotState`、`GetService(name)`、`AddPanel/AddDialog/AddCommand/AddSlot/AddMenuItem/AddServerSource`、`Disposing`、`FocusChanged`。
+- `AppContext`（14176+）：`GetService("Askpass"|"App"|"System"|"Process"|"Store"|"Secrets"|"Server"|"Contracts"|"Console"|"Http"|"Notifications"|"Workspace"|...)`、`AddServerSource`、`AddMcpTool`、`AddMenubarItem`、`Disposing`。
+- `ContractsService`（12410）：`Provide(id, value)` → `Contribution { Withdraw() }`；`Use(id)` → `Live<T> { State(): "pending"|"active"|"inactive"|"failed"; Get(): T|null; Generation(): number; Changed: Signal<[LiveState]> }`。内置 SSH 插件：app 半边每次状态变化 `Contracts.Provide("ssh", { ..., request(kind, payload) })`，window 半边 `const live = Contracts.Use("ssh")`，在 `live.Changed` 里刷新、`view.Memo` 的 version 里放 `live.Generation()`。
+- `SecretsService`（13716）：`Available()`、`GetAsync(key)`、`SetAsync(key, value)`、`DeleteAsync(key)`。
+- `ProcessService`（12389）：`Spawn(spec)` → `ProcessHandle { Id, Running(), Write(text, close?), Kill(), WaitAsync(), Output: Signal<[stream, text]>, Exited: Signal<[ProcessExit]> }`；`RunAsync(spec)` → `{ ok, code?, stdout, stderr, error?, timedOut }`。
+  - `ProcessSpec`：`{ program, args?, env?, cwd?, stdin?, keepStdin?, timeout?（秒，内置 ssh 用 10 / 2 这样的数字）, encoding?, stderrFile?, detached? }`。
+  - `ProcessExit`：`{ code?, error?, timedOut, killed }`。
+- `StoreService`（12397）：`Value(name, default)` / `SessionValue` / `Memory` → `StoreValue { Get(), Set(value), Version(), Changed }`。Store 是明文 JSON/SQLite，不放秘钥。
+- `ServerService`（12314）：`RpcAsync<T>(rpcId, method, input?, options?: { server?, directory?, headers?, timeout? })` → `Promise<ServerResponse<T>>`；`OnEvent(prefix, options?)` → `Signal<[ServerEvent { type, data, ... }]>`（事件类型 `rpc.<rpcId>.<event>`，如 `rpc.remoteops.changed`）；`IsLive()`；还有 `RequestAsync` / `Resource`。
+- `DialogService`（12479）：`Open(id, data?)`、`Close()`、`IsOpen(id)`、`ConfirmAsync({ title, body?, confirmLabel?, cancelLabel?, destructive? })` → `Promise<boolean>`、`AlertAsync`、`PromptAsync`、`SelectAsync`（`Dialog.Open` 用在 `ctx.AddDialog({ id, title, render, onDismiss })` 自定义弹窗）。
+- `ToastService`（12455）：`Info/Success/Error(title, description?)`。仅 window 半边有。
+- `LayoutService`（12554）：`OpenPanel/TogglePanel/ClosePanel(panelId, options?)`、`PanelState(panelId, sessionId?)`、`SideWidth/ResizeSide` 等。
+- `AppService`（12671+）：`Platform`（`"windows"` 等）、`Version`、`TempDir()`、`PluginDataDir()`、`WriteDataFileAsync(relPath, content, { temp?, createDirs? })` → `{ ok, error? }`、`ReadDataFileAsync`、`ReadDataBytesAsync`、`ListDataDirAsync`、`DeleteDataFileAsync`、`BeforeQuit: Signal<[]>`。
+- `SystemService`：`Now()`、`FreePort()`、`RandomId()`、`CopyText`、`OpenExternal`、`Reveal`；无文件/网络 API。
+- `AskpassService`（13290）：`Listen()` → `AskpassListener { Env: Record<string,string>, Prompted: Signal<[AskpassPrompt]>, Cleared: Signal<[string]>, Close() }`；`AskpassPrompt { Id, Prompt, Secret, Respond(answer?) }`（`Secret=false` 表示 yes/no，如 host key 确认）。
+- UI 节点（`require("@opencode/ui")`）：`ui.frame/row/col/box`（props：`w,h,grow,minH,minW,pad,px,py,gap,align,center,fill,border,borderSides,radius,scrollY,scrollX,stickyTop,shrink,clip,key,help` 等）、`ui.text(content, props)`（`size,weight,color,mono,wrap,textAlign,maxW` 等；颜色 token 如 `text-strong/text-base/text-weak/text-weaker/status-danger/status-success/icon-weak`）、`ui.button({ text, icon, variant: neutral|contrast|primary|ghost|ghost-muted|outline|danger|submit, size: small|normal|large, disabled, loading, onPress })`、`ui.iconButton({ icon, label, size, variant, color, disabled, onPress })`、`ui.icon(name, { size, color })`、`ui.switch({ checked, onChange })`、`ui.field({ editor, secure, multiline, mono, placeholder, onSubmit, disabled, grow, minW, maxH })`、`ui.select({ value, options:[{value,label}], onChange, placeholder, disabled })`、`ui.badge`、`ui.pill`、`ui.collapsible`（1.22）、`ui.code({ content, language, wrap, lineNumbers, maxLines })`、`ui.loader({ size })`、`ui.each(items, key, version, build)`、`ui.divider`、`ui.spacer`。图标名（部分）：`server, terminal, database?`（未确认 database，能用的有 `server, code, code-lines, lock, shield, refresh, plus, minus, trash, pencil-line, edit, close, check, circle-check, circle-x, circle-exclamation, clock, eye, link, globe, warning, info, play?`——用前在 d.ts 的 `BuiltinIconName` 里搜确认）。
+- `view.Memo(key, version, () => UiNode)`、`view.Handler(fn)`（事件回调包一层）；`task.defer(fn)`、`task.spawn(async () => ...)`、`task.wait(seconds)`、`task.delay(seconds, fn)`（内置插件用法；`task` 是全局对象）。
+- 回调命名：`onPress/onChange/onSubmit` 用 `view.Handler(...)`；信号 `Connect(cb)`；`ctx.CreateEditor` 的 `Changed/Submitted` 也用 `.Connect`。
+
+### 4.4 server 端要点
+- `import { Plugin, Rpc } from "@opencode/plugin"`；`export default Plugin.define({ id, setup })`；`setup` 可返回 cleanup 函数。
+- `ctx.tool.transform(cb)` 的 `cb` 必须同步；`editor.add({ name, description, input, execute })`；`execute(input, context)` 返回 `{ content }`。
+- `ctx.rpc.register(Rpc.define({ id, methods, events }), handlers)`：`handlers[method](input, context)` 返回输出对象；`context` 有 `signal`、`error(...)`；返回的 registration 有 `events.emit(name, data)` 和 `dispose()`。
+- RPC HTTP：`POST /api/rpc/<rpcID>/<method>`，body `{ "input": ... }`，返回 `{ "output": ... }`（`@opencode/client` 的 `RpcCallOutput = { output?: any }`）。GUI 的 `Server.RpcAsync` 返回 `ServerResponse`，其 `json` 是 `{ output }` 还是已解包**待实测**：
+  ```js
+  function rpcOutput(res) {
+    if (!res) throw new Error("RPC 无响应");
+    if (res.ok === false) throw new Error(res.error || `RPC 失败 (${res.status})`);
+    const j = res.json;
+    if (j && typeof j === "object" && Object.prototype.hasOwnProperty.call(j, "output")) return j.output;
+    return j;
+  }
+  ```
+- 事件：`Rpc.define` 的 `events: { changed: { schema: { type: "object", ... } } }`；GUI `Server.OnEvent("rpc.remoteops.", ...)` 收到 `{ type, data }`；`data` 是事件数据。
+- 注意：`Rpc.define` 的 `methods` 里不能叫 `events`；每个方法 `input/output` 是 JSON Schema 对象（`{ type: "object", properties, required, additionalProperties: false }`）。输出若不符合 schema 会报 `rpc.invalid_output`——schema 别写太死（必要时 `additionalProperties: true`）。
+
+### 4.5 其他
+- `OpenCode Desktop 2.6.7`，GUI 契约 1.22（schema 里枚举到 1.23）。
+- `Secrets` 的 key 不能带斜杠/空格；用 `conn.<id>.xxx` 安全。
+- GUI 的 `.js` 必须 CommonJS：`const plugin = require("@opencode/plugin"); const ui = require("@opencode/ui"); module.exports = plugin.defineWindow((ctx) => {...});`；app 同理 `module.exports = plugin.defineApp((ctx) => {...});`。
+- 内置 ssh 插件里还用到 `Console.Error`、`I18n`（我们不需要 I18n，中文硬编码）。
+
+---
+
+## 5. 进度
+
+### 已完成（代码 + 测试）
+| 文件 | 内容 | 状态 |
+|---|---|---|
+| `package.json` | name `opencode-remote-ops`、ESM、exports、`test: node --test` | ✅ |
+| `.gitignore` | node_modules / *.log / .tmp | ✅ |
+| `src/lib/classify.js` | `classifyCommand`, `classifySql`, `splitSqlStatements` | ✅ 测试通过 |
+| `src/lib/parse.js` | `parseMysqlBatch`, `parsePsqlCsv`, `truncateText`, `formatDbResult`, `formatExecResult` | ✅ 测试通过 |
+| `src/lib/secrets.js` | `SECRET_CHUNK_SIZE=2000`, `chunkSecret`, `joinSecret` | ✅ 测试通过 |
+| `src/lib/schema-sql.js` | `buildSchemaSql(kind, table)`（mysql/postgres，单引号转义） | ✅ 测试通过 |
+| `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=1200` | ✅ 测试通过（需扩充 actions） |
+| `test/*.test.js` | 5 个文件 26 个测试 | ✅ 全部通过（`node --test`） |
+
+**最近一次测试结果**：`tests 26 / pass 26 / fail 0`（2026-12-22）。
+
+**Git**：仓库已 `git init`，到本文档写入前还没有任何 commit（所有文件都是 untracked）；下一步先做首个 commit（含本文档）。
+
+### 未开始 / 待办（建议顺序）
+1. [ ] **补 `jobs.js`**：`ACTIONS` 增加 `"db_schema"`、`"list_connections"`，补测试（包括未连接宽限失败的行为测试；必要时把宽限调到 2500ms 并同步注释）。
+2. [ ] **GUI 侧纯逻辑（CJS）+ 测试**：
+   - `gui/lib/secrets.js`（分片/合并，与 `src/lib` 一致，最好按 UTF-8 字节安全切分）
+   - `gui/lib/redact.js`（`redactSecrets(text)`：`password=...`、`--password`、`Authorization: Bearer ...`、连接串 `://user:pass@` 等）
+   - `gui/lib/audit.js`（`pushAudit(list, entry, limit=500)`、裁剪输出摘要）
+   - `gui/lib/commands.js`（构造 ssh / ssh 隧道 / mysql / psql 参数、校验 host/user/port、`sanitizeConnection(conn)` 去掉敏感字段）
+   - `gui/lib/schema.js` 或复用 `buildSchemaSql` 的 CJS 版
+   - 可在 `gui/package.json` 放 `{ "type": "commonjs" }` 方便 Node 测试直接 import（验证不影响加载器；不行就用 `.cjs` 或把可测函数放独立文件）。
+3. [ ] **`src/index.js`** server 插件：RPC 注册、工具 4 个、进度/取消/超时、结果格式化、cleanup。可写一个带 mock ctx 的测试（模拟 `tool.transform` / `rpc.register` 收集工具与 RPC 方法，直接调用 execute 验证 `needsConfirm`、超时、取消、返回文本）。
+4. [ ] **`gui/plugin.toml` + `gui/plugin.schema` 校验**（对照 schema：id 正则、contract、capabilities、stores）。
+5. [ ] **`gui/app.js`** app 半边引擎（§3.4）：Askpass、Secrets 分片、Store CRUD、connect/disconnect、探测/隧道、RPC poll 循环、执行 job、写确认队列、审计、contract 快照、清理。
+6. [ ] **`gui/init.js`** window 半边面板 UI + 连接表单 dialog + 写确认 `Dialog.ConfirmAsync` + 命令。
+7. [ ] **安装与验证**（§6）。
+8. [ ] **README.md**：安装、使用、安全模型、已知限制。
+9. [ ] 最后按 `verification-before-completion` 跑测试/验证再汇报；再 commit。
+
+---
+
+## 6. 验证方法
+
+### 6.1 本地逻辑测试
+```powershell
+Set-Location D:\Workspace\opencode-remote-ops
+node --test
+```
+
+### 6.2 安装到本机 OpenCode Desktop
+- 目标位置：`C:\Users\duanq\.config\opencode\plugins\opencode-remote-ops\`（把项目文件复制过去；可先 robocopy 排除 `.git`、`test`、`HANDOFF.md`，或保留全部）。若用符号链接/目录联接需确认桌面加载器可读。
+- 注意当前用户会话正运行 OpenCode Desktop；**不要杀进程**，改插件后用日志观察是否热加载（`opencode.log` 里的 `loading plugin`），或告知用户重启 Desktop 生效。
+- 检查 server 侧：
+  ```powershell
+  & 'C:\Users\duanq\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe' api plugin.list
+  # 也可查看 JSON 里是否出现 remote-ops 及其 tools
+  Select-String -Path 'C:\Users\duanq\.local\share\opencode\log\opencode.log' -Pattern 'remote-ops|remoteops|loading plugin' | Select-Object -Last 20
+  ```
+- 检查 GUI 侧：日志里看 `file:///C:/Users/duanq/.config/opencode/plugins/opencode-remote-ops/gui/plugin.toml` 或对应入口是否被加载、有无 Psychoscript 报错；桌面 Console 服务/插件页；最直接是让用户在右侧面板打开「远程操作」看 UI。
+- RPC 黑盒测试（server 侧，不依赖 GUI）：找到本地 OpenCode server 端口（日志里的 URL 或环境/进程参数），`Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:<port>/api/rpc/remoteops/poll" -ContentType 'application/json' -Body '{"input":{"clientId":"test","running":[],"connected":[]}}'`，预期 `{"output":{"requests":[],"cancelled":[]}}`（或报出 rpc 未找到/位置参数问题 → 用来确认 RPC id 与 location 路由方式）。
+- 端到端（视本机是否有 sshd / MySQL / PostgreSQL 可用）：建一个本地 SSH/DB 连接 → 面板点连接 → 让 AI 调 `ssh_exec` 只读命令（不弹确认）→ 写命令（弹确认，拒绝/同意两种）→ 只读连接写操作被拒 → 断开后 AI 调用快速失败 → 审计里有记录（脱敏）。
+
+### 6.3 端到端检查清单
+- [ ] 面板能新建/编辑/删除连接；编辑时密码/私钥留空保持原值；删除后 Secrets 里的分片也被删。
+- [ ] 连接状态点正确（连接中 → 已连接/错误）；断开后隧道/子进程被杀。
+- [ ] 只读命令直接执行并出现在操作流；写命令弹确认；拒绝有记录；只读连接写命令直接拒绝。
+- [ ] 超时 kill 子进程并返回「timed out」；工具取消后下一次 poll 会 kill 子进程。
+- [ ] 未连接时 AI 工具在 ~1–3 秒内失败并提示去面板连接。
+- [ ] 操作流按连接/只看写过滤、点开看输出、清空显示只清 UI。
+- [ ] 审计 ≤500 条，口令/私钥不落 Store，输出摘要开关生效。
+- [ ] 重启插件/退出 app 时进程/隧道被清理。
+
+---
+
+## 7. 风险与待确认问题（下个会话优先实测）
+
+1. **RPC `Server.RpcAsync` 的返回体**（`res.json` 是 `{ output }` 还是已解包）→ 用 `rpcOutput()` 防御；最好实测一次。
+2. **RPC 的 location/directory 语义**：server 插件可能按目录（location）实例化；`Server.RpcAsync("remoteops", "poll", input, { directory })` 是否要传当前会话/面板的 `props.directory`？内置 `opencode.goal` 的 RPC 请求带 `?location[directory]=...`。计划：window 半边把 `props.directory` 通过 contract `watchDirectory` 给 app 半边；app 半边对每个已知目录 poll（或只 poll 最近目录）；启动/无目录时不传 location。需实测确认不传 location 是否也能调用到插件实例。
+3. **同一 RPC id 多实例注册**：若插件在每个目录各加载一次，`ctx.rpc.register` 用相同 id 会不会冲突？实测日志。
+4. **混合包在 `~/.config/opencode/plugins/` 的发现方式**：根有 `package.json`（exports `./gui-experimental` → `gui/plugin.toml`）时，GUI 是否自动识别？服务端入口是走 `exports["."]` 还是 `main`？参考旧 git-sidebar 的 package.json 结构（已删，只能按 README/日志推断）。可能需要把 `gui/plugin.toml` 放根目录并直接 `entry = "gui/init.js"`? 但 schema 的 `entry` 是相对插件根目录；README 说 `./gui-experimental` 指向 `plugin.toml`。先用 `exports` 方案，不行再调。
+5. **`Contracts.Provide` 快照更新频率**：每次状态变化（流式输出 chunk）都重新 Provide 是否可行/开销；可限制刷新节流（例如 100–200ms 合并一次）。window 侧通过 `live.Changed`/`Generation()` 放进 `view.Memo` version。
+6. **自定义 dialog 表单状态**：`ctx.AddDialog` + `Dialog.Open("connection", data)`；编辑器在 setup 创建（数量固定）；`ui.select` 切换类型时需要 `ScriptSignal` 触发重绘（在 `view.Memo` version 里包含信号 Version）。参考 `ref-ssh/module-5.js`。
+7. **私钥临时文件权限**：Windows 上 `App.WriteDataFileAsync(..., { temp: true })` 写出的文件 ACL 是否被 Win32-OpenSSH 接受；POSIX 需 `chmod 600`（用 `Process.RunAsync({ program: "chmod", args: ["600", path] })`，本机 Windows 测不到 POSIX，代码要写好并注释）。
+8. **known_hosts 路径**：`App.PluginDataDir() + "/known_hosts"` 作为 `-o UserKnownHostsFile=<path>`；先确保目录/文件存在（`WriteDataFileAsync("known_hosts", "", { createDirs: true })`，若已有内容别覆盖——用 `ReadDataFileAsync` 判断）。Windows 路径含空格/反斜杠：作为单个 argv 传给 `-o UserKnownHostsFile=...`，OpenSSH 对 Windows 路径的处理需实测（可能要去引号/用正斜杠）。
+9. **Windows 下 `mysql`/`psql`/`ssh` 是否存在**：`Get-Command ssh,mysql,psql`；缺失时错误信息要清晰。
+10. **`Tool.Result` / `Tool.Metadata` 的精确形状**：看 `C:\Users\duanq\AppData\Local\Temp\opencode\schema-inspect\package\dist\tool.d.ts`（搜 `interface Result` / `Metadata`）后再写 tools。
+11. **`theme` 颜色 token**：用到的 `status-success`、`bg-weak`、`surface-1`、`border-weak` 等在 canvas/cache-hit/ref-ssh 里用过；新 token 先在 d.ts 的 `Color`/`UiFill` 类型里确认。
+12. **图标名**：用 `BuiltinIconName` 里确认存在的（如 `server`, `terminal`, `lock`, `refresh`, `plus`, `trash`, `pencil-line`, `close`, `check`, `circle-check`, `circle-x`, `circle-exclamation`, `warning`, `info`, `eye`, `globe`, `link`, `shield`, `code-lines`），不要凭猜。
+13. **桌面应用正被用户使用**：避免重启/杀进程；验证靠 CLI + 日志 + 让用户看面板。插件改动后热加载行为未知（日志里 `loading plugin` 在运行中曾重复出现，说明有热重载迹象）。
+14. **git**：提交前确认 `git config user.name/email`；不 push。
+
+---
+
+## 8. 参考片段速记
+
+### 8.1 内置 ssh 插件 app 半边的关键写法（摘自 `ref-ssh/module-0.js`）
+```js
+const Process = ctx.GetService("Process");
+const Askpass = ctx.GetService("Askpass");
+const App = ctx.GetService("App");
+const program = App.Platform === "windows" ? "ssh.exe" : "ssh";
+
+const listener = Askpass.Listen();
+listener.Prompted.Connect((prompt) => {
+  if (!alive) { prompt.Respond(null); return; }
+  prompt.Respond(prompt.Secret ? secretValue : null);
+});
+const handle = Process.Spawn({ program, args, stdin, timeout, stderrFile: true, env: listener.Env });
+const out = [], err = [];
+handle.Output.Connect((stream, text) => { (stream === "stderr" ? err : out).push(text); });
+const exit = await handle.WaitAsync(); // { code?, error?, timedOut, killed }
+listener.Close();
+// 隧道进程：
+const tunnel = Process.Spawn({ program, args: tunnelArgs, keepStdin: true, stderrFile: true, env: listener.Env });
+tunnel.Exited.Connect((exit) => { /* 隧道断开 → 标记连接失败 */ });
+```
+
+### 8.2 面板 render 的最简骨架（仿 canvas）
+```js
+module.exports = plugin.defineWindow((ctx) => {
+  const Layout = ctx.GetService("Layout");
+  const Dialog = ctx.GetService("Dialog");
+  const Contracts = ctx.GetService("Contracts");
+  const live = Contracts.Use("remote-ops");
+  const rev = ctx.CreateSignal();
+
+  ctx.AddPanel({
+    id: "remote-ops",
+    title: "远程操作",
+    description: "SSH / 数据库远程操作与审计",
+    icon: "server",
+    order: 32,
+    width: 520,
+    render: (view, props) => {
+      const api = live.State() === "active" ? live.Get() : null;
+      const version = [live.Generation(), rev.Version(), props.width, props.height, props.active, props.sessionId].join("|");
+      return view.Memo("remote-ops-panel", version, () => buildPanel(view, api, props));
+    },
+    onFocus: () => rev.Fire(),
+  });
+
+  ctx.AddDialog({ id: "remote-ops-connection", title: "连接", render: (v) => ..., onDismiss: () => {...} });
+  ctx.AddCommand({ id: "open", title: "Remote Ops: 切换面板", slash: { name: "remote-ops" }, requiresSession: true, run: () => Layout.TogglePanel("remote-ops") });
+});
+```
+
+### 8.3 新建连接表单字段（建议）
+- 通用：名称、类型（`ssh` / `mysql` / `postgres`，编辑时不可改或改类型时清空不相关字段）、只读开关。
+- SSH：主机、端口（默认 22）、用户名、认证方式（私钥/密码）；私钥认证 → 私钥内容（多行，编辑时留空=保持不变，已保存时显示占位「已保存，留空保持不变」）+ 私钥口令（可选，secure，编辑留空=保持）；密码认证 → 密码（secure，编辑留空=保持）。
+- DB：主机、端口（mysql 3306 / postgres 5432）、数据库名、用户名、密码（secure，编辑留空=保持）、SSH 隧道（下拉：不使用 + 所有已保存的 SSH 连接，显示名称/`user@host`）。
+- 校验：名称必填；host/user 不能以 `-` 开头或含空白；端口 1..65535；新建时 ssh 私钥需提供私钥内容（或允许之后补？建议必填），密码认证/DB 密码必填；保存前 `Secrets.Available()` 检查。
+
+### 8.4 颜色与样式建议（保守用已有 token）
+- 卡片：`ui.col({ w:"full", gap:6, pad:10, radius:8, fill:"surface-1", border:"border-weak" }, [...])`
+- 状态点：`ui.box({ w:8, h:8, radius:999, fill: connected ? "status-success" : connecting ? "status-warning" : "text-weaker" })`（**先用 d.ts 确认 `status-success`/`status-warning` 存在**；canvas 用了 `status-danger`，`bg-weak`、`surface-1/2`、`border-weak`、`text-*` 均出现过）。
+- 按钮：主操作 `primary`、次操作 `outline`、删除 `danger`（或 ghost + `color: "status-danger"`）。
+
+---
+
+## 9. 在新会话开场可以直接说的话
+
+> 继续 `D:\Workspace\opencode-remote-ops` 的开发，先读仓库根目录 `HANDOFF.md`。按 §5 待办从第 1 项继续，注意 §7 的实测项。
