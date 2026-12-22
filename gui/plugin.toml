@@ -1,0 +1,21 @@
+id = "remote-ops"
+name = "Remote Ops"
+version = "0.1.0"
+contract = "1.22"
+description = "SSH 与 MySQL/PostgreSQL 远程操作：系统钥匙串凭据、写操作人工确认、右侧面板实时操作流"
+license = "MIT"
+app = "app.js"
+entry = "init.js"
+capabilities = ["process", "secrets", "server-rpc"]
+
+[[stores]]
+name = "connections"
+scope = "global"
+
+[[stores]]
+name = "audit"
+scope = "global"
+
+[[stores]]
+name = "settings"
+scope = "global"

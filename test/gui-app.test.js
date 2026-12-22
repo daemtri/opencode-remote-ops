@@ -1,0 +1,1041 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import Module, { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+function loadApp() {
+  const original = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "@opencode/plugin") {
+      return { defineApp: (setup) => setup, defineWindow: (setup) => setup };
+    }
+    return original.apply(this, arguments);
+  };
+  try {
+    return require("../gui/app.js");
+  } finally {
+    Module._load = original;
+  }
+}
+
+const setupApp = loadApp();
+
+function clone(value) {
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value));
+}
+
+function createSignal() {
+  const listeners = [];
+  return {
+    Connect(cb) {
+      listeners.push(cb);
+      return {
+        Connected: true,
+        Disconnect() {
+          const index = listeners.indexOf(cb);
+          if (index >= 0) listeners.splice(index, 1);
+        },
+      };
+    },
+    Once(cb) {
+      const connection = this.Connect((...args) => {
+        connection.Disconnect();
+        cb(...args);
+      });
+      return connection;
+    },
+    Wait() {
+      return new Promise((resolve) => {
+        this.Once((...args) => resolve(args.length <= 1 ? args[0] : args));
+      });
+    },
+    Fire(...args) {
+      for (const cb of listeners.slice()) {
+        try {
+          cb(...args);
+        } catch (e) {
+          // ignore listener errors in tests
+        }
+      }
+    },
+  };
+}
+
+function createHost(options = {}) {
+  const host = {
+    latest: null,
+    secretCalls: [],
+    secrets: new Map(),
+    secretsAvailable: options.secretsAvailable !== false,
+    secretsSetFail: false,
+    dataFiles: new Map(),
+    dataWrites: [],
+    dataDeletes: [],
+    processes: [],
+    tunnels: [],
+    listeners: [],
+    storeValues: {},
+    rpc: { incoming: [], cancelSet: new Set(), finishCalls: [], pollCalls: [] },
+    logs: { warn: [], error: [] },
+    timers: new Set(),
+    disposed: false,
+    withdrawn: false,
+    spawnHandler: null,
+    taskErrors: [],
+    portSeq: 0,
+    idSeq: 0,
+  };
+
+  const taskScale = options.taskScale !== undefined ? options.taskScale : 0.04;
+  const task = {
+    spawn(cb, ...args) {
+      const handle = {
+        cancelled: false,
+        cancel() {
+          handle.cancelled = true;
+        },
+      };
+      Promise.resolve()
+        .then(() => {
+          if (!handle.cancelled) return cb(...args);
+        })
+        .catch((e) => {
+          host.taskErrors.push(e);
+        });
+      return handle;
+    },
+    defer(cb, ...args) {
+      return task.delay(0, cb, ...args);
+    },
+    delay(seconds, cb, ...args) {
+      const handle = {
+        timer: null,
+        cancel() {
+          if (handle.timer) {
+            clearTimeout(handle.timer);
+            host.timers.delete(handle.timer);
+            handle.timer = null;
+          }
+        },
+      };
+      const ms = Math.max(1, Math.round((Number(seconds) || 0) * 1000 * taskScale));
+      handle.timer = setTimeout(() => {
+        host.timers.delete(handle.timer);
+        handle.timer = null;
+        cb(...args);
+      }, ms);
+      host.timers.add(handle.timer);
+      return handle;
+    },
+    wait(seconds) {
+      return new Promise((resolve) => {
+        const ms = Math.max(1, Math.round((Number(seconds) || 0) * 1000 * taskScale));
+        const timer = setTimeout(() => {
+          host.timers.delete(timer);
+          resolve(seconds || 0);
+        }, ms);
+        host.timers.add(timer);
+      });
+    },
+    cancel(handle) {
+      if (handle && handle.cancel) handle.cancel();
+    },
+  };
+  host.task = task;
+
+  function makeStoreValue(name, initial) {
+    let value = clone(initial);
+    let version = 0;
+    const changed = createSignal();
+    host.storeValues[name] = clone(initial);
+    return {
+      Get() {
+        return clone(value);
+      },
+      Set(next) {
+        value = clone(next);
+        version += 1;
+        host.storeValues[name] = clone(next);
+        changed.Fire(clone(next));
+      },
+      Version() {
+        return version;
+      },
+      Changed: changed,
+    };
+  }
+
+  function dataKey(rel, opts) {
+    return (opts && opts.temp ? "temp:" : "data:") + rel;
+  }
+
+  function createFakeProcess(spec) {
+    let resolveExit;
+    const waitPromise = new Promise((resolve) => {
+      resolveExit = resolve;
+    });
+    const output = createSignal();
+    const exited = createSignal();
+    const handle = {
+      Id: host.processes.length + 1,
+      spec,
+      killed: false,
+      killCount: 0,
+      settled: false,
+      Running() {
+        return !handle.settled;
+      },
+      Write() {
+        return true;
+      },
+      Kill() {
+        handle.killed = true;
+        handle.killCount += 1;
+        if (!handle.settled) {
+          setImmediate(() => handle.exit({ code: undefined, timedOut: false, killed: true }));
+        }
+      },
+      WaitAsync() {
+        return waitPromise;
+      },
+      Output: output,
+      Exited: exited,
+      emitOutput(stream, text) {
+        output.Fire(stream, text);
+      },
+      exit(exit) {
+        if (handle.settled) return;
+        handle.settled = true;
+        resolveExit(exit || { code: 0, timedOut: false, killed: false });
+        exited.Fire(exit || { code: 0, timedOut: false, killed: false });
+      },
+    };
+    return handle;
+  }
+
+  const services = {};
+  services.Store = {
+    Value(name, initial) {
+      return makeStoreValue(name, initial);
+    },
+  };
+  services.Secrets = {
+    Available() {
+      return host.secretsAvailable;
+    },
+    async GetAsync(key) {
+      host.secretCalls.push(["get", key]);
+      return host.secrets.has(key) ? host.secrets.get(key) : null;
+    },
+    async SetAsync(key, value) {
+      host.secretCalls.push(["set", key, value]);
+      if (!host.secretsAvailable || host.secretsSetFail) return false;
+      if (Buffer.byteLength(String(value), "utf8") > 2560) return false;
+      host.secrets.set(key, String(value));
+      return true;
+    },
+    async DeleteAsync(key) {
+      host.secretCalls.push(["del", key]);
+      return host.secrets.delete(key);
+    },
+  };
+  services.App = {
+    Platform: options.platform || "linux",
+    PluginDataDir() {
+      return "/data/plugin";
+    },
+    TempDir() {
+      return "/tmp/plugin";
+    },
+    async WriteDataFileAsync(rel, content, opts) {
+      host.dataWrites.push({ rel, temp: !!(opts && opts.temp) });
+      host.dataFiles.set(dataKey(rel, opts), String(content));
+      return { ok: true };
+    },
+    async ReadDataFileAsync(rel, opts) {
+      const key = dataKey(rel, opts);
+      return host.dataFiles.has(key) ? host.dataFiles.get(key) : null;
+    },
+    async DeleteDataFileAsync(rel, opts) {
+      const key = dataKey(rel, opts);
+      host.dataDeletes.push({ rel, temp: !!(opts && opts.temp) });
+      return host.dataFiles.delete(key);
+    },
+    BeforeQuit: createSignal(),
+  };
+  services.System = {
+    Now() {
+      return Date.now();
+    },
+    FreePort() {
+      host.portSeq += 1;
+      return 40000 + host.portSeq;
+    },
+    RandomId() {
+      host.idSeq += 1;
+      return "00000000-0000-4000-8000-" + String(host.idSeq).padStart(12, "0");
+    },
+  };
+  services.Process = {
+    Spawn(spec) {
+      const handle = createFakeProcess(spec);
+      host.processes.push(handle);
+      if (spec.keepStdin) {
+        host.tunnels.push(handle);
+        return handle;
+      }
+      const argsText = Array.isArray(spec.args) ? spec.args.join(" ") : "";
+      const custom = host.spawnHandler ? host.spawnHandler(spec, handle, argsText) : undefined;
+      if (custom === "pending") return handle;
+      if (custom && typeof custom === "object") {
+        setImmediate(() => {
+          if (custom.stdout) handle.emitOutput("stdout", custom.stdout);
+          if (custom.stderr) handle.emitOutput("stderr", custom.stderr);
+          handle.exit(custom.exit || { code: 0, timedOut: false, killed: false });
+        });
+        return handle;
+      }
+      const isSshProbe = spec.program.includes("ssh") && argsText.includes("echo remote-ops-ok");
+      const isDbProbe = spec.program.includes("mysql") || spec.program.includes("psql");
+      setImmediate(() => {
+        if ((isSshProbe || isDbProbe) && host.probeResult) {
+          if (host.probeResult.stderr) handle.emitOutput("stderr", host.probeResult.stderr);
+          if (host.probeResult.stdout) handle.emitOutput("stdout", host.probeResult.stdout);
+          handle.exit(host.probeResult.exit);
+          return;
+        }
+        if (isSshProbe || (isDbProbe && argsText.includes("SELECT 1"))) {
+          if (isDbProbe) handle.emitOutput("stdout", "1\n1\n");
+          handle.exit({ code: 0, timedOut: false, killed: false });
+          return;
+        }
+        if (isDbProbe) {
+          if (host.dbStdout) handle.emitOutput("stdout", host.dbStdout);
+          handle.exit({ code: 0, timedOut: false, killed: false });
+          return;
+        }
+        handle.emitOutput("stdout", host.sshStdout || "hello\n");
+        handle.exit({ code: 0, timedOut: false, killed: false });
+      });
+      return handle;
+    },
+    async RunAsync(spec) {
+      return { ok: true, code: 0, stdout: "", stderr: "", timedOut: false };
+    },
+  };
+  services.Askpass = {
+    Listen() {
+      const listener = {
+        Env: { SSH_ASKPASS: "/plugin/askpass", SSH_ASKPASS_REQUIRE: "force" },
+        Prompted: createSignal(),
+        Cleared: createSignal(),
+        closed: false,
+        Close() {
+          listener.closed = true;
+        },
+      };
+      host.listeners.push(listener);
+      return listener;
+    },
+  };
+  services.Contracts = {
+    Provide(id, value) {
+      host.latest = value;
+      return {
+        Withdraw() {
+          host.withdrawn = true;
+        },
+      };
+    },
+  };
+  services.Server = {
+    async RpcAsync(rpcId, method, input, opts) {
+      if (rpcId !== "remoteops") throw new Error("unexpected rpc " + rpcId);
+      if (method === "poll") {
+        host.rpc.pollCalls.push({ input: clone(input), options: clone(opts) || null });
+        const requests = host.rpc.incoming.splice(0, host.rpc.incoming.length);
+        const cancelled = [];
+        if (Array.isArray(input && input.running)) {
+          for (const id of input.running) {
+            if (host.rpc.cancelSet.has(id)) {
+              cancelled.push(id);
+              host.rpc.cancelSet.delete(id);
+            }
+          }
+        }
+        const output = { requests, cancelled };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "finish") {
+        host.rpc.finishCalls.push({ input: clone(input), options: clone(opts) || null });
+        return { ok: true, status: 200, json: { output: { ok: true } }, text: "{}" };
+      }
+      throw new Error("unexpected rpc method " + method);
+    },
+  };
+  services.Console = {
+    Log() {},
+    Warn(...args) {
+      host.logs.warn.push(args.join(" "));
+    },
+    Error(...args) {
+      host.logs.error.push(args.join(" "));
+    },
+  };
+
+  const disposers = createSignal();
+  host.ctx = {
+    id: "remote-ops",
+    half: "app",
+    contract: "1.22",
+    options: {},
+    GetService(name) {
+      return services[name];
+    },
+    Disposing: disposers,
+  };
+  host.dispose = () => {
+    if (host.disposed) return;
+    host.disposed = true;
+    disposers.Fire();
+    services.App.BeforeQuit.Fire();
+    for (const timer of host.timers) clearTimeout(timer);
+    host.timers.clear();
+  };
+  return host;
+}
+
+async function waitFor(predicate, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await predicate();
+      if (value) return value;
+    } catch (e) {
+      lastError = e;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw lastError || new Error("waitFor timeout");
+}
+
+function start(options) {
+  const host = createHost(options);
+  const previousTask = globalThis.task;
+  globalThis.task = host.task;
+  setupApp(host.ctx);
+  host.restoreTask = () => {
+    globalThis.task = previousTask;
+  };
+  return host;
+}
+
+function cleanupHost(host) {
+  host.dispose();
+  if (host.restoreTask) host.restoreTask();
+}
+
+function makeReq(overrides) {
+  return {
+    id: overrides.id,
+    action: overrides.action,
+    connectionId: overrides.connectionId || "",
+    payload: overrides.payload || {},
+    needsConfirm: overrides.needsConfirm === true,
+    meta: overrides.meta || {},
+  };
+}
+
+const LONG_KEY =
+  "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "A".repeat(4500) + "\n-----END OPENSSH PRIVATE KEY-----\n";
+const SHORT_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n";
+
+function sshPayload(host, extra = {}) {
+  return {
+    name: "prod",
+    kind: "ssh",
+    readOnly: false,
+    host: "10.0.0.5",
+    port: "22",
+    username: "deploy",
+    auth: "key",
+    sshKey: SHORT_KEY,
+    sshPassphrase: "",
+    sshPassword: "",
+    ...extra,
+  };
+}
+
+test("saveConnection validates, chunks secrets, edits with blank secrets and deletes secrets", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host, { sshKey: LONG_KEY, sshPassphrase: "keypass" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.match(conn.id, /^c-/);
+    assert.equal(conn.kind, "ssh");
+    assert.equal(conn.sshKeyChunks, 3);
+    assert.equal(conn.connected, false);
+    assert.equal(conn.sshKey, undefined);
+    assert.ok(!JSON.stringify(conn).includes("PRIVATE KEY"));
+    assert.ok(!JSON.stringify(host.storeValues.connections).includes("PRIVATE KEY"));
+    assert.equal(host.secrets.get("conn." + conn.id + ".sshKey") + host.secrets.get("conn." + conn.id + ".sshKey.1") + host.secrets.get("conn." + conn.id + ".sshKey.2"), LONG_KEY);
+    assert.equal(host.secrets.get("conn." + conn.id + ".sshPassphrase"), "keypass");
+    assert.equal(host.dataFiles.get("data:known_hosts"), "");
+
+    host.latest.request("saveConnection", {
+      id: conn.id,
+      name: "prod-renamed",
+      kind: "ssh",
+      readOnly: true,
+      host: "10.0.0.5",
+      port: "22",
+      username: "deploy",
+      auth: "key",
+      sshKey: "",
+      sshPassphrase: "",
+    });
+    await waitFor(() => host.latest.connections[0].name === "prod-renamed");
+    assert.equal(host.latest.connections[0].readOnly, true);
+    assert.equal(host.secrets.get("conn." + conn.id + ".sshKey.2"), LONG_KEY.slice(4000));
+
+    host.latest.request("saveConnection", {
+      name: "",
+      kind: "ssh",
+      host: "-bad",
+      port: "0",
+      username: "",
+      auth: "key",
+      sshKey: "",
+    });
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /名称/);
+    assert.equal(host.latest.connections.length, 1);
+
+    host.latest.request("deleteConnection", { id: conn.id });
+    await waitFor(() => host.latest.connections.length === 0);
+    await waitFor(() => host.secrets.size === 0);
+    assert.equal(host.latest.auditCount, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("secrets unavailable refuses to save credential connections", async () => {
+  const host = start({ secretsAvailable: false });
+  try {
+    assert.equal(host.latest.secretsAvailable, false);
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /系统凭据库不可用/);
+    assert.equal(host.latest.connections.length, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("ssh connect probe, read/write execution, confirmation denial, readonly denial and audit", async () => {
+  const host = start({ platform: "windows" });
+  try {
+    host.spawnHandler = (spec, handle, argsText) => {
+      if (argsText.includes("echo remote-ops-ok")) return undefined;
+      if (argsText.includes("ls -la")) return { stdout: "file1\n", exit: { code: 0, timedOut: false, killed: false } };
+      if (argsText.includes("failcmd")) return { stderr: "boom\n", exit: { code: 1, timedOut: false, killed: false } };
+      return undefined;
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    assert.equal(host.listeners.length, 1);
+    assert.equal(host.listeners[0].closed, false);
+
+    const probe = host.processes[0];
+    assert.equal(probe.spec.program, "ssh.exe");
+    assert.ok(probe.spec.args.includes("StrictHostKeyChecking=accept-new"));
+    assert.ok(probe.spec.args.includes("UserKnownHostsFile=/data/plugin/known_hosts"));
+    assert.ok(probe.spec.args.includes("IdentitiesOnly=yes"));
+    assert.ok(probe.spec.args.includes("BatchMode=yes"));
+    assert.equal(probe.spec.env.SSH_ASKPASS, "/plugin/askpass");
+    assert.ok(host.dataWrites.some((w) => w.temp && w.rel.startsWith("remoteops-key-")));
+    await waitFor(() => !Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+
+    // read-only job needs no confirmation
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-1",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls -la", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-1"));
+    const finish1 = host.rpc.finishCalls.find((f) => f.input.id === "job-1");
+    assert.equal(finish1.input.result.exitCode, 0);
+    assert.equal(finish1.input.result.stdout, "file1\n");
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-1" && op.status === "ok"));
+    const op1 = host.latest.operations.find((op) => op.id === "job-1");
+    assert.equal(op1.write, false);
+    assert.equal(op1.readOnly, true);
+    assert.match(op1.summary, /ssh: ls -la/);
+    assert.match(op1.output, /file1/);
+    let audit = host.storeValues.audit;
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].status, "ok");
+    assert.equal(audit[0].tool, "ssh_exec");
+    assert.equal(audit[0].readOnly, true);
+    assert.equal(audit[0].exitCode, 0);
+
+    // write job waits for confirmation and is denied
+    const spawnsBeforeDeny = host.processes.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-2",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "rm -rf /tmp/x", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-2"));
+    assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-2"), false);
+    assert.equal(host.processes.length, spawnsBeforeDeny);
+    host.latest.request("confirm", { jobId: "job-2", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-2"));
+    const finish2 = host.rpc.finishCalls.find((f) => f.input.id === "job-2");
+    assert.equal(finish2.input.result.denied, true);
+    assert.match(finish2.input.result.error, /拒绝/);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-2" && op.status === "denied"));
+    assert.equal(host.processes.length, spawnsBeforeDeny);
+    audit = host.storeValues.audit;
+    assert.equal(audit[1].status, "denied");
+    assert.equal(audit[1].write, true);
+
+    // write job allowed runs
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-3",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/x", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-3"));
+    host.latest.request("confirm", { jobId: "job-3", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-3"));
+    const finish3 = host.rpc.finishCalls.find((f) => f.input.id === "job-3");
+    assert.equal(finish3.input.result.exitCode, 0);
+    const job3Proc = host.processes.find((p) => p.spec.args.includes("touch /tmp/x"));
+    assert.ok(job3Proc);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-3" && op.status === "ok"));
+
+    // readonly connection rejects writes without a confirmation
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { readOnly: true }),
+      id: conn.id,
+      sshKey: "",
+    });
+    await waitFor(() => host.latest.connections[0].readOnly === true && host.latest.connections[0].status === "disconnected");
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-4",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "rm -rf /tmp/y", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-4"));
+    const finish4 = host.rpc.finishCalls.find((f) => f.input.id === "job-4");
+    assert.equal(finish4.input.result.denied, true);
+    assert.match(finish4.input.result.error, /只读/);
+    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-4"), false);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-4" && op.status === "denied"));
+    audit = host.storeValues.audit;
+    assert.equal(audit[3].status, "denied");
+
+    // non-zero exit is reported as an error
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { readOnly: false }),
+      id: conn.id,
+      sshKey: "",
+    });
+    await waitFor(() => host.latest.connections[0].readOnly === false && host.latest.connections[0].status === "disconnected");
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-5",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "failcmd", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-5"));
+    const finish5 = host.rpc.finishCalls.find((f) => f.input.id === "job-5");
+    assert.equal(finish5.input.result.exitCode, 1);
+    assert.match(finish5.input.result.stderr, /boom/);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-5" && op.status === "error"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("askpass answers secret prompts with the stored credential and ignores non-secret prompts", async () => {
+  const host = start();
+  try {
+    host.latest.request(
+      "saveConnection",
+      sshPayload(host, { auth: "password", sshKey: "", sshPassword: "login-pw" })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const listener = host.listeners[0];
+    let secretAnswer = "unset";
+    listener.Prompted.Fire({
+      Id: "p1",
+      Prompt: "user@host's password:",
+      Secret: true,
+      Respond(answer) {
+        secretAnswer = answer;
+      },
+    });
+    assert.equal(secretAnswer, "login-pw");
+    let confirmAnswer = "unset";
+    listener.Prompted.Fire({
+      Id: "p2",
+      Prompt: "Are you sure you want to continue connecting?",
+      Secret: false,
+      Respond(answer) {
+        confirmAnswer = answer;
+      },
+    });
+    assert.equal(confirmAnswer, null);
+    const probe = host.processes[0];
+    assert.ok(probe.spec.args.includes("PubkeyAuthentication=no"));
+    assert.ok(probe.spec.args.includes("PreferredAuthentications=password,keyboard-interactive"));
+    assert.ok(!probe.spec.args.includes("-i"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-hang",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "sleep 99", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    host.spawnHandler = (spec, handle, argsText) => (argsText.includes("sleep 99") ? "pending" : undefined);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-hang" && op.status === "running"));
+    const hangProc = host.processes.find((p) => p.spec.args.includes("sleep 99"));
+    assert.ok(hangProc);
+    host.rpc.cancelSet.add("job-hang");
+    await waitFor(() => hangProc.killCount > 0);
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-hang"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-hang");
+    assert.equal(finish.input.result.cancelled, true);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-hang" && op.status === "cancelled"));
+    assert.equal(host.storeValues.audit[0].status, "cancelled");
+
+    cleanupHost(host);
+    assert.equal(listener.closed, true);
+    assert.equal(host.withdrawn, true);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("database queries, schema tool, streaming output, timeout and audit summary settings", async () => {
+  const host = start();
+  try {
+    host.spawnHandler = (spec, handle, argsText) => {
+      if (argsText.includes("SELECT * FROM users")) {
+        return { stdout: "id\tname\n1\talice\n2\tbob\n", exit: { code: 0, timedOut: false, killed: false } };
+      }
+      if (argsText.includes("information_schema.columns")) {
+        return { stdout: "column_name\nid\nname\n", exit: { code: 0, timedOut: false, killed: false } };
+      }
+      if (argsText.includes("stream cmd")) return "pending";
+      if (argsText.includes("slow cmd")) {
+        return { exit: { code: null, timedOut: true, killed: true } };
+      }
+      if (argsText.includes("secret out")) {
+        return { stdout: "PGPASSWORD=topsecret\nOK\n", exit: { code: 0, timedOut: false, killed: false } };
+      }
+      return undefined;
+    };
+    host.latest.request("saveConnection", {
+      name: "appdb",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "dbpw",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const probe = host.processes[0];
+    assert.equal(probe.spec.program, "mysql");
+    assert.equal(probe.spec.env.MYSQL_PWD, "dbpw");
+    assert.ok(probe.spec.args.includes("--batch"));
+    assert.ok(probe.spec.args.includes("SELECT 1"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-q1",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT * FROM users", maxRows: 200, timeoutSec: 60 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-q1"));
+    const q1 = host.rpc.finishCalls.find((f) => f.input.id === "job-q1");
+    assert.deepEqual(q1.input.result.columns, ["id", "name"]);
+    assert.deepEqual(q1.input.result.rows, [
+      ["1", "alice"],
+      ["2", "bob"],
+    ]);
+    assert.equal(q1.input.result.sql, "SELECT * FROM users");
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-q1" && op.status === "ok"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-schema",
+        action: "db_schema",
+        connectionId: conn.id,
+        payload: { table: "users", timeoutSec: 60 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-schema"));
+    const schemaFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-schema");
+    assert.match(schemaFinish.input.result.sql, /information_schema\.columns/);
+    assert.match(schemaFinish.input.result.sql, /table_name = 'users'/);
+    assert.deepEqual(schemaFinish.input.result.columns, ["column_name"]);
+    assert.deepEqual(schemaFinish.input.result.rows, [["id"], ["name"]]);
+
+    // wrong tool for the connection type fails cleanly
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-wrong-kind",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-wrong-kind"));
+    const wrongKind = host.rpc.finishCalls.find((f) => f.input.id === "job-wrong-kind");
+    assert.match(wrongKind.input.result.error, /SSH/);
+    assert.equal(host.processes.some((p) => p.spec.args.includes("ls")), false);
+
+    // streaming output while running
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-stream",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "stream cmd", maxRows: 200, timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-stream" && op.status === "running"));
+    const streamProc = host.processes.find((p) => p.spec.args.includes("stream cmd"));
+    assert.ok(streamProc);
+    streamProc.emitOutput("stdout", "part1\n");
+    await waitFor(() => {
+      const op = host.latest.operations.find((o) => o.id === "job-stream");
+      return op && op.output.includes("part1");
+    });
+    streamProc.exit({ code: 0, timedOut: false, killed: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-stream"));
+
+    // timeout
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-timeout",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "slow cmd", maxRows: 200, timeoutSec: 1 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-timeout"));
+    const timed = host.rpc.finishCalls.find((f) => f.input.id === "job-timeout");
+    assert.equal(timed.input.result.timedOut, true);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-timeout" && op.status === "timeout"));
+    const timeoutAudit = host.storeValues.audit.find((e) => e.id === "job-timeout");
+    assert.equal(timeoutAudit.status, "timeout");
+
+    // output summary is opt-in and redacted
+    host.latest.request("updateSettings", { saveOutputSummary: true });
+    await waitFor(() => host.latest.settings.saveOutputSummary === true);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-secret",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "secret out", maxRows: 200, timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-secret"));
+    await waitFor(() => host.storeValues.audit.some((e) => e.id === "job-secret"));
+    const secretAudit = host.storeValues.audit.find((e) => e.id === "job-secret");
+    assert.match(secretAudit.outputSummary, /REDACTED/);
+    assert.ok(!secretAudit.outputSummary.includes("topsecret"));
+
+    // clear display keeps audit
+    const auditCountBefore = host.storeValues.audit.length;
+    host.latest.request("clearDisplay", {});
+    await waitFor(() => host.latest.operations.length === 0);
+    assert.equal(host.storeValues.audit.length, auditCountBefore);
+    assert.equal(host.latest.auditCount, auditCountBefore);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exits", async () => {
+  const host = start();
+  try {
+    host.spawnHandler = (spec, handle, argsText) => {
+      if (spec.program.includes("mysql")) {
+        if (argsText.includes("SELECT 1")) {
+          return { stdout: "1\n1\n", exit: { code: 0, timedOut: false, killed: false } };
+        }
+        return { stdout: "v\n42\n", exit: { code: 0, timedOut: false, killed: false } };
+      }
+      return undefined;
+    };
+    host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const ssh = host.latest.connections[0];
+    host.latest.request("connect", { id: ssh.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.latest.request("saveConnection", {
+      name: "tunneled-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.internal",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: ssh.id,
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const db = host.latest.connections.find((c) => c.kind === "mysql");
+    host.latest.request("connect", { id: db.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === db.id);
+      return c && c.status === "connected";
+    });
+    assert.equal(host.tunnels.length, 1);
+    const tunnel = host.tunnels[0];
+    assert.ok(tunnel.spec.args.includes("-N"));
+    assert.ok(tunnel.spec.args.includes("-L"));
+    assert.ok(tunnel.spec.args.includes("127.0.0.1:40001:db.internal:3306"));
+    assert.ok(tunnel.spec.args.includes("ExitOnForwardFailure=yes"));
+    assert.equal(tunnel.spec.env.SSH_ASKPASS, "/plugin/askpass");
+    assert.ok(Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-tunnel",
+        action: "db_query",
+        connectionId: db.id,
+        payload: { sql: "SELECT 42", maxRows: 200, timeoutSec: 60 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-tunnel"));
+    const queryProc = host.processes.find((p) => p.spec.args.includes("SELECT 42"));
+    assert.ok(queryProc);
+    assert.ok(queryProc.spec.args.includes("127.0.0.1"));
+    assert.ok(queryProc.spec.args.includes("40001"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-tunnel");
+    assert.deepEqual(finish.input.result.rows, [["42"]]);
+
+    tunnel.exit({ code: 255, timedOut: false, killed: false });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === db.id);
+      return c && c.status === "error";
+    });
+    const broken = host.latest.connections.find((x) => x.id === db.id);
+    assert.match(broken.error, /SSH 隧道已断开/);
+    await waitFor(() => !Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("disconnect kills active processes and cleanup closes listeners and withdraws contract", async () => {
+  const host = start();
+  try {
+    host.spawnHandler = (spec, handle, argsText) => (argsText.includes("hang cmd") ? "pending" : undefined);
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const listener = host.listeners[0];
+    const probeCount = host.processes.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-hang",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "hang cmd", timeoutSec: 30 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.processes.length > probeCount);
+    const hangProc = host.processes[host.processes.length - 1];
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => hangProc.killCount > 0);
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-hang"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-hang");
+    assert.equal(finish.input.result.cancelled, true);
+    assert.match(finish.input.result.error, /连接已断开/);
+    assert.equal(host.latest.connections[0].status, "disconnected");
+    assert.equal(listener.closed, true);
+
+    host.dispose();
+    assert.equal(host.withdrawn, true);
+  } finally {
+    cleanupHost(host);
+  }
+});

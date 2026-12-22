@@ -3,7 +3,7 @@
 // bytes per chunk and stored under numbered keys.
 
 const SECRET_CHUNK_SIZE = 2000;
-const SECRET_KEY_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const SECRET_KEY_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$/;
 
 function codePointByteSize(cp) {
   if (cp <= 0x7f) return 1;

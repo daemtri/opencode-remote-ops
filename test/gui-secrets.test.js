@@ -53,6 +53,7 @@ test("gui secret keys follow the host key charset and length limit", () => {
   assert.equal(isValidSecretKey("conn.c-abc123.sshKey.1"), true);
   assert.equal(isValidSecretKey("conn/bad"), false);
   assert.equal(isValidSecretKey("has space"), false);
+  assert.equal(isValidSecretKey("-leading-dash"), false);
   assert.equal(isValidSecretKey(""), false);
   assert.equal(isValidSecretKey("a".repeat(129)), false);
 });
