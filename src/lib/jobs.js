@@ -1,7 +1,7 @@
 // Queue of remote operations requested by server tools and executed by the
 // desktop window half. The window half claims jobs by polling.
 
-const ACTIONS = new Set(["ssh_exec", "db_query", "db_schema", "list_connections"]);
+const ACTIONS = new Set(["ssh_exec", "db_query", "db_schema", "redis_command", "list_connections"]);
 
 // Actions that do not target a connection and can be claimed even when nothing
 // is connected (remote_list_connections only reports saved connection metadata).

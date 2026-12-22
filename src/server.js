@@ -2,7 +2,7 @@
 // the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
 // be unit-tested with a mock context.
 
-import { classifyCommand, classifySql } from "./lib/classify.js";
+import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
 import { formatDbResult, formatExecResult, formatRedisResult } from "./lib/parse.js";
@@ -428,6 +428,25 @@ function formatDbOutcome(outcome, { sql, maxRows }) {
   return formatted.text;
 }
 
+function formatRedisOutcome(outcome, { args }) {
+  const o = outcome || {};
+  if (o.error) return `error: ${o.error}`;
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  const r = o.result && typeof o.result === "object" ? o.result : {};
+  if (r.error) return `error: ${r.error}`;
+  if (r.cancelled) return "status: cancelled";
+  if (r.timedOut) return "status: timed out";
+  const command = Array.isArray(r.command) ? r.command : args;
+  const formatted = formatRedisResult({
+    args: command,
+    resultText: r.resultText,
+    truncated: r.truncated === true,
+    maxChars: MAX_OUTPUT_CHARS,
+  });
+  return formatted.text;
+}
+
 function formatConnectionList(result) {
   const list = Array.isArray(result.connections) ? result.connections : [];
   if (!list.length) {
@@ -451,8 +470,13 @@ function formatConnectionList(result) {
         const port = Number(c.port) > 0 ? Number(c.port) : 22;
         target = `${String(c.username ?? "")}@${String(c.host ?? "")}:${port}`;
       } else {
-        const port = Number(c.dbPort) > 0 ? Number(c.dbPort) : kind === "postgres" ? 5432 : 3306;
-        target = `${String(c.dbUser ?? "")}@${String(c.dbHost ?? "")}:${port}/${String(c.dbName ?? "")}`;
+        const defaultPort = kind === "postgres" ? 5432 : kind === "redis" ? 6379 : 3306;
+        const port = Number(c.dbPort) > 0 ? Number(c.dbPort) : defaultPort;
+        const user = String(c.dbUser ?? "");
+        const host = String(c.dbHost ?? "");
+        const dbName = String(c.dbName ?? "") || (kind === "redis" ? "0" : "");
+        const prefix = kind === "redis" && !user ? host : `${user}@${host}`;
+        target = `${prefix}:${port}/${dbName}`;
       }
     }
     lines.push(`- ${name || "(未命名)"} | id=${id} | ${kind} | ${status} | ${access} | ${target}`);
@@ -680,7 +704,7 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "remote_list_connections",
       description:
-        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL 连接（仅安全元数据，不含密码或私钥）。" +
+        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis 连接（仅安全元数据，不含密码或私钥）。" +
         "执行远程操作前先调用它获取 connectionId；调用操作工具时若连接未连接会自动连接，无需用户手动点连接。",
       input: {
         type: "object",
@@ -840,6 +864,91 @@ export async function createRemoteOps(ctx, options = {}) {
           context,
           timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
           format: (outcome) => formatDbOutcome(outcome, { sql: "", maxRows: DEFAULT_DB_MAX_ROWS }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "redis_command",
+      description:
+        "在已保存的 Redis 连接上执行单条 Redis 命令（Redis 7.2+）；args 是命令和参数数组，例如 [\"GET\", \"key\"]。" +
+        "只读白名单命令直接执行，其余命令会弹窗请求用户确认；只读连接直接拒绝写/敏感命令。" +
+        "不支持 SUBSCRIBE/MONITOR/BLPOP/MULTI 等订阅、阻塞或事务命令。" +
+        "timeoutSec 为 1..3600 秒（默认 60）。输出上限约 64KB。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 Redis 连接 ID" },
+          args: {
+            type: "array",
+            items: { type: "string" },
+            minItems: 1,
+            maxItems: MAX_REDIS_ARGS,
+            description: "命令名与参数数组，如 [\"GET\", \"key\"]",
+          },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数",
+          },
+        },
+        required: ["connectionId", "args"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        if (
+          !Array.isArray(data.args) ||
+          data.args.length < 1 ||
+          data.args.length > MAX_REDIS_ARGS ||
+          !data.args.every((item) => typeof item === "string")
+        ) {
+          return {
+            content: `error: args 必须是包含 1..${MAX_REDIS_ARGS} 项字符串的数组。`,
+          };
+        }
+        const args = data.args.slice();
+        const command = args[0].trim();
+        if (!command) return { content: "error: 命令名不能为空。" };
+        if (/[\x00-\x20\x7f]/.test(command)) {
+          return { content: "error: 命令名不能包含空白或控制字符。" };
+        }
+        let totalChars = 0;
+        for (const item of args) totalChars += item.length;
+        if (totalChars > MAX_REDIS_ARGS_CHARS) {
+          return { content: "error: args 总长度不能超过 64K 字符。" };
+        }
+        let timeoutSec = defaultDbTimeoutSec;
+        if (data.timeoutSec !== undefined) {
+          if (
+            !Number.isInteger(data.timeoutSec) ||
+            data.timeoutSec < 1 ||
+            data.timeoutSec > MAX_SSH_TIMEOUT_SEC
+          ) {
+            return { content: `error: timeoutSec 必须是 1..${MAX_SSH_TIMEOUT_SEC} 的整数。` };
+          }
+          timeoutSec = data.timeoutSec;
+        }
+        const verdict = classifyRedisCommand(args);
+        if (verdict.rejected) {
+          return { content: "error: " + (verdict.reason || "不支持的 Redis 命令") + "。" };
+        }
+        return executeJob({
+          action: "redis_command",
+          connectionId,
+          payload: { args, timeoutSec: Number(timeoutSec) },
+          needsConfirm: !verdict.readOnly,
+          meta: { readOnly: verdict.readOnly, reason: verdict.reason || "" },
+          context,
+          timeoutMs: Number(timeoutSec) * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatRedisOutcome(outcome, { args }),
         });
       },
     });

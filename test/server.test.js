@@ -63,12 +63,13 @@ function makeToolContext() {
   };
 }
 
-test("setup registers four tools and the remoteops RPC", async () => {
+test("setup registers five tools and the remoteops RPC", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
   assert.deepEqual([...tools.keys()].sort(), [
     "db_query",
     "db_schema",
+    "redis_command",
     "remote_list_connections",
     "ssh_exec",
   ]);
@@ -846,4 +847,102 @@ test("redisCancel reports whether a command was cancelled and cleanup cancels al
   assert.deepEqual(cancelledIds, ["r1", "missing"]);
   await cleanup();
   assert.equal(cancelAllCount, 1);
+});
+
+test("redis_command validates inputs and rejects unsupported commands before queueing", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("redis_command");
+  assert.ok(tool);
+  const { context } = makeToolContext();
+  const bads = [
+    { connectionId: "", args: ["PING"] },
+    { connectionId: "r1", args: [] },
+    { connectionId: "r1", args: "GET" },
+    { connectionId: "r1", args: ["GET", 1] },
+    { connectionId: "r1", args: ["PING"], timeoutSec: 0 },
+    { connectionId: "r1", args: ["PING"], timeoutSec: 3601 },
+    { connectionId: "r1", args: ["SUBSCRIBE", "c"] },
+    { connectionId: "r1", args: ["MONITOR"] },
+    { connectionId: "r1", args: ["BLPOP", "list", "1"] },
+    { connectionId: "r1", args: ["MULTI"] },
+    { connectionId: "r1", args: ["XREAD", "BLOCK", "1000", "STREAMS", "s", "$"] },
+  ];
+  for (const input of bads) {
+    const result = await tool.execute(input, context);
+    assert.match(result.content, /^error:/, JSON.stringify(input));
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+    assert.equal(polled.requests.length, 0, JSON.stringify(input));
+  }
+  await cleanup();
+});
+
+test("redis_command classifies read-only commands, confirms writes and formats results", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("redis_command");
+  const { context } = makeToolContext();
+
+  const pendingRead = tool.execute(
+    { connectionId: "r1", args: ["GET", "k"], timeoutSec: 5 },
+    context
+  );
+  const readPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+  const readReq = readPoll.requests[0];
+  assert.equal(readReq.action, "redis_command");
+  assert.equal(readReq.needsConfirm, false);
+  assert.equal(readReq.meta.readOnly, true);
+  assert.deepEqual(readReq.payload.args, ["GET", "k"]);
+  assert.equal(readReq.payload.timeoutSec, 5);
+  await rpc.handlers.finish(
+    {
+      id: readReq.id,
+      result: { command: ["GET", "k"], resultText: '"v"', exitCode: 0 },
+    },
+    {}
+  );
+  const readResult = await pendingRead;
+  assert.match(readResult.content, /command: GET k/);
+  assert.match(readResult.content, /result: "v"/);
+
+  const pendingWrite = tool.execute({ connectionId: "r1", args: ["SET", "k", "v"] }, context);
+  const writePoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+  const writeReq = writePoll.requests[0];
+  assert.equal(writeReq.action, "redis_command");
+  assert.equal(writeReq.needsConfirm, true);
+  assert.equal(writeReq.meta.readOnly, false);
+  await rpc.handlers.finish(
+    { id: writeReq.id, result: { denied: true, error: "用户拒绝执行" } },
+    {}
+  );
+  const writeResult = await pendingWrite;
+  assert.match(writeResult.content, /用户拒绝执行/);
+
+  const pendingTruncated = tool.execute({ connectionId: "r1", args: ["GET", "big"] }, context);
+  const truncPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+  const truncReq = truncPoll.requests[0];
+  await rpc.handlers.finish(
+    {
+      id: truncReq.id,
+      result: { command: ["GET", "big"], resultText: '"x"', truncated: true, exitCode: 0 },
+    },
+    {}
+  );
+  const truncResult = await pendingTruncated;
+  assert.match(truncResult.content, /truncated/i);
+
+  const pendingCancel = tool.execute({ connectionId: "r1", args: ["PING"] }, context);
+  const cancelPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+  const cancelReq = cancelPoll.requests[0];
+  await rpc.handlers.finish({ id: cancelReq.id, result: { cancelled: true } }, {});
+  const cancelResult = await pendingCancel;
+  assert.match(cancelResult.content, /cancelled/i);
+
+  const pendingTimeout = tool.execute({ connectionId: "r1", args: ["PING"] }, context);
+  const timeoutPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["r1"] }, {});
+  const timeoutReq = timeoutPoll.requests[0];
+  await rpc.handlers.finish({ id: timeoutReq.id, result: { timedOut: true } }, {});
+  const timeoutResult = await pendingTimeout;
+  assert.match(timeoutResult.content, /timed out/i);
+  await cleanup();
 });

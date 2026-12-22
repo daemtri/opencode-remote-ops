@@ -63,6 +63,21 @@ test("invalid payloads are rejected from the queue", () => {
   assert.throws(() => store.add({ action: "nope", connectionId: "c1", payload: {}, needsConfirm: false }), /action/i);
 });
 
+test("redis_command is a supported connection-bound action", () => {
+  const store = createJobStore();
+  const job = store.add({
+    action: "redis_command",
+    connectionId: "r1",
+    payload: { args: ["GET", "k"], timeoutSec: 5 },
+    needsConfirm: false,
+  });
+  const res = store.poll("win-a", [], ["r1"]);
+  assert.equal(res.requests.length, 1);
+  assert.equal(res.requests[0].id, job.id);
+  assert.equal(res.requests[0].action, "redis_command");
+  assert.deepEqual(res.requests[0].payload.args, ["GET", "k"]);
+});
+
 test("db_schema and list_connections are supported actions", () => {
   const store = createJobStore();
   const schema = store.add({ action: "db_schema", connectionId: "c1", payload: { table: "users" }, needsConfirm: false });
