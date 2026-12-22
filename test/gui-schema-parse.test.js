@@ -23,3 +23,12 @@ test("gui mysql and psql parsers match the server implementation", () => {
   assert.deepEqual(guiParse.parsePsqlCsv(psqlOut), serverParsePsql(psqlOut));
   assert.deepEqual(guiParse.parsePsqlCsv(""), { columns: [], rows: [] });
 });
+
+test("gui formatDbRows renders tab-separated operation output", () => {
+  assert.equal(
+    guiParse.formatDbRows(["id", "name"], [["1", "alice"], [null, "bob"]]),
+    "id\tname\n1\talice\nNULL\tbob\n"
+  );
+  assert.equal(guiParse.formatDbRows([], []), "");
+  assert.equal(guiParse.formatDbRows(["a"], []), "a\n");
+});

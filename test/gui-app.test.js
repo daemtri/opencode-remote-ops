@@ -836,6 +836,281 @@ test("builtin is disabled when the server is not on the same machine", async () 
   }
 });
 
+test("builtin database queries run via dbRun with confirmation and formatting", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const dbRunCalls = [];
+    host.rpc.dbRunHandler = (input) => {
+      dbRunCalls.push(input);
+      if (input.sql === "SELECT 1") {
+        return { columns: ["1"], rows: [["1"]], affectedRows: 0, error: "", cancelled: false, timedOut: false };
+      }
+      if (input.sql.includes("information_schema.columns")) {
+        return {
+          columns: ["column_name"],
+          rows: [["id"], ["name"]],
+          affectedRows: 0,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.sql.includes("SELECT * FROM users")) {
+        return {
+          columns: ["id", "name"],
+          rows: [["1", "alice"], ["2", "bob"]],
+          affectedRows: 0,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      return { columns: [], rows: [], affectedRows: 1, error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", {
+      name: "builtin-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "s3cretpw",
+      sshTunnel: "",
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === conn.id);
+      return c && c.status === "connected";
+    });
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-q1",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT * FROM users", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-q1"));
+    const q1 = host.rpc.finishCalls.find((f) => f.input.id === "job-q1");
+    assert.deepEqual(q1.input.result.columns, ["id", "name"]);
+    assert.deepEqual(q1.input.result.rows, [
+      ["1", "alice"],
+      ["2", "bob"],
+    ]);
+    assert.equal(q1.input.result.exitCode, 0);
+    assert.equal(q1.input.result.sql, "SELECT * FROM users");
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-q1" && op.status === "ok"));
+    const op1 = host.latest.operations.find((op) => op.id === "job-q1");
+    assert.match(op1.output, /id\tname/);
+    assert.match(op1.output, /1\talice/);
+    const audit1 = host.storeValues.audit.find((e) => e.id === "job-q1");
+    assert.equal(audit1.status, "ok");
+    const q1Call = dbRunCalls.find((c) => c.sql === "SELECT * FROM users");
+    assert.ok(q1Call);
+    assert.equal(q1Call.kind, "mysql");
+    assert.equal(q1Call.host, "db.local");
+    assert.equal(q1Call.port, 3306);
+    assert.equal(q1Call.username, "app");
+    assert.equal(q1Call.password, "s3cretpw");
+    assert.equal(q1Call.database, "app");
+    assert.equal(q1Call.timeoutSec, 10);
+    assert.match(q1Call.requestId, /^db-job-q1-/);
+    const q1CallRecord = host.rpc.calls.find(
+      (c) => c.method === "dbRun" && c.input.sql === "SELECT * FROM users"
+    );
+    assert.ok(q1CallRecord.options.timeout >= 40);
+    assert.ok(!JSON.stringify(host.latest).includes("s3cretpw"));
+    assert.ok(!JSON.stringify(host.storeValues).includes("s3cretpw"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-schema",
+        action: "db_schema",
+        connectionId: conn.id,
+        payload: { table: "users", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-schema"));
+    const schemaFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-schema");
+    assert.match(schemaFinish.input.result.sql, /information_schema\.columns/);
+    assert.deepEqual(schemaFinish.input.result.columns, ["column_name"]);
+    assert.deepEqual(schemaFinish.input.result.rows, [["id"], ["name"]]);
+
+    const callsBeforeWrite = dbRunCalls.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-w1",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "DELETE FROM users", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-w1"));
+    assert.equal(dbRunCalls.length, callsBeforeWrite);
+    host.latest.request("confirm", { jobId: "job-w1", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-w1"));
+    const denied = host.rpc.finishCalls.find((f) => f.input.id === "job-w1");
+    assert.equal(denied.input.result.denied, true);
+    assert.equal(dbRunCalls.length, callsBeforeWrite);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-w2",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "DELETE FROM users", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-w2"));
+    host.latest.request("confirm", { jobId: "job-w2", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-w2"));
+    const w2 = host.rpc.finishCalls.find((f) => f.input.id === "job-w2");
+    assert.equal(w2.input.result.exitCode, 0);
+    assert.ok(dbRunCalls.some((c) => c.sql === "DELETE FROM users"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("builtin query timeout, cancellation and errors map to operation states", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    let queryHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.dbRunHandler = (input) => {
+      if (input.sql === "SELECT 1") {
+        return { columns: ["1"], rows: [["1"]], affectedRows: 0, error: "", cancelled: false, timedOut: false };
+      }
+      return queryHandler(input);
+    };
+    host.latest.request("saveConnection", {
+      name: "builtin-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+      driver: "auto",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === conn.id);
+      return c && c.status === "connected";
+    });
+
+    queryHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: true,
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-timeout",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT SLEEP(99)", maxRows: 200, timeoutSec: 1 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-timeout"));
+    const timed = host.rpc.finishCalls.find((f) => f.input.id === "job-timeout");
+    assert.equal(timed.input.result.timedOut, true);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-timeout" && op.status === "timeout"));
+    const timeoutAudit = host.storeValues.audit.find((e) => e.id === "job-timeout");
+    assert.equal(timeoutAudit.status, "timeout");
+
+    queryHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "Access denied for user 'u'@'h'",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-error",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT bad", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-error"));
+    const failed = host.rpc.finishCalls.find((f) => f.input.id === "job-error");
+    assert.match(failed.input.result.error, /Access denied/);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-error" && op.status === "error"));
+    const errorAudit = host.storeValues.audit.find((e) => e.id === "job-error");
+    assert.match(errorAudit.error, /Access denied/);
+
+    let resolvePending = null;
+    queryHandler = () =>
+      new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-cancel",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT slow", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => typeof resolvePending === "function");
+    const cancelCall = host.rpc.calls.find((c) => c.method === "dbRun" && c.input.sql === "SELECT slow");
+    assert.ok(cancelCall);
+    host.rpc.cancelSet.add("job-cancel");
+    await waitFor(() => host.rpc.dbCancelCalls.length > 0);
+    assert.equal(host.rpc.dbCancelCalls[0].input.requestId, cancelCall.input.requestId);
+    resolvePending({ columns: [], rows: [], affectedRows: 0, error: "", cancelled: true, timedOut: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-cancel"));
+    const cancelled = host.rpc.finishCalls.find((f) => f.input.id === "job-cancel");
+    assert.equal(cancelled.input.result.cancelled, true);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-cancel" && op.status === "cancelled"));
+    const cancelAudit = host.storeValues.audit.find((e) => e.id === "job-cancel");
+    assert.equal(cancelAudit.status, "cancelled");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("saveConnection validates, chunks secrets, edits with blank secrets and deletes secrets", async () => {
   const host = start();
   try {

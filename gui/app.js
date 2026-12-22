@@ -8,7 +8,7 @@ const clientsLib = require("./lib/clients.js");
 const secretsLib = require("./lib/secrets.js");
 const { redactSecrets } = require("./lib/redact.js");
 const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
-const { parseMysqlBatch, parsePsqlCsv } = require("./lib/parse.js");
+const { parseMysqlBatch, parsePsqlCsv, formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
 
 const CONTRACT_ID = "remote-ops";
@@ -1626,6 +1626,8 @@ module.exports = plugin.defineApp((ctx) => {
       cancelReason: "",
       finished: false,
       sql: "",
+      builtinRequestId: "",
+      builtinCancelSent: false,
     };
     jobs.set(id, job);
 
@@ -1928,7 +1930,6 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const tool = dbToolName(conn.kind);
-    const program = commands.programFor(tool, platform);
     let sql = "";
     try {
       sql =
@@ -1983,6 +1984,126 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
+    if (rt.driver === "builtin") {
+      let effective = conn;
+      if (conn.sshTunnel) {
+        if (!rt.tunnel || !rt.tunnelPort) {
+          const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
+          op.status = "error";
+          op.error = msg;
+          await finalizeJob(job, {
+            status: "error",
+            exitCode: null,
+            error: msg,
+            result: dbErrorResult(job, msg, null, op, { sql }),
+          });
+          return;
+        }
+        effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
+      }
+      const requestId = "db-" + job.id + "-" + safeRandomId().slice(0, 8);
+      job.builtinRequestId = requestId;
+      let res;
+      try {
+        res = await rpcCall(
+          "dbRun",
+          {
+            requestId,
+            kind: conn.kind,
+            host: effective.dbHost,
+            port: Number(effective.dbPort || (conn.kind === "postgres" ? 5432 : 3306)),
+            username: conn.dbUser,
+            password: rt.secrets.dbPassword || "",
+            database: conn.dbName,
+            sql,
+            timeoutSec,
+          },
+          job.dir,
+          timeoutSec + 30
+        );
+      } catch (e) {
+        if (job.cancelRequested) {
+          await finalizeCancelled(job, sql);
+        } else {
+          const msg = errorText(e);
+          op.status = "error";
+          op.error = msg;
+          await finalizeJob(job, {
+            status: "error",
+            exitCode: null,
+            error: msg,
+            result: dbErrorResult(job, msg, null, op, { sql }),
+          });
+        }
+        return;
+      } finally {
+        if (job.builtinRequestId === requestId) job.builtinRequestId = "";
+      }
+      if (job.cancelRequested || (res && res.cancelled === true)) {
+        await finalizeCancelled(job, sql);
+        return;
+      }
+      const r = res && typeof res === "object" ? res : {};
+      if (r.timedOut === true) {
+        await finalizeJob(job, {
+          status: "timeout",
+          exitCode: null,
+          error: "",
+          result: {
+            sql,
+            columns: [],
+            rows: [],
+            exitCode: null,
+            stderr: "",
+            timedOut: true,
+            cancelled: false,
+            error: "",
+          },
+        });
+        return;
+      }
+      if (r.error) {
+        const msg = String(r.error);
+        op.status = "error";
+        op.error = msg;
+        await finalizeJob(job, {
+          status: "error",
+          exitCode: null,
+          error: msg,
+          result: {
+            sql,
+            columns: [],
+            rows: [],
+            exitCode: null,
+            stderr: "",
+            timedOut: false,
+            cancelled: false,
+            error: msg,
+          },
+        });
+        return;
+      }
+      const columns = Array.isArray(r.columns) ? r.columns.map(String) : [];
+      const rows = Array.isArray(r.rows) ? r.rows : [];
+      op.stdout = appendCapped("", formatDbRows(columns, rows));
+      await finalizeJob(job, {
+        status: "ok",
+        exitCode: 0,
+        error: "",
+        result: {
+          sql,
+          columns,
+          rows,
+          exitCode: 0,
+          stderr: "",
+          timedOut: false,
+          cancelled: false,
+          error: "",
+        },
+      });
+      return;
+    }
+    const program = rt.program || commands.programFor(tool, platform);
     let handle = null;
     try {
       let effective = conn;
@@ -2114,6 +2235,15 @@ module.exports = plugin.defineApp((ctx) => {
     if (job.phase === "confirm") {
       pendingConfirms.delete(job.id);
       finalizeCancelled(job);
+      return;
+    }
+    if (job.builtinRequestId && job.phase === "running") {
+      if (!job.builtinCancelSent) {
+        job.builtinCancelSent = true;
+        rpcCall("dbCancel", { requestId: job.builtinRequestId }, job.dir).catch((e) => {
+          logWarn("[remote-ops] dbCancel failed (" + job.id + "): " + errorText(e));
+        });
+      }
       return;
     }
     if (job.handle) {
