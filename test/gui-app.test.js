@@ -77,7 +77,12 @@ function createHost(options = {}) {
     tunnels: [],
     listeners: [],
     storeValues: {},
-    rpc: { incoming: [], cancelSet: new Set(), finishCalls: [], pollCalls: [] },
+    rpc: { incoming: [], cancelSet: new Set(), finishCalls: [], pollCalls: [], calls: [] },
+    driverStatusResponse: options.driverStatusResponse
+      ? clone(options.driverStatusResponse)
+      : { builtin: false, mysql: false, postgres: false, runtime: "node", version: "" },
+    serverEndpoint: options.serverEndpoint ? clone(options.serverEndpoint) : { sameMachine: true },
+    runAsyncHandler: options.runAsyncHandler || null,
     logs: { warn: [], error: [] },
     timers: new Set(),
     disposed: false,
@@ -323,6 +328,7 @@ function createHost(options = {}) {
       return handle;
     },
     async RunAsync(spec) {
+      if (host.runAsyncHandler) return host.runAsyncHandler(spec);
       return { ok: true, code: 0, stdout: "", stderr: "", timedOut: false };
     },
   };
@@ -354,6 +360,11 @@ function createHost(options = {}) {
   services.Server = {
     async RpcAsync(rpcId, method, input, opts) {
       if (rpcId !== "remoteops") throw new Error("unexpected rpc " + rpcId);
+      host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
+      if (method === "driverStatus") {
+        const output = clone(host.driverStatusResponse);
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       if (method === "poll") {
         host.rpc.pollCalls.push({ input: clone(input), options: clone(opts) || null });
         const dir = opts && opts.directory;
@@ -378,6 +389,11 @@ function createHost(options = {}) {
         return { ok: true, status: 200, json: { output: { ok: true } }, text: "{}" };
       }
       throw new Error("unexpected rpc method " + method);
+    },
+  };
+  services.Servers = {
+    Endpoint() {
+      return host.serverEndpoint || { sameMachine: true };
     },
   };
   services.Console = {
@@ -522,6 +538,57 @@ test("saveConnection persists the selected database driver", async () => {
     await waitFor(() => host.latest.connections.length === 3);
     const third = host.latest.connections.find((c) => c.name === "db-builtin");
     assert.equal(third.driver, "builtin");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("driver status probe and refreshClients populate the snapshot", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    await waitFor(() => host.latest.drivers && host.latest.drivers.checked && host.latest.drivers.builtin);
+    assert.deepEqual(host.latest.drivers, {
+      checked: true,
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      runtime: "bun",
+      version: "1.4.4",
+    });
+    assert.ok(host.rpc.calls.some((c) => c.method === "driverStatus"));
+
+    host.runAsyncHandler = (spec) =>
+      spec.program === "mysql.exe"
+        ? { ok: true, code: 0, stdout: "mysql  Ver 8.0.26 for Win64 on x86_64", stderr: "" }
+        : { ok: true, code: 0, stdout: "", stderr: "" };
+    host.latest.request("refreshClients", {});
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        host.latest.clients.mysql.source === "system" &&
+        host.latest.clients.mysql.version === "8.0.26"
+    );
+    assert.equal(host.latest.clients.mysql.available, true);
+    assert.equal(host.latest.clients.mysql.installable, true);
+    assert.equal(host.latest.clients.postgres.source, "none");
+    assert.equal(host.latest.clients.postgres.available, false);
+    assert.equal(host.latest.clients.postgres.installable, false);
+
+    host.dataFiles.set("data:clients/mysql/8.0.26/LICENSE.txt", "GPL");
+    host.latest.request("refreshClients", {});
+    await waitFor(() => host.latest.clients.mysql.source === "managed");
+    assert.equal(host.latest.clients.mysql.available, true);
+    assert.equal(host.latest.clients.mysql.version, "8.0.26");
+    assert.equal(host.latest.clients.mysql.path, "/data/plugin/clients/mysql/8.0.26/mysql.exe");
   } finally {
     cleanupHost(host);
   }

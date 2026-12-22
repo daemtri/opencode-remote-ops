@@ -4,6 +4,7 @@
 
 const plugin = require("@opencode/plugin");
 const commands = require("./lib/commands.js");
+const clientsLib = require("./lib/clients.js");
 const secretsLib = require("./lib/secrets.js");
 const { redactSecrets } = require("./lib/redact.js");
 const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
@@ -39,11 +40,32 @@ module.exports = plugin.defineApp((ctx) => {
   } catch (e) {
     Console = null;
   }
+  let Servers = null;
+  try {
+    Servers = ctx.GetService("Servers");
+  } catch (e) {
+    Servers = null;
+  }
 
   const platform = App.Platform;
   const connectionsStore = Store.Value("connections", []);
   const auditStore = Store.Value("audit", []);
   const settingsStore = Store.Value("settings", { saveOutputSummary: false });
+  const drivers = {
+    checked: false,
+    builtin: false,
+    mysql: false,
+    postgres: false,
+    runtime: "",
+    version: "",
+  };
+  const clientsState = {
+    mysql: newClientState("mysql"),
+    postgres: newClientState("postgres"),
+  };
+  let driverStatusPromise = null;
+  let driverStatusWarned = false;
+  let clientsRefreshChain = Promise.resolve();
 
   const runtime = new Map();
   const jobs = new Map();
@@ -167,6 +189,142 @@ module.exports = plugin.defineApp((ctx) => {
     return joinPath(App.PluginDataDir(), "known_hosts");
   }
 
+  function newClientState(tool) {
+    return {
+      available: false,
+      source: "none",
+      version: "",
+      path: "",
+      installable: clientsLib.supportsInstall(tool, platform),
+      installing: false,
+      phase: "",
+      error: "",
+    };
+  }
+
+  function isSameMachineServer() {
+    try {
+      if (Servers && typeof Servers.Endpoint === "function") {
+        const endpoint = Servers.Endpoint();
+        if (endpoint && endpoint.sameMachine === false) return false;
+      }
+    } catch (e) {
+      // Treat an unavailable endpoint as the app's local server.
+    }
+    return true;
+  }
+
+  async function refreshDriverStatus() {
+    try {
+      const res = await rpcCall("driverStatus", {}, null);
+      const r = res && typeof res === "object" ? res : {};
+      drivers.checked = true;
+      drivers.builtin = r.builtin === true;
+      drivers.mysql = r.mysql === true;
+      drivers.postgres = r.postgres === true;
+      drivers.runtime = typeof r.runtime === "string" ? r.runtime : "";
+      drivers.version = typeof r.version === "string" ? r.version : "";
+    } catch (e) {
+      drivers.checked = true;
+      drivers.builtin = false;
+      drivers.mysql = false;
+      drivers.postgres = false;
+      drivers.runtime = "";
+      drivers.version = "";
+      if (!driverStatusWarned) {
+        driverStatusWarned = true;
+        logWarn("[remote-ops] driverStatus failed: " + errorText(e));
+      }
+    }
+    bump(true);
+  }
+
+  function ensureDriverStatus() {
+    if (!driverStatusPromise) driverStatusPromise = refreshDriverStatus();
+    return driverStatusPromise;
+  }
+
+  async function hasManagedClient(tool) {
+    if (tool !== "mysql") return false;
+    const rel = clientsLib.managedLicenseRel("mysql");
+    if (!rel) return false;
+    try {
+      const content = await App.ReadDataFileAsync(rel);
+      return content !== null && content !== undefined;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function resolveClientProgram(tool) {
+    if (
+      tool === "mysql" &&
+      clientsLib.supportsInstall("mysql", platform) &&
+      (await hasManagedClient("mysql"))
+    ) {
+      return clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform);
+    }
+    return commands.programFor(tool, platform);
+  }
+
+  async function probeSystemClient(tool) {
+    const program = commands.programFor(tool, platform);
+    try {
+      const out = await Process.RunAsync({ program, args: ["--version"], timeout: 5 });
+      const ok = out && out.ok === true && out.code === 0;
+      const text = ok ? String(out.stdout || "") + " " + String(out.stderr || "") : "";
+      const match = /(\d+\.\d+(?:\.\d+)?)/.exec(text);
+      if (match) return { available: true, source: "system", version: match[1], path: program };
+    } catch (e) {
+      // Missing client or failed probe: treated as not installed.
+    }
+    return { available: false, source: "none", version: "", path: "" };
+  }
+
+  async function doRefreshClients() {
+    const next = {
+      mysql: { ...clientsState.mysql },
+      postgres: { ...clientsState.postgres },
+    };
+    if (await hasManagedClient("mysql")) {
+      next.mysql.available = true;
+      next.mysql.source = "managed";
+      next.mysql.version = clientsLib.MYSQL_MANIFEST.version;
+      next.mysql.path = clientsLib.managedProgramPath(App.PluginDataDir(), "mysql", platform);
+    } else {
+      const sys = await probeSystemClient("mysql");
+      next.mysql.available = sys.available;
+      next.mysql.source = sys.source;
+      next.mysql.version = sys.version;
+      next.mysql.path = sys.path;
+    }
+    const pg = await probeSystemClient("psql");
+    next.postgres.available = pg.available;
+    next.postgres.source = pg.source;
+    next.postgres.version = pg.version;
+    next.postgres.path = pg.path;
+    next.mysql.installable = clientsLib.supportsInstall("mysql", platform);
+    next.postgres.installable = clientsLib.supportsInstall("postgres", platform);
+    for (const tool of ["mysql", "postgres"]) {
+      next[tool].installing = clientsState[tool].installing === true;
+      next[tool].phase = clientsState[tool].phase || "";
+      next[tool].error = clientsState[tool].error || "";
+    }
+    clientsState.mysql = next.mysql;
+    clientsState.postgres = next.postgres;
+    bump(true);
+  }
+
+  function refreshClients() {
+    clientsRefreshChain = clientsRefreshChain
+      .catch(() => {})
+      .then(() => doRefreshClients())
+      .catch((e) => {
+        logWarn("[remote-ops] refreshClients failed: " + errorText(e));
+      });
+    return clientsRefreshChain;
+  }
+
   async function ensureKnownHosts() {
     try {
       const existing = await App.ReadDataFileAsync("known_hosts");
@@ -258,6 +416,11 @@ module.exports = plugin.defineApp((ctx) => {
       operations,
       pendingConfirms: confirms,
       settings: readSettings(),
+      drivers: { ...drivers },
+      clients: {
+        mysql: { ...clientsState.mysql },
+        postgres: { ...clientsState.postgres },
+      },
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
       auditCount: readAudit().length,
@@ -1995,6 +2158,10 @@ module.exports = plugin.defineApp((ctx) => {
       } else if (kind === "clearNotice") {
         notice = null;
         bump(true);
+      } else if (kind === "refreshClients") {
+        task.spawn(async () => {
+          await refreshClients();
+        });
       } else {
         logWarn("[remote-ops] unknown contract request: " + String(kind));
       }
@@ -2029,8 +2196,8 @@ module.exports = plugin.defineApp((ctx) => {
     return body;
   }
 
-  async function rpcCall(method, input, dir) {
-    const options = { timeout: REQUEST_TIMEOUT_SEC };
+  async function rpcCall(method, input, dir, timeoutSec) {
+    const options = { timeout: timeoutSec || REQUEST_TIMEOUT_SEC };
     if (dir) options.directory = dir;
     const res = await Server.RpcAsync(RPC_ID, method, input, options);
     return unwrapRpc(res);
@@ -2120,6 +2287,8 @@ module.exports = plugin.defineApp((ctx) => {
 
   knownHostsReady = ensureKnownHosts();
   publishNow();
+  ensureDriverStatus();
+  refreshClients();
 
   task.spawn(async () => {
     while (!disposed) {
