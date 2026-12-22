@@ -223,6 +223,7 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
     username: "deploy",
     auth: "key",
     sshKeyChunks: 2,
+    driver: "auto",
     sshTunnel: "",
     dbHost: "",
     dbPort: 0,
@@ -312,4 +313,45 @@ test("validateConnectionInput validates new connections and blank secrets on edi
   });
   assert.equal(noDbPassword.ok, false);
   assert.ok(noDbPassword.errors.some((e) => /密码/.test(e)));
+});
+
+test("sanitizeConnection defaults unknown driver values to auto", () => {
+  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "builtin" }).driver, "builtin");
+  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "cli" }).driver, "cli");
+  assert.equal(sanitizeConnection({ id: "c", kind: "mysql", driver: "weird" }).driver, "auto");
+  assert.equal(sanitizeConnection({ id: "c", kind: "mysql" }).driver, "auto");
+  assert.equal(sanitizeConnection({ id: "c", kind: "ssh", driver: "cli" }).driver, "cli");
+});
+
+test("validateConnectionInput accepts only known database driver modes", () => {
+  const base = {
+    name: "app",
+    kind: "mysql",
+    dbHost: "db.local",
+    dbPort: "3306",
+    dbName: "app",
+    dbUser: "root",
+    dbPassword: "pw",
+    sshTunnel: "",
+  };
+  for (const driver of ["auto", "builtin", "cli", undefined]) {
+    const result = validateConnectionInput(
+      driver === undefined ? { ...base, driver: undefined } : { ...base, driver }
+    );
+    assert.equal(result.ok, true, String(driver) + ": " + result.errors.join("; "));
+  }
+  const bogus = validateConnectionInput({ ...base, driver: "bogus" });
+  assert.equal(bogus.ok, false);
+  assert.ok(bogus.errors.some((e) => /执行引擎/.test(e)));
+  const ssh = validateConnectionInput({
+    name: "prod",
+    kind: "ssh",
+    host: "10.0.0.5",
+    port: "22",
+    username: "deploy",
+    auth: "key",
+    sshKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+    driver: "bogus",
+  });
+  assert.equal(ssh.ok, true, ssh.errors.join("; "));
 });

@@ -626,6 +626,7 @@ module.exports = plugin.defineApp((ctx) => {
         username: String(payload.username || "").trim(),
         auth,
         sshKeyChunks: auth === "key" ? Math.max(0, Number(sshKeyChunks) || 0) : 0,
+        driver: "auto",
       };
     }
     return {
@@ -635,6 +636,7 @@ module.exports = plugin.defineApp((ctx) => {
       dbName: String(payload.dbName || "").trim(),
       dbUser: String(payload.dbUser || "").trim(),
       sshTunnel: String(payload.sshTunnel || "").trim(),
+      driver: payload.driver === "builtin" || payload.driver === "cli" ? payload.driver : "auto",
     };
   }
 

@@ -222,6 +222,7 @@ function sanitizeConnection(conn) {
     username: isSsh ? String(c.username ?? "") : "",
     auth: isSsh ? (c.auth === "password" ? "password" : "key") : "",
     sshKeyChunks: isSsh ? Math.max(0, Math.floor(Number(c.sshKeyChunks) || 0)) : 0,
+    driver: c.driver === "builtin" || c.driver === "cli" ? c.driver : "auto",
     sshTunnel: isDb ? String(c.sshTunnel ?? "") : "",
     dbHost: isDb ? String(c.dbHost ?? "") : "",
     dbPort: isDb ? (Number.isInteger(dbPort) && dbPort > 0 ? dbPort : defaultPortFor(kind)) : 0,
@@ -284,6 +285,14 @@ function validateConnectionInput(input, existing = null) {
       }
     }
   } else {
+    if (
+      form.driver !== undefined &&
+      form.driver !== "auto" &&
+      form.driver !== "builtin" &&
+      form.driver !== "cli"
+    ) {
+      errors.push("数据库执行引擎必须是 auto、builtin 或 cli");
+    }
     const hostError = validateHost(form.dbHost, "数据库主机");
     if (hostError) errors.push(hostError);
     const port =

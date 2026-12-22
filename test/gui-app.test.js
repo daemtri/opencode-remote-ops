@@ -474,6 +474,59 @@ function sshPayload(host, extra = {}) {
   };
 }
 
+test("saveConnection persists the selected database driver", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", {
+      name: "db-cli",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+      driver: "cli",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    assert.equal(host.latest.connections[0].driver, "cli");
+
+    host.latest.request("saveConnection", {
+      name: "db-default",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db2.local",
+      dbPort: "3306",
+      dbName: "app2",
+      dbUser: "app",
+      dbPassword: "pw2",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const second = host.latest.connections.find((c) => c.name === "db-default");
+    assert.equal(second.driver, "auto");
+
+    host.latest.request("saveConnection", {
+      name: "db-builtin",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db3.local",
+      dbPort: "3306",
+      dbName: "app3",
+      dbUser: "app",
+      dbPassword: "pw3",
+      sshTunnel: "",
+      driver: "builtin",
+    });
+    await waitFor(() => host.latest.connections.length === 3);
+    const third = host.latest.connections.find((c) => c.name === "db-builtin");
+    assert.equal(third.driver, "builtin");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("saveConnection validates, chunks secrets, edits with blank secrets and deletes secrets", async () => {
   const host = start();
   try {
