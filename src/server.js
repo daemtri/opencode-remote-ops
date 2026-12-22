@@ -1,0 +1,487 @@
+// Server-side plugin logic: registers the four remote tools and the RPC bridge
+// the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
+// be unit-tested with a mock context.
+
+import { classifyCommand, classifySql } from "./lib/classify.js";
+import { createJobStore } from "./lib/jobs.js";
+import { formatDbResult, formatExecResult } from "./lib/parse.js";
+
+const DEFAULT_SSH_TIMEOUT_SEC = 60;
+const MAX_SSH_TIMEOUT_SEC = 3600;
+const DEFAULT_DB_TIMEOUT_SEC = 60;
+const TOOL_TIMEOUT_MARGIN_MS = 15000;
+const DEFAULT_DB_MAX_ROWS = 200;
+const MAX_OUTPUT_CHARS = 65536;
+
+export const rpcDefinition = {
+  id: "remoteops",
+  methods: {
+    poll: {
+      input: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" },
+          running: { type: "array", items: { type: "string" } },
+          connected: { type: "array", items: { type: "string" } },
+        },
+        required: ["clientId", "running", "connected"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          requests: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                action: { type: "string" },
+                connectionId: { type: "string" },
+                payload: { type: "object", additionalProperties: true },
+                needsConfirm: { type: "boolean" },
+                meta: { type: "object", additionalProperties: true },
+              },
+              required: ["id", "action", "connectionId", "payload", "needsConfirm"],
+              additionalProperties: true,
+            },
+          },
+          cancelled: { type: "array", items: { type: "string" } },
+        },
+        required: ["requests", "cancelled"],
+        additionalProperties: false,
+      },
+    },
+    finish: {
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          result: { type: "object", additionalProperties: true },
+        },
+        required: ["id", "result"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+  },
+  events: {
+    changed: {
+      schema: {
+        type: "object",
+        properties: {
+          reason: { type: "string" },
+        },
+        required: ["reason"],
+        additionalProperties: true,
+      },
+    },
+  },
+};
+
+function safeProgress(progress, update) {
+  if (typeof progress !== "function") return;
+  try {
+    const result = progress(update);
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch {
+    // Progress is best-effort; never fail the tool call over it.
+  }
+}
+
+function formatExecOutcome(outcome) {
+  const o = outcome || {};
+  if (o.error) return formatExecResult({ error: o.error }).text;
+  if (o.cancelled) return formatExecResult({ cancelled: true }).text;
+  if (o.timedOut) return formatExecResult({ timedOut: true }).text;
+  if (!o.result || typeof o.result !== "object") {
+    return formatExecResult({ error: "GUI 返回了无效结果" }).text;
+  }
+  return formatExecResult(o.result, { maxChars: MAX_OUTPUT_CHARS }).text;
+}
+
+function formatDbOutcome(outcome, { sql, maxRows }) {
+  const o = outcome || {};
+  if (o.error) return `error: ${o.error}`;
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  const r = o.result && typeof o.result === "object" ? o.result : {};
+  if (r.error) {
+    const parts = [`error: ${r.error}`];
+    if (r.exitCode !== undefined && r.exitCode !== null) parts.push(`exitCode: ${r.exitCode}`);
+    if (r.stderr) parts.push(`stderr:\n${String(r.stderr).replace(/\s+$/, "")}`);
+    return parts.join("\n").slice(0, MAX_OUTPUT_CHARS);
+  }
+  if (r.cancelled) return "status: cancelled";
+  if (r.timedOut) return "status: timed out";
+  if (r.exitCode !== undefined && r.exitCode !== null && r.exitCode !== 0) {
+    const detail = r.stderr ? String(r.stderr).replace(/\s+$/, "") : "数据库命令执行失败";
+    return `error: ${detail}\nexitCode: ${r.exitCode}`.slice(0, MAX_OUTPUT_CHARS);
+  }
+  const effectiveSql = typeof r.sql === "string" && r.sql ? r.sql : sql;
+  const formatted = formatDbResult({
+    sql: effectiveSql,
+    columns: r.columns,
+    rows: r.rows,
+    maxRows,
+    maxChars: MAX_OUTPUT_CHARS,
+  });
+  return formatted.text;
+}
+
+function formatConnectionList(result) {
+  const list = Array.isArray(result.connections) ? result.connections : [];
+  if (!list.length) {
+    return "没有已保存的连接。请让用户在右侧面板「远程操作」中新建连接并点击「连接」。";
+  }
+  const lines = [
+    `已保存连接（共 ${list.length} 个）。只有「已连接」的连接才能执行操作；未连接时请让用户在右侧面板「远程操作」中手动点击「连接」。`,
+  ];
+  for (const raw of list) {
+    const c = raw || {};
+    const id = String(c.id ?? "");
+    const name = String(c.name ?? "");
+    const kind = String(c.kind ?? "");
+    const connected = c.connected === true;
+    const errorNote = !connected && c.error ? `（${String(c.error)}）` : "";
+    const status = connected ? "已连接" : `未连接${errorNote}`;
+    const access = c.readOnly === true ? "只读" : "可写";
+    let target = String(c.target ?? "");
+    if (!target) {
+      if (kind === "ssh") {
+        const port = Number(c.port) > 0 ? Number(c.port) : 22;
+        target = `${String(c.username ?? "")}@${String(c.host ?? "")}:${port}`;
+      } else {
+        const port = Number(c.dbPort) > 0 ? Number(c.dbPort) : kind === "postgres" ? 5432 : 3306;
+        target = `${String(c.dbUser ?? "")}@${String(c.dbHost ?? "")}:${port}/${String(c.dbName ?? "")}`;
+      }
+    }
+    lines.push(`- ${name || "(未命名)"} | id=${id} | ${kind} | ${status} | ${access} | ${target}`);
+  }
+  return lines.join("\n");
+}
+
+function formatListOutcome(outcome) {
+  const o = outcome || {};
+  if (o.error) return `error: ${o.error}`;
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  const r = o.result && typeof o.result === "object" ? o.result : {};
+  if (r.error) return `error: ${r.error}`;
+  return formatConnectionList(r);
+}
+
+function waitForJob(store, job, { signal, timeoutMs }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    function finish(outcome) {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve(outcome);
+    }
+    function onAbort() {
+      store.cancel(job.id, "已取消");
+      finish({ cancelled: true });
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+      store.cancel(job.id, "操作超时");
+      finish({ timedOut: true });
+    }, Math.max(0, Number(timeoutMs) || 0));
+    job.promise.then(
+      (result) => finish({ result }),
+      (error) => finish({ error: error && error.message ? error.message : String(error) })
+    );
+  });
+}
+
+export async function createRemoteOps(ctx, options = {}) {
+  const defineRpc = typeof options.defineRpc === "function" ? options.defineRpc : (definition) => definition;
+  const defaultSshTimeoutSec =
+    options.defaultSshTimeoutSec !== undefined ? options.defaultSshTimeoutSec : DEFAULT_SSH_TIMEOUT_SEC;
+  const defaultDbTimeoutSec =
+    options.defaultDbTimeoutSec !== undefined ? options.defaultDbTimeoutSec : DEFAULT_DB_TIMEOUT_SEC;
+  const toolTimeoutMarginMs =
+    options.toolTimeoutMarginMs !== undefined ? options.toolTimeoutMarginMs : TOOL_TIMEOUT_MARGIN_MS;
+
+  const store = createJobStore();
+  const jobProgress = new Map();
+  let rpcRegistration = null;
+  let toolRegistration = null;
+  let cleanedUp = false;
+
+  function emitChanged(reason) {
+    try {
+      if (!rpcRegistration || !rpcRegistration.events) return;
+      const result = rpcRegistration.events.emit("changed", { reason });
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      // Wake-ups are best-effort; polling still picks jobs up.
+    }
+  }
+
+  async function executeJob(spec) {
+    const signal = spec.context && spec.context.signal;
+    const progress = spec.context && spec.context.progress;
+    if (signal && signal.aborted) {
+      return { content: spec.format({ cancelled: true }) };
+    }
+    let job;
+    try {
+      job = store.add({
+        action: spec.action,
+        connectionId: spec.connectionId,
+        payload: spec.payload,
+        needsConfirm: spec.needsConfirm,
+        meta: spec.meta,
+      });
+    } catch (error) {
+      return { content: `error: ${error && error.message ? error.message : String(error)}` };
+    }
+    jobProgress.set(job.id, progress);
+    emitChanged("queued");
+    safeProgress(progress, { status: "queued", action: spec.action });
+    let outcome;
+    try {
+      outcome = await waitForJob(store, job, { signal, timeoutMs: spec.timeoutMs });
+    } finally {
+      jobProgress.delete(job.id);
+    }
+    return { content: spec.format(outcome) };
+  }
+
+  const rpcHandlers = {
+    async poll(input) {
+      const data = input || {};
+      const result = store.poll(data.clientId, data.running, data.connected);
+      for (const request of result.requests) {
+        const progress = jobProgress.get(request.id);
+        if (progress) {
+          safeProgress(progress, {
+            status: request.needsConfirm ? "waiting_confirmation" : "running",
+            action: request.action,
+          });
+        }
+      }
+      return result;
+    },
+    async finish(input) {
+      const data = input || {};
+      const id = String(data.id ?? "");
+      const result =
+        data.result && typeof data.result === "object" && !Array.isArray(data.result) ? data.result : {};
+      const ok = store.complete(id, result);
+      if (ok) jobProgress.delete(id);
+      return { ok };
+    },
+  };
+
+  rpcRegistration = await ctx.rpc.register(defineRpc(rpcDefinition), rpcHandlers);
+
+  toolRegistration = await ctx.tool.transform((editor) => {
+    editor.add({
+      name: "remote_list_connections",
+      description:
+        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL 连接（仅安全元数据，不含密码或私钥）。" +
+        "执行远程操作前先调用它获取 connectionId；连接必须由用户在右侧「远程操作」面板中手动点击连接后才能使用。",
+      input: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        return executeJob({
+          action: "list_connections",
+          connectionId: "",
+          payload: {},
+          needsConfirm: false,
+          meta: { readOnly: true },
+          context,
+          timeoutMs: Number(defaultDbTimeoutSec) * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatListOutcome(outcome),
+        });
+      },
+    });
+
+    editor.add({
+      name: "ssh_exec",
+      description:
+        "在用户已在右侧面板手动连接的 SSH 连接上执行命令。只读命令直接执行，写操作会弹窗请求用户确认；" +
+        "只读连接会直接拒绝写操作。timeoutSec 为 1..3600 秒（默认 60）。输出上限约 64KB。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          command: { type: "string", description: "要在远端执行的 shell 命令" },
+          timeoutSec: { type: "integer", minimum: 1, maximum: MAX_SSH_TIMEOUT_SEC, description: "超时秒数" },
+        },
+        required: ["connectionId", "command"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        const command = String(data.command ?? "");
+        if (!command.trim()) return { content: "error: 命令不能为空。" };
+        let timeoutSec = defaultSshTimeoutSec;
+        if (data.timeoutSec !== undefined) {
+          if (
+            !Number.isInteger(data.timeoutSec) ||
+            data.timeoutSec < 1 ||
+            data.timeoutSec > MAX_SSH_TIMEOUT_SEC
+          ) {
+            return { content: `error: timeoutSec 必须是 1..${MAX_SSH_TIMEOUT_SEC} 的整数。` };
+          }
+          timeoutSec = data.timeoutSec;
+        }
+        const verdict = classifyCommand(command);
+        const needsConfirm = !verdict.readOnly;
+        return executeJob({
+          action: "ssh_exec",
+          connectionId,
+          payload: { command, timeoutSec: Number(timeoutSec) },
+          needsConfirm,
+          meta: { readOnly: verdict.readOnly, reason: verdict.reason || "" },
+          context,
+          timeoutMs: Number(timeoutSec) * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatExecOutcome(outcome),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_query",
+      description:
+        "在用户已连接的 MySQL / PostgreSQL 连接上执行 SQL。只读查询直接执行，写操作会弹窗请求用户确认；" +
+        "只读连接会直接拒绝写操作。maxRows 为 1..200（默认 200），输出上限约 64KB。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          sql: { type: "string", description: "要执行的 SQL 语句" },
+          maxRows: {
+            type: "integer",
+            minimum: 1,
+            maximum: DEFAULT_DB_MAX_ROWS,
+            description: "最多返回的行数（1..200）",
+          },
+        },
+        required: ["connectionId", "sql"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        const sql = String(data.sql ?? "");
+        if (!sql.trim()) return { content: "error: SQL 不能为空。" };
+        let maxRows = DEFAULT_DB_MAX_ROWS;
+        if (data.maxRows !== undefined) {
+          if (!Number.isInteger(data.maxRows) || data.maxRows < 1 || data.maxRows > DEFAULT_DB_MAX_ROWS) {
+            return { content: `error: maxRows 必须是 1..${DEFAULT_DB_MAX_ROWS} 的整数。` };
+          }
+          maxRows = data.maxRows;
+        }
+        const verdict = classifySql(sql);
+        const timeoutSec = Number(defaultDbTimeoutSec);
+        return executeJob({
+          action: "db_query",
+          connectionId,
+          payload: { sql, maxRows, timeoutSec },
+          needsConfirm: !verdict.readOnly,
+          meta: { readOnly: verdict.readOnly, reason: verdict.reason || "" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatDbOutcome(outcome, { sql, maxRows }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_schema",
+      description:
+        "查看用户已连接的 MySQL / PostgreSQL 数据库表结构（始终只读）。table 留空列出所有表；" +
+        "传入表名列出该表的字段。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          table: { type: "string", description: "可选：要查看字段的表名" },
+        },
+        required: ["connectionId"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        const table = String(data.table ?? "").trim();
+        const timeoutSec = Number(defaultDbTimeoutSec);
+        return executeJob({
+          action: "db_schema",
+          connectionId,
+          payload: { table, timeoutSec },
+          needsConfirm: false,
+          meta: { readOnly: true, reason: "schema query" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatDbOutcome(outcome, { sql: "", maxRows: DEFAULT_DB_MAX_ROWS }),
+        });
+      },
+    });
+  });
+
+  return async function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      if (rpcRegistration && typeof rpcRegistration.dispose === "function") {
+        await rpcRegistration.dispose();
+      }
+    } catch {
+      // Keep cleaning up the remaining registrations.
+    }
+    try {
+      if (toolRegistration && typeof toolRegistration.dispose === "function") {
+        await toolRegistration.dispose();
+      }
+    } catch {
+      // Ignore disposal errors.
+    }
+    jobProgress.clear();
+    store.clear();
+  };
+}

@@ -1,0 +1,387 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRemoteOps, rpcDefinition } from "../src/server.js";
+
+function createMockCtx() {
+  const tools = new Map();
+  const rpc = {
+    definition: null,
+    handlers: null,
+    events: [],
+    disposed: 0,
+  };
+  let toolsDisposed = 0;
+  const ctx = {
+    tool: {
+      async transform(callback) {
+        const editor = {
+          add(tool) {
+            tools.set(tool.name, tool);
+          },
+        };
+        callback(editor);
+        return {
+          async dispose() {
+            toolsDisposed++;
+          },
+        };
+      },
+    },
+    rpc: {
+      async register(definition, handlers) {
+        rpc.definition = definition;
+        rpc.handlers = handlers;
+        return {
+          events: {
+            emit(name, data) {
+              rpc.events.push({ name, data });
+              return Promise.resolve();
+            },
+          },
+          async dispose() {
+            rpc.disposed++;
+          },
+        };
+      },
+    },
+  };
+  return { ctx, tools, rpc, getToolsDisposed: () => toolsDisposed };
+}
+
+function makeToolContext() {
+  const controller = new AbortController();
+  const progressCalls = [];
+  return {
+    controller,
+    progressCalls,
+    context: {
+      signal: controller.signal,
+      async progress(update) {
+        progressCalls.push(update);
+      },
+    },
+  };
+}
+
+test("setup registers four tools and the remoteops RPC", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  assert.deepEqual([...tools.keys()].sort(), [
+    "db_query",
+    "db_schema",
+    "remote_list_connections",
+    "ssh_exec",
+  ]);
+  assert.equal(rpc.definition.id, "remoteops");
+  assert.deepEqual(Object.keys(rpc.definition.methods).sort(), ["finish", "poll"]);
+  assert.ok(rpc.definition.events.changed);
+  assert.equal(rpc.definition, rpcDefinition);
+  assert.equal(typeof cleanup, "function");
+  await cleanup();
+});
+
+test("remote_list_connections queues a global job and formats connection metadata", async () => {
+  const { ctx, tools, rpc, getToolsDisposed } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_list_connections");
+  const { context, progressCalls } = makeToolContext();
+
+  const pending = tool.execute({}, context);
+  assert.equal(rpc.events.length, 1);
+  assert.deepEqual(rpc.events[0], { name: "changed", data: { reason: "queued" } });
+  assert.deepEqual(progressCalls[0], { status: "queued", action: "list_connections" });
+
+  const polled = await rpc.handlers.poll({ clientId: "win-a", running: [], connected: [] }, {});
+  assert.equal(polled.requests.length, 1);
+  const req = polled.requests[0];
+  assert.equal(req.action, "list_connections");
+  assert.equal(req.connectionId, "");
+  assert.equal(req.needsConfirm, false);
+  assert.deepEqual(progressCalls[1], { status: "running", action: "list_connections" });
+
+  const finished = await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: {
+        connections: [
+          { id: "c1", name: "prod", kind: "ssh", readOnly: false, connected: true, target: "deploy@10.0.0.5:22" },
+          { id: "c2", name: "db", kind: "mysql", readOnly: true, connected: false, target: "app@db.local:3306/app" },
+        ],
+      },
+    },
+    {}
+  );
+  assert.deepEqual(finished, { ok: true });
+
+  const result = await pending;
+  assert.match(result.content, /prod/);
+  assert.match(result.content, /c1/);
+  assert.match(result.content, /已连接/);
+  assert.match(result.content, /只读/);
+  assert.match(result.content, /db\.local/);
+
+  await cleanup();
+  assert.equal(rpc.disposed, 1);
+  assert.equal(getToolsDisposed(), 1);
+});
+
+test("remote_list_connections reports when no connections exist", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_list_connections");
+  const { context } = makeToolContext();
+
+  const pending = tool.execute({}, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  await rpc.handlers.finish({ id: polled.requests[0].id, result: { connections: [] } }, {});
+  const result = await pending;
+  assert.match(result.content, /没有已保存的连接/);
+  await cleanup();
+});
+
+test("ssh_exec read-only commands skip confirmation and format output", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const { context } = makeToolContext();
+
+  const pending = tool.execute({ connectionId: "c1", command: "ls -la /tmp" }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  assert.equal(polled.requests.length, 1);
+  const req = polled.requests[0];
+  assert.equal(req.action, "ssh_exec");
+  assert.equal(req.needsConfirm, false);
+  assert.equal(req.payload.command, "ls -la /tmp");
+  assert.equal(req.payload.timeoutSec, 60);
+  assert.equal(req.meta.readOnly, true);
+
+  const finished = await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: { exitCode: 0, stdout: "hello\n", stderr: "", durationMs: 12 },
+    },
+    {}
+  );
+  assert.deepEqual(finished, { ok: true });
+  const result = await pending;
+  assert.match(result.content, /exitCode: 0/);
+  assert.match(result.content, /hello/);
+  assert.match(result.content, /durationMs: 12/);
+  await cleanup();
+});
+
+test("ssh_exec write commands require confirmation", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const { context, progressCalls } = makeToolContext();
+
+  const pending = tool.execute({ connectionId: "c1", command: "rm -rf /tmp/x", timeoutSec: 30 }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  const req = polled.requests[0];
+  assert.equal(req.needsConfirm, true);
+  assert.equal(req.payload.timeoutSec, 30);
+  assert.equal(req.meta.readOnly, false);
+  assert.deepEqual(progressCalls[1], { status: "waiting_confirmation", action: "ssh_exec" });
+
+  await rpc.handlers.finish({ id: req.id, result: { exitCode: 0, stdout: "done", stderr: "" } }, {});
+  const result = await pending;
+  assert.match(result.content, /done/);
+  await cleanup();
+});
+
+test("db_query classifies SQL, clamps maxRows and renders rows", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("db_query");
+
+  const readCtx = makeToolContext();
+  const readPending = tool.execute({ connectionId: "db1", sql: "SELECT id, name FROM users", maxRows: 1 }, readCtx.context);
+  const readPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["db1"] }, {});
+  const readReq = readPoll.requests[0];
+  assert.equal(readReq.action, "db_query");
+  assert.equal(readReq.needsConfirm, false);
+  assert.equal(readReq.payload.sql, "SELECT id, name FROM users");
+  assert.equal(readReq.payload.maxRows, 1);
+  assert.equal(readReq.payload.timeoutSec, 60);
+  await rpc.handlers.finish(
+    {
+      id: readReq.id,
+      result: {
+        columns: ["id", "name"],
+        rows: [
+          ["1", "alice"],
+          ["2", "bob"],
+        ],
+        exitCode: 0,
+        stderr: "",
+      },
+    },
+    {}
+  );
+  const readResult = await readPending;
+  assert.match(readResult.content, /columns: id \| name/);
+  assert.match(readResult.content, /1 \| alice/);
+  assert.match(readResult.content, /truncated/);
+
+  const writeCtx = makeToolContext();
+  const writePending = tool.execute({ connectionId: "db1", sql: "DELETE FROM users" }, writeCtx.context);
+  const writePoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["db1"] }, {});
+  const writeReq = writePoll.requests[0];
+  assert.equal(writeReq.needsConfirm, true);
+  assert.equal(writeReq.payload.maxRows, 200);
+  await rpc.handlers.finish({ id: writeReq.id, result: { columns: [], rows: [], exitCode: 0 } }, {});
+  await writePending;
+  await cleanup();
+});
+
+test("db_query surfaces database errors from the GUI", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("db_query");
+  const { context } = makeToolContext();
+  const pending = tool.execute({ connectionId: "db1", sql: "SELECT 1" }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["db1"] }, {});
+  await rpc.handlers.finish(
+    {
+      id: polled.requests[0].id,
+      result: { error: "未找到 mysql 客户端，请先安装 mysql 命令行工具", exitCode: undefined },
+    },
+    {}
+  );
+  const result = await pending;
+  assert.match(result.content, /未找到 mysql 客户端/);
+  await cleanup();
+});
+
+test("db_schema is always read-only and returns formatted schema rows", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("db_schema");
+  const { context } = makeToolContext();
+  const pending = tool.execute({ connectionId: "pg1", table: "users" }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["pg1"] }, {});
+  const req = polled.requests[0];
+  assert.equal(req.action, "db_schema");
+  assert.equal(req.needsConfirm, false);
+  assert.deepEqual(req.payload, { table: "users", timeoutSec: 60 });
+  await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: {
+        sql: "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
+        columns: ["column_name"],
+        rows: [["id"], ["name"]],
+        exitCode: 0,
+      },
+    },
+    {}
+  );
+  const result = await pending;
+  assert.match(result.content, /information_schema\.columns/);
+  assert.match(result.content, /id/);
+  await cleanup();
+});
+
+test("a job for an unconnected connection fails with a panel hint", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const { context } = makeToolContext();
+  const pending = tool.execute({ connectionId: "c1", command: "ls" }, context);
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5000;
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+    assert.equal(polled.requests.length, 0);
+  } finally {
+    Date.now = realNow;
+  }
+  const result = await pending;
+  assert.match(result.content, /右侧面板/);
+  await cleanup();
+});
+
+test("a tool timeout cancels the queued job and reports timed out", async () => {
+  const { ctx, tools } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx, { defaultSshTimeoutSec: 0.02, toolTimeoutMarginMs: 5 });
+  const tool = tools.get("ssh_exec");
+  const { context } = makeToolContext();
+  const result = await tool.execute({ connectionId: "c1", command: "sleep 99" }, context);
+  assert.match(result.content, /timed out/);
+  await cleanup();
+});
+
+test("aborting the tool signals cancellation and the next poll tells the runner to kill", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const { context, controller } = makeToolContext();
+  const pending = tool.execute({ connectionId: "c1", command: "sleep 99" }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  const jobId = polled.requests[0].id;
+  controller.abort();
+  const result = await pending;
+  assert.match(result.content, /cancelled/);
+  const poll2 = await rpc.handlers.poll({ clientId: "w", running: [jobId], connected: ["c1"] }, {});
+  assert.deepEqual(poll2.cancelled, [jobId]);
+  const finished = await rpc.handlers.finish({ id: jobId, result: { exitCode: 0 } }, {});
+  assert.deepEqual(finished, { ok: false });
+  await cleanup();
+});
+
+test("an already aborted signal does not create a job", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const { context, controller } = makeToolContext();
+  controller.abort();
+  const result = await tool.execute({ connectionId: "c1", command: "ls" }, context);
+  assert.match(result.content, /cancelled/);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  assert.deepEqual(polled.requests, []);
+  await cleanup();
+});
+
+test("invalid tool inputs fail fast without queueing", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const { context } = makeToolContext();
+
+  const ssh = tools.get("ssh_exec");
+  assert.match((await ssh.execute({ connectionId: "", command: "ls" }, context)).content, /connectionId/);
+  assert.match((await ssh.execute({ connectionId: "c1", command: "  " }, context)).content, /命令/);
+  assert.match(
+    (await ssh.execute({ connectionId: "c1", command: "ls", timeoutSec: 0 }, context)).content,
+    /timeoutSec/
+  );
+
+  const query = tools.get("db_query");
+  assert.match((await query.execute({ connectionId: "db", sql: "" }, context)).content, /SQL/);
+  assert.match(
+    (await query.execute({ connectionId: "db", sql: "SELECT 1", maxRows: 999 }, context)).content,
+    /maxRows/
+  );
+
+  const schema = tools.get("db_schema");
+  assert.match((await schema.execute({ connectionId: "" }, context)).content, /connectionId/);
+
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1", "db"] }, {});
+  assert.deepEqual(polled.requests, []);
+  await cleanup();
+});
+
+test("cleanup disposes registrations and rejects pending jobs", async () => {
+  const { ctx, tools, rpc, getToolsDisposed } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_list_connections");
+  const { context } = makeToolContext();
+  const pending = tool.execute({}, context);
+  await cleanup();
+  const result = await pending;
+  assert.match(result.content, /plugin unloaded/);
+  assert.equal(rpc.disposed, 1);
+  assert.equal(getToolsDisposed(), 1);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.deepEqual(polled.requests, []);
+});
