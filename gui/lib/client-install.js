@@ -84,7 +84,9 @@ async function installClientPackage(input) {
   const keepRel = tempExtractRel + "/.keep";
   const archivePath = joinPath(App.TempDir(), tempArchiveRel);
   const extractDir = joinPath(App.TempDir(), tempExtractRel);
-  const cleanupRels = [tempArchiveRel, keepRel].concat(manifest.files.map((file) => file.archivePath));
+  const cleanupRels = [tempArchiveRel, keepRel].concat(
+    manifest.files.map((file) => tempExtractRel + "/" + file.archivePath)
+  );
   const writtenFinal = [];
   const hashFile =
     typeof opts.hashFile === "function"
@@ -230,15 +232,16 @@ async function installClientPackage(input) {
 
     phase("installing");
     for (const file of manifest.files) {
+      const extractedRel = tempExtractRel + "/" + file.archivePath;
       let content;
       if (file.text) {
-        content = await App.ReadDataFileAsync(file.archivePath, { temp: true });
+        content = await App.ReadDataFileAsync(extractedRel, { temp: true });
       } else {
         if (typeof App.ReadDataBytesAsync !== "function") {
           await rollbackFinal();
           return { ok: false, error: "客户端安装服务不支持二进制文件读取" };
         }
-        content = await App.ReadDataBytesAsync(file.archivePath, { temp: true });
+        content = await App.ReadDataBytesAsync(extractedRel, { temp: true });
       }
       if (content === null || content === undefined) {
         await rollbackFinal();

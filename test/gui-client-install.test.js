@@ -95,8 +95,8 @@ function testManifest(bytes) {
 }
 
 function seedExtracted(app) {
-  app.files.set("temp:tools/a.bin", Uint8Array.from([9, 8]));
-  app.files.set("temp:tools/LICENSE.txt", "LICENSE-TEXT");
+  app.files.set("temp:" + clients.TEMP_EXTRACT_REL + "/tools/a.bin", Uint8Array.from([9, 8]));
+  app.files.set("temp:" + clients.TEMP_EXTRACT_REL + "/tools/LICENSE.txt", "LICENSE-TEXT");
 }
 
 test("installClientPackage downloads, verifies, extracts and writes files", async () => {
@@ -133,12 +133,14 @@ test("installClientPackage downloads, verifies, extracts and writes files", asyn
   assert.deepEqual(app.files.get("data:clients/mysql/test/a.bin"), Uint8Array.from([9, 8]));
   assert.equal(app.files.get("data:clients/mysql/test/LICENSE.txt"), "LICENSE-TEXT");
   assert.equal(app.files.has("temp:" + clients.TEMP_ARCHIVE_REL), false);
-  assert.equal(app.files.has("temp:tools/a.bin"), false);
-  assert.equal(app.files.has("temp:tools/LICENSE.txt"), false);
+  assert.equal(app.files.has("temp:" + clients.TEMP_EXTRACT_REL + "/tools/a.bin"), false);
+  assert.equal(app.files.has("temp:" + clients.TEMP_EXTRACT_REL + "/tools/LICENSE.txt"), false);
   assert.equal(app.files.has("temp:" + clients.TEMP_EXTRACT_REL + "/.keep"), false);
   assert.ok(app.writes.some((w) => w.rel === clients.TEMP_ARCHIVE_REL && w.opts && w.opts.temp === true));
   assert.ok(app.deletes.some((d) => d.rel === clients.TEMP_ARCHIVE_REL && d.temp === true));
-  assert.ok(app.deletes.some((d) => d.rel === "tools/a.bin" && d.temp === true));
+  assert.ok(
+    app.deletes.some((d) => d.rel === clients.TEMP_EXTRACT_REL + "/tools/a.bin" && d.temp === true)
+  );
 });
 
 test("installClientPackage reports download, checksum, extraction and missing-member failures", async () => {
