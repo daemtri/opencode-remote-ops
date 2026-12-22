@@ -83,6 +83,7 @@ module.exports = plugin.defineWindow((ctx) => {
     kind: "ssh",
     auth: "key",
     readOnly: false,
+    driver: "auto",
     sshTunnel: "",
     error: "",
   };
@@ -230,6 +231,10 @@ module.exports = plugin.defineWindow((ctx) => {
     form.kind = conn ? conn.kind : "ssh";
     form.auth = conn && conn.kind === "ssh" ? (conn.auth === "password" ? "password" : "key") : "key";
     form.readOnly = conn ? conn.readOnly === true : false;
+    form.driver =
+      conn && conn.kind !== "ssh" && (conn.driver === "builtin" || conn.driver === "cli")
+        ? conn.driver
+        : "auto";
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.error = "";
 
@@ -272,8 +277,12 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     manager.mode = mode === "form" ? "form" : "list";
-    if (manager.mode === "form") resetFormFor(null);
-    else resetManager();
+    if (manager.mode === "form") {
+      resetFormFor(null);
+      send("refreshClients", {});
+    } else {
+      resetManager();
+    }
     rev.Fire();
     openManagerDialog();
   }
@@ -285,6 +294,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     resetFormFor(conn);
     manager.mode = "form";
+    send("refreshClients", {});
     rev.Fire();
     openManagerDialog();
   }
@@ -345,6 +355,7 @@ module.exports = plugin.defineWindow((ctx) => {
       dbUser: ed.dbUser.Text(),
       dbPassword: ed.dbPassword.Text(),
       sshTunnel: form.sshTunnel || "",
+      driver: form.kind === "ssh" ? "auto" : form.driver,
     };
     if (form.editingId) payload.id = form.editingId;
 
@@ -732,6 +743,114 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         ])
       );
+
+      body.push(
+        ui.col({ key: "form-driver-col", w: "full", gap: 4 }, [
+          formLabel("执行引擎"),
+          ui.select({
+            key: "form-driver",
+            value: form.driver === "builtin" || form.driver === "cli" ? form.driver : "auto",
+            options: [
+              { value: "auto", label: "自动（优先内置驱动）" },
+              { value: "builtin", label: "内置驱动" },
+              { value: "cli", label: "系统客户端" },
+            ],
+            onChange: view.Handler((ev) => {
+              if (!ev || !ev.value) return;
+              form.driver = ev.value === "builtin" || ev.value === "cli" ? ev.value : "auto";
+              form.error = "";
+              rev.Fire();
+            }),
+          }),
+          ui.text(
+            "自动：本地 OpenCode server 支持 Bun.SQL 时优先内置驱动，否则使用系统客户端；写入开始后不会自动换引擎重试。",
+            { size: 11, color: "text-weaker", wrap: true }
+          ),
+        ])
+      );
+
+      const clientTool = form.kind === "postgres" ? "postgres" : "mysql";
+      const toolName = clientTool === "postgres" ? "PostgreSQL" : "MySQL";
+      const programName = clientTool === "postgres" ? "psql" : "mysql.exe";
+      const driversSnap = snap.drivers && typeof snap.drivers === "object" ? snap.drivers : {};
+      const clientsSnap = snap.clients && typeof snap.clients === "object" ? snap.clients : {};
+      const client =
+        clientsSnap[clientTool] && typeof clientsSnap[clientTool] === "object"
+          ? clientsSnap[clientTool]
+          : {};
+      const builtinAvailable = driversSnap.builtin === true && driversSnap[clientTool] === true;
+      const builtinText =
+        driversSnap.checked === true
+          ? builtinAvailable
+            ? "内置驱动：可用（Bun.SQL）"
+            : "内置驱动：不可用（自动时回退系统客户端）"
+          : "内置驱动：检测中…";
+      const phaseText = {
+        downloading: "正在下载 " + toolName + " 客户端…",
+        verifying: "正在校验安装包…",
+        extracting: "正在解压客户端…",
+        installing: "正在安装客户端…",
+      };
+      let clientText;
+      if (client.installing === true) {
+        clientText = phaseText[client.phase] || "正在安装 " + toolName + " 客户端…";
+      } else if (client.available === true && client.source === "managed") {
+        clientText = "系统客户端：已安装（插件托管） " + toolName + (client.version ? " " + client.version : "");
+      } else if (client.available === true && client.source === "system") {
+        clientText =
+          "系统客户端：已检测到 " + programName + (client.version ? " " + client.version : "");
+      } else {
+        clientText = "系统客户端：未检测到 " + programName;
+      }
+      const clientStatusKids = [
+        ui.text(builtinText, {
+          key: "form-builtin-status",
+          size: 11,
+          color: builtinAvailable ? "status-success" : "text-weak",
+          wrap: true,
+        }),
+        ui.text(clientText, {
+          key: "form-system-client-status",
+          size: 11,
+          color: client.available ? "status-success" : "text-weak",
+          wrap: true,
+        }),
+      ];
+      if (
+        clientTool === "mysql" &&
+        client.installable === true &&
+        client.available !== true &&
+        client.installing !== true
+      ) {
+        clientStatusKids.push(
+          ui.button({
+            key: "form-install-client",
+            text: "安装 MySQL 客户端",
+            icon: "download",
+            size: "small",
+            variant: "secondary",
+            onPress: view.Handler(() => {
+              send("installClient", { tool: "mysql" });
+            }),
+          }),
+          ui.text(
+            "来源：Chocolatey mysql-cli 8.0.26（Oracle MySQL Community，GPLv2），约 3.3MB，仅写入插件数据目录。",
+            { key: "form-client-source", size: 11, color: "text-weaker", wrap: true }
+          )
+        );
+      }
+      if (client.error) {
+        clientStatusKids.push(
+          ui.text("客户端安装失败：" + client.error, {
+            key: "form-client-error",
+            size: 11,
+            color: "status-danger",
+            wrap: true,
+            role: "status",
+          })
+        );
+      }
+      body.push(ui.col({ key: "form-client-status", w: "full", gap: 4 }, clientStatusKids));
     }
 
     if (form.error) {
@@ -1617,6 +1736,7 @@ module.exports = plugin.defineWindow((ctx) => {
         form.kind,
         form.auth,
         form.readOnly ? "1" : "0",
+        form.driver,
         form.sshTunnel,
         form.error,
       ].join("|");
