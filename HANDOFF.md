@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（106 个测试全绿）；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板已由 MiniMax-M4 重设计为「操作流控制台 + 连接管理弹窗 + 设置弹窗」；待真实 DB 客户端连接与最终 UI 目检。**
+> 当前阶段：**内置数据库驱动（OpenCode server 的 Bun.SQL）+ 系统客户端切换 + Windows MySQL 客户端可选安装已完成并真实联调通过（141 个测试全绿，17 个测试文件）；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单含执行引擎/客户端状态/可选安装。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -29,14 +29,14 @@
 ### 2.1 范围（第一批）
 - SSH 命令执行。
 - MySQL / PostgreSQL：数据库直连，或通过 SSH 隧道（复用某个已配置的 SSH 连接）。
-- 本机需安装 `ssh`、`mysql`、`psql` 客户端（缺失时给清晰错误）。
+- 数据库默认由内置驱动执行：MySQL / PostgreSQL 使用 OpenCode server（`opencode-cli.exe` 的 Bun 运行时）自带的 `Bun.SQL`，无需另装 Node/`mysql.exe`/`psql`；每个连接可选 `driver: auto | builtin | cli`。`ssh` 仍为必需（SSH 命令与数据库 SSH 隧道）。Windows x64 下 MySQL 8.0.26 客户端可在连接表单中可选安装到插件数据目录；`psql` 与其他平台客户端仍手动安装。
 - 面板只做连接管理 + 实时操作流，**不做手动执行输入框**。
 
 ### 2.2 安全策略
 - （2026-12-22 用户变更需求）不再要求先手动点「连接」：AI 调用工具时自动连接已保存的连接（失败返回连接错误）；连接状态自动维护，界面移除连接/断开按钮；写操作仍每次人工确认；只读连接仍拒绝写操作。
 - 写操作每次人工确认（`Dialog.ConfirmAsync`）；只读操作直接执行并记审计。
 - 每个连接有「只读」开关；只读连接直接拒绝写操作（不弹确认）。
-- AI 不接触秘钥：`secrets` 能力只在 GUI 半边使用，server 半边（Node）只有 `ctx.storage`（明文 JSON），**绝不用它存凭据**。
+- AI 不接触秘钥：`secrets` 能力只在 GUI 半边使用，server 半边只有 `ctx.storage`（明文 JSON），**绝不用它存凭据**。唯一例外：GUI 使用内置数据库驱动执行单次探测/查询时，通过本地 OpenCode RPC `dbRun` 把本次连接参数（含临时密码）传给 server 进程的内存处理器，查询/取消/超时后释放；不落盘、不写日志/审计/AI 结果，错误消息脱敏；内置驱动仅在 server 与桌面同机时启用（`Servers.Endpoint().sameMachine` 为 false 时 `auto` 回退 CLI、显式 `builtin` 报错）。
 
 ### 2.3 认证
 - SSH：私钥 + 密码都支持；私钥口令单独存系统凭据库。
@@ -63,20 +63,22 @@ D:\Workspace\opencode-remote-ops
 ├─ HANDOFF.md                # 本文档
 ├─ src/
 │  ├─ index.js               # 已实现：server 插件入口（Plugin.define + Rpc.define）
-│  ├─ server.js              # 已实现：4 个工具、RPC poll/finish、超时/取消/未认领失败
+│  ├─ server.js              # 已实现：4 个工具、RPC poll/finish/driverStatus/dbRun/dbCancel、超时/取消/未认领失败
 │  └─ lib/
 │     ├─ classify.js         # 已实现 + 已测：SSH/SQL 读写分类
 │     ├─ parse.js            # 已实现 + 已测：mysql batch / psql csv 解析、结果格式化、截断
 │     ├─ secrets.js          # 已实现 + 已测：chunkSecret / joinSecret（SECRET_CHUNK_SIZE=2000）
 │     ├─ schema-sql.js       # 已实现 + 已测：buildSchemaSql(kind, table)
-│     └─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
+│     ├─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
+│     └─ db-driver.js        # 已实现 + 已测：Bun.SQL 适配器（URL 编码/结果归一化/超时/取消/脱敏/active 表）
 ├─ gui/
-│  ├─ plugin.toml            # 已实现：GUI manifest（contract 1.22，package.json exports ./gui-experimental）
-│  ├─ app.js                 # 已实现：app 半边引擎（Askpass、Secrets 分片、连接/隧道、RPC 轮询、确认、审计、contract）
-│  ├─ init.js                # 已实现：window 半边（右侧面板、连接表单、写确认、命令、路由目录上报）
+│  ├─ plugin.toml            # 已实现：GUI manifest（contract 1.22，capabilities 含 network，package.json exports ./gui-experimental）
+│  ├─ app.js                 # 已实现：app 半边（Askpass、Secrets、连接/隧道、内置/CLI 引擎解析、客户端探测与安装、RPC 轮询、确认、审计、contract）
+│  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单含执行引擎/客户端状态/安装、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
-│  └─ lib/                   # 已实现 + 已测：secrets / redact / audit / commands / schema / parse
-├─ test/                     # 14 个测试文件，node --test 106/106 通过
+│  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse/clients/sha256/client-install
+├─ test/                     # 17 个测试文件，node --test 141/141 通过
+├─ docs/superpowers/         # 内置驱动设计规格（specs/2026-12-22-builtin-db-driver-design.md）与实现计划（plans/...md）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
 
@@ -174,7 +176,7 @@ scope = "global"
 - `id` 前缀命令/契约；`Secrets` 命名空间会变成 `opencode.plugin.remote-ops`。
 - GUI manifest 的 `id` 与 server `Plugin.define({ id })` 保持一致 `"remote-ops"`。
 - `contract = "1.22"` 参考 canvas；schema 中可选 capabilities 枚举：`process, network, workspace-write, terminal, server-write, servers, secrets, embeds, windows, microphone, clipboard-read, power, server-rpc, shaders`。
-- 需 `process`（spawn + Askpass）、`secrets`、`server-rpc`。`Contracts` 未标 @capability（待确认）。
+- 需 `process`（spawn + Askpass）、`network`（`Http.FetchAsync` 下载可选 MySQL 客户端安装包）、`secrets`、`server-rpc`。`Contracts` 未标 @capability（待确认）。
 - 可选 `#:schema` 注释行指向 schema（本地路径不固定，可不写或写 `../node_modules/@opencode/plugin/...`——本项目零依赖，可不写）。
 
 ### 3.4 GUI 半边架构（**重要新发现，改变了原方案**）
@@ -378,16 +380,17 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `src/lib/secrets.js` | `SECRET_CHUNK_SIZE=2000`, `chunkSecret`, `joinSecret` | ✅ 测试通过 |
 | `src/lib/schema-sql.js` | `buildSchemaSql(kind, table)`（mysql/postgres，单引号转义） | ✅ 测试通过 |
 | `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=2500`，支持 `ssh_exec/db_query/db_schema/list_connections`；list_connections 为全局动作；未认领取消不残留 | ✅ 测试通过 |
-| `src/server.js` | 4 个工具 + RPC poll/finish（省略 stream）、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup | ✅ 测试通过 |
+| `src/lib/db-driver.js` | 内置驱动（`Bun.SQL` 隔离模块）：URL 编码、结果归一化、超时/取消/竞态、错误脱敏、注入 `sqlFactory` 供 Node 测试 | ✅ 测试通过 |
+| `src/server.js` | 4 个工具 + RPC poll/finish/driverStatus/dbRun/dbCancel、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup（取消活跃内置查询） | ✅ 测试通过 |
 | `src/index.js` | server 插件入口（`@opencode/plugin`） | ✅ 实测加载 |
-| `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities process/secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
-| `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands、schema、parse | ✅ 测试通过 |
-| `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、RPC 300ms 轮询、确认、取消/超时、审计、contract、清理 | ✅ 宿主模拟测试 + 实测轮询应答 |
-| `gui/init.js` | window 半边：面板、连接表单、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 |
-| `test/*.test.js` | 14 个文件 106 个测试 | ✅ 全部通过（`node --test`） |
-| `README.md` | 安装/使用/安全模型/已知限制/实测记录 | ✅ |
+| `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities process/network/secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
+| `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands（含 driver 字段）、schema、parse（含 `formatDbRows`）、clients（Windows MySQL manifest/路径）、sha256（纯 JS，跨 realm 兼容）、client-install（下载/系统哈希/解压/写入/回滚） | ✅ 测试通过 |
+| `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置/CLI 引擎解析与同机检查、driverStatus 探测、客户端探测/托管路径解析/可选安装、内置 `dbRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
+| `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（执行引擎/客户端状态/安装按钮/错误）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
+| `test/*.test.js` | 17 个文件 141 个测试 | ✅ 全部通过（`node --test`） |
+| `README.md` | 安装/使用/安全模型/内置驱动与可选安装/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 106 / pass 106 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 141 / pass 141 / fail 0`（2026-12-22）。
 
 **Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
@@ -401,7 +404,8 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 7. [x] 安装到本机插件目录并实测（见 §7 实测结果）。
 8. [x] `README.md`。
 9. [x] 测试全绿 + 提交（在 `feat/mvp` 分支）。
-10. [ ] 用户人工验证：重启/刷新 Desktop 后打开「远程操作」面板新建真实 SSH 连接 → 连接 → 让 AI 调只读/写命令/拒绝确认/只读连接拒绝；数据库连接需先安装 mysql / psql 客户端。
+10. [x] 内置数据库驱动（Bun.SQL）+ 引擎切换 + Windows MySQL 客户端可选安装：代码、141 测试、真实信汇 MySQL + SSH 隧道联调与面板安装/UIA 验证完成（见 §7.1 末段）。剩余：真实写操作确认/只读拒绝（模拟宿主测试覆盖，未对真实库写入）、PostgreSQL 真实服务联调（本机无 PG）、v1 之外的 `psql`/跨平台一键安装。
+11. [ ] 可选后续：`psql`/macOS/Linux 一键安装扩展、PostgreSQL 真实端到端验证、真实写操作人工确认验证、可选客户端卸载入口。
 
 ---
 
@@ -471,6 +475,12 @@ node --test
 - **评审修复**：`buildSchemaSql` 对 MySQL 表名同时转义 `\` 与 `'` 并拒绝控制字符（防 `mysql -e` 多语句注入）；`persistConnection` 保存前备份旧凭据、失败回滚，编辑与并发删除不复活连接；目录轮询改为按目标并发/独立 inflight（慢目录不阻塞其他目录）并限制目录数；`live.Changed` 仅在状态切入 active 时复位目录；job id 加每 store 随机前缀避免跨目录实例同毫秒冲突。未处理的小问题（deferred）：多窗口同时弹同一写确认、多语句 SQL 输出只按单一结果集解析。
 - **UI 重设计（2026-12-22，用户要求让 MiniMax M4 重做）**：`opencode-go/minimax-m4#max` API key 过期后改用 `minimax-cn/MiniMax-M4`；重写 `gui/init.js`（主面板改为操作流控制台，连接配置移入「连接管理」弹窗，审计设置移入「设置」弹窗，新增 `Remote Ops: 管理连接` 命令），修复输出文本选择折叠行、筛选残留、保存失败提示不可见、编辑已删除连接、删除连接筛选残留、`promptedConfirms` 增长等问题；测试 106/106。
 - **自动连接实测（2026-12-22 用户变更需求）**：插件重载后 `remote_list_connections` 显示「信汇 | ssh | 未连接」，直接调用 `ssh_exec(c-82b69e59ce7d, "find /mnt/app -mindepth 1 -maxdepth 1 -type d")` 未手动点连接，插件自动连接并在约 1.4 秒内成功返回目录列表，随后连接状态变为「已连接」；写操作仍先在确认后连接/执行（测试覆盖）、只读连接拒绝写操作、SSH 隧道依赖自动连接（测试覆盖）。界面已移除连接/断开按钮，卡片状态自动显示，仅保留编辑/删除（window 测试覆盖）。
+- **内置数据库驱动与可选客户端安装（2026-12-22，用户需求）**：
+  - 运行时结论：OpenCode Desktop 外壳是 Rust/Psychoscript（GUI 半边不能开原始 TCP）；插件 server 半边由 `opencode-cli.exe`（文件信息 Product: Bun 1.4.4）加载，`Bun.SQL` 可直连 MySQL/PostgreSQL。已实现 `src/lib/db-driver.js` + `driverStatus`/`dbRun`/`dbCancel` RPC + 连接 `driver`（auto/builtin/cli）+ 客户端探测/托管路径解析 + 可选安装（`network` capability）。
+  - 可选安装 v1 仅 Windows x64 MySQL：固定 Chocolatey `mysql-cli 8.0.26` nupkg（`https://community.chocolatey.org/api/v2/package/mysql-cli/8.0.26`，3,312,437 字节，SHA-256 `2f9b0af7e7e60e5c2c3ad6ca920692b42a92cfadd9a26140a1fcb9ab3c95f077`，GPLv2），解压仅取 `mysql.exe`、`libcrypto-1_1-x64.dll`、`libssl-1_1-x64.dll`、`LICENSE.txt` 到 `plugin-data/remote-ops/clients/mysql/8.0.26/`；下载仅在用户点击时触发，临时文件/解压成员在结束后清理，最终写入失败回滚。
+  - 真实联调：临时移走系统 `mysql.exe` 后，`db_query(SHOW DATABASES)` 经信汇 SSH 隧道由内置 `Bun.SQL` 返回 7 个库；`db_schema` 返回 `xinhui` 127 张表；面板操作流展开可见输出；表单显示 `内置驱动：可用（Bun.SQL）`；`driver=cli` 且系统 `mysql.exe` 缺失时报带安装提示的错误、恢复后成功；点击面板「安装 MySQL 客户端」成功（下载→系统 certutil 校验→tar 解压→写入→状态 `系统客户端：已安装（插件托管） MySQL 8.0.26`）；系统 `mysql.exe` 隐藏期间 `cli` 引擎使用托管路径查询成功；切回 `auto` 后再次隐藏系统 `mysql.exe`，内置驱动查询 `xinhui` 表数量返回 127。验证结束后系统 `mysql.exe` 已恢复，托管客户端保留安装。
+  - 联调中修复的缺陷（均已补测试并提交）：(1) `sha256Hex` 跨 realm `Uint8Array`/`ArrayBuffer` 处理（`1914bce`）；(2) Psychoscript 纯 JS 对 3.3MB 做 SHA-256 极慢导致安装卡在 verifying，改为先写临时包再用系统哈希工具 `certutil.exe`/`shasum`/`sha256sum`（Windows certutil 失败回退 PowerShell `Get-FileHash`）（`a9753f0`）；(3) 解压成员读取路径缺少 `client-install/extract/` 前缀导致「安装包内容不完整」（`25877de`）。另修复一次性同步安装目录时 PowerShell `Copy-Item -Recurse` 生成嵌套 `gui/gui`、`src/src` 导致真机仍跑旧版的问题。
+  - 未覆盖：PostgreSQL 无本机服务（仅单测/构造检查）；真实写 SQL 未对生产库执行（写确认、只读拒绝、取消、超时由宿主模拟测试覆盖）；macOS/Linux 的 `shasum`/`sha256sum` 路径与 `psql` 一键安装未在真机测试。
 
 ---
 
