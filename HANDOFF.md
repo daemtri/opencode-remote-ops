@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（103 个测试全绿）；AI 工具调用已改为自动连接（含 SSH 隧道依赖自动连接），真实 SSH 自动连接只读命令已实测；待真实 DB 客户端连接与面板 UI 目检。**
+> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（106 个测试全绿）；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板已由 MiniMax-M4 重设计为「操作流控制台 + 连接管理弹窗 + 设置弹窗」；待真实 DB 客户端连接与最终 UI 目检。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -44,10 +44,11 @@
 - 系统凭据库是 GUI 的 `Secrets` 服务（OS Keychain，命名空间 `opencode.plugin.<plugin id>`，key `[A-Za-z0-9._-]{1,128}`，单值 ≤ 2560 字节）。
 - 超长私钥分片存储：每片 2000 字符，key 形如 `conn.<id>.sshKey`、`conn.<id>.sshKey.1`…；分片数记在连接元数据（非敏感）。
 
-### 2.4 面板
-- 连接区：连接卡片（名称 / 类型 / 地址 / 状态点 / 连接·断开 / 只读标记 / 编辑 / 删除）+ 新建/编辑连接表单。
-- 操作流（实时行）：时间、连接、类型、命令/SQL 摘要、状态、耗时、退出码；点开看输出；按连接 / 只看写过滤；清空显示（只清 UI，不删审计）。
-- 审计：Store 保留最近 500 条（脱敏，可配置是否保存输出摘要）。
+### 2.4 面板（2026-12-22 重设计）
+- 主面板只做操作流控制台：头部标题 + 连接状态摘要 +「连接管理」按钮；有操作时显示筛选工具栏（连接筛选 / 只看写 / 清空）；操作流为平铺列表（状态点、摘要、状态、类型、连接、退出码、耗时、时间；点行头展开输出/错误）；底部进行中计数 + 操作/审计计数 +「设置」按钮。
+- 连接配置移入独立「连接管理」弹窗：分组列表（状态点/名称/类型/只读标记/目标/自动状态说明/编辑/删除/新建连接）与内联表单视图（保存后返回列表，失败提示显示在弹窗内）；无手动连接/断开按钮。
+- 设置弹窗：审计脱敏输出摘要开关 + 清空审计（需确认）。
+- 操作流「清空」只清显示并复位筛选，不删审计；审计 Store 保留最近 500 条（脱敏，可配置是否保存输出摘要）。
 
 ---
 
@@ -75,7 +76,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（右侧面板、连接表单、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets / redact / audit / commands / schema / parse
-├─ test/                     # 14 个测试文件，node --test 103/103 通过
+├─ test/                     # 14 个测试文件，node --test 106/106 通过
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
 
@@ -383,10 +384,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands、schema、parse | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、RPC 300ms 轮询、确认、取消/超时、审计、contract、清理 | ✅ 宿主模拟测试 + 实测轮询应答 |
 | `gui/init.js` | window 半边：面板、连接表单、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 |
-| `test/*.test.js` | 14 个文件 103 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 14 个文件 106 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 103 / pass 103 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 106 / pass 106 / fail 0`（2026-12-22）。
 
 **Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
@@ -468,6 +469,7 @@ node --test
 - `gui/app.js` 额外修正：动作与连接类型不匹配（如对 MySQL 连接调 `ssh_exec`）直接拒绝；工具未认领时 server 侧 2.6s 定时失败（`unclaimedTimeoutMs` 可测试覆盖）；window 半边在 setup/路由变化时通过 `App.Route()` 上报目录，无需先打开面板。
 - **新建连接弹窗字段无法鼠标聚焦修复**：`ctx.AddDialog` 的 `view.Memo` 版本必须包含所有 `Editor.Version()`（焦点/选区/文本变化都会变）；否则真实 Desktop 中 `ui.field` 点击无法获得焦点（UIA 结构正常但焦点留在 Dialog Window）。已修复并用 UIA + 真实鼠标点击实测输入框可聚焦、可输入（`gui/init.js` dialog render）。
 - **评审修复**：`buildSchemaSql` 对 MySQL 表名同时转义 `\` 与 `'` 并拒绝控制字符（防 `mysql -e` 多语句注入）；`persistConnection` 保存前备份旧凭据、失败回滚，编辑与并发删除不复活连接；目录轮询改为按目标并发/独立 inflight（慢目录不阻塞其他目录）并限制目录数；`live.Changed` 仅在状态切入 active 时复位目录；job id 加每 store 随机前缀避免跨目录实例同毫秒冲突。未处理的小问题（deferred）：多窗口同时弹同一写确认、多语句 SQL 输出只按单一结果集解析。
+- **UI 重设计（2026-12-22，用户要求让 MiniMax M4 重做）**：`opencode-go/minimax-m4#max` API key 过期后改用 `minimax-cn/MiniMax-M4`；重写 `gui/init.js`（主面板改为操作流控制台，连接配置移入「连接管理」弹窗，审计设置移入「设置」弹窗，新增 `Remote Ops: 管理连接` 命令），修复输出文本选择折叠行、筛选残留、保存失败提示不可见、编辑已删除连接、删除连接筛选残留、`promptedConfirms` 增长等问题；测试 106/106。
 - **自动连接实测（2026-12-22 用户变更需求）**：插件重载后 `remote_list_connections` 显示「信汇 | ssh | 未连接」，直接调用 `ssh_exec(c-82b69e59ce7d, "find /mnt/app -mindepth 1 -maxdepth 1 -type d")` 未手动点连接，插件自动连接并在约 1.4 秒内成功返回目录列表，随后连接状态变为「已连接」；写操作仍先在确认后连接/执行（测试覆盖）、只读连接拒绝写操作、SSH 隧道依赖自动连接（测试覆盖）。界面已移除连接/断开按钮，卡片状态自动显示，仅保留编辑/删除（window 测试覆盖）。
 
 ---
