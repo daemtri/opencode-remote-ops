@@ -62,3 +62,60 @@ test("invalid payloads are rejected from the queue", () => {
   const store = createJobStore();
   assert.throws(() => store.add({ action: "nope", connectionId: "c1", payload: {}, needsConfirm: false }), /action/i);
 });
+
+test("db_schema and list_connections are supported actions", () => {
+  const store = createJobStore();
+  const schema = store.add({ action: "db_schema", connectionId: "c1", payload: { table: "users" }, needsConfirm: false });
+  const list = store.add({ action: "list_connections", connectionId: "", payload: {}, needsConfirm: false });
+  const res = store.poll("win-a", [], ["c1"]);
+  assert.deepEqual(res.requests.map((r) => r.id).sort(), [schema.id, list.id].sort());
+  assert.equal(res.requests.find((r) => r.id === schema.id).action, "db_schema");
+  assert.equal(res.requests.find((r) => r.id === list.id).action, "list_connections");
+});
+
+test("list_connections is claimable even when no connection is connected", () => {
+  const store = createJobStore();
+  const list = store.add({ action: "list_connections", connectionId: "", payload: {}, needsConfirm: false });
+  const res = store.poll("win-a", [], []);
+  assert.deepEqual(res.requests.map((r) => r.id), [list.id]);
+});
+
+test("a job for an unconnected connection fails after the grace period", async () => {
+  const store = createJobStore();
+  const job = store.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });
+  const immediate = store.poll("win-a", [], []);
+  assert.deepEqual(immediate.requests, []);
+  assert.equal(store.has(job.id), true);
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5000;
+    const later = store.poll("win-a", [], []);
+    assert.deepEqual(later.requests, []);
+    await assert.rejects(job.promise, /右侧面板/);
+    assert.equal(store.has(job.id), false);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("list_connections is not expired by the unconnected grace period", () => {
+  const store = createJobStore();
+  const list = store.add({ action: "list_connections", connectionId: "", payload: {}, needsConfirm: false });
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5000;
+    const res = store.poll("win-a", [], []);
+    assert.deepEqual(res.requests.map((r) => r.id), [list.id]);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("cancelling a job that was never claimed does not leave a stale cancellation", () => {
+  const store = createJobStore();
+  const job = store.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });
+  store.cancel(job.id, "aborted");
+  const res = store.poll("win-a", [job.id]);
+  assert.deepEqual(res.cancelled, []);
+});

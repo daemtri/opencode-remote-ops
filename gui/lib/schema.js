@@ -1,0 +1,49 @@
+// Metadata queries used by the db_schema tool (CommonJS mirror of
+// src/lib/schema-sql.js for the GUI runtime).
+
+function escapeLiteral(value) {
+  return String(value ?? "").replace(/'/g, "''");
+}
+
+function buildSchemaSql(kind, table) {
+  const tableName = String(table ?? "").trim();
+
+  if (kind === "mysql") {
+    if (!tableName) {
+      return (
+        "SELECT table_name, table_type, engine, table_rows " +
+        "FROM information_schema.tables " +
+        "WHERE table_schema = DATABASE() " +
+        "ORDER BY table_name LIMIT 200"
+      );
+    }
+    return (
+      "SELECT column_name, column_type, is_nullable, column_default, column_key, extra, column_comment " +
+      "FROM information_schema.columns " +
+      `WHERE table_schema = DATABASE() AND table_name = '${escapeLiteral(tableName)}' ` +
+      "ORDER BY ordinal_position LIMIT 500"
+    );
+  }
+
+  if (kind === "postgres") {
+    if (!tableName) {
+      return (
+        "SELECT table_schema, table_name, table_type " +
+        "FROM information_schema.tables " +
+        "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') " +
+        "ORDER BY table_schema, table_name LIMIT 200"
+      );
+    }
+    return (
+      "SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default " +
+      "FROM information_schema.columns " +
+      `WHERE table_name = '${escapeLiteral(tableName)}' ` +
+      "AND table_schema NOT IN ('pg_catalog', 'information_schema') " +
+      "ORDER BY table_schema, ordinal_position LIMIT 500"
+    );
+  }
+
+  throw new Error(`Unsupported database kind: ${String(kind)}`);
+}
+
+module.exports = { buildSchemaSql };

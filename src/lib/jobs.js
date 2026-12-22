@@ -1,13 +1,17 @@
 // Queue of remote operations requested by server tools and executed by the
 // desktop window half. The window half claims jobs by polling.
 
-const ACTIONS = new Set(["ssh_exec", "db_query"]);
+const ACTIONS = new Set(["ssh_exec", "db_query", "db_schema", "list_connections"]);
+
+// Actions that do not target a connection and can be claimed even when nothing
+// is connected (remote_list_connections only reports saved connection metadata).
+const GLOBAL_ACTIONS = new Set(["list_connections"]);
 
 // How long a job waits for a window that has its connection open before it is
 // failed with a clear "not connected" error. Keeps the AI from hanging when the
-// panel is not connected while still allowing a window that just opened to
-// claim it.
-export const UNCONNECTED_GRACE_MS = 1200;
+// panel is not connected while still allowing a window that just opened (or
+// reconnected its RPC loop) to claim it. The GUI half polls every ~300ms.
+export const UNCONNECTED_GRACE_MS = 2500;
 
 export function createJobStore() {
   let counter = 0;
@@ -53,7 +57,7 @@ export function createJobStore() {
     const now = Date.now();
     for (const job of pending.values()) {
       if (job.claimedBy !== null) continue;
-      if (connected) {
+      if (connected && !GLOBAL_ACTIONS.has(job.action)) {
         if (!connected.has(job.connectionId)) {
           if (now - job.createdAt > UNCONNECTED_GRACE_MS) {
             pending.delete(job.id);
@@ -105,7 +109,9 @@ export function createJobStore() {
     if (!job || job.settled) return false;
     job.settled = true;
     pending.delete(id);
-    cancelledIds.add(id);
+    // Only a job already claimed by a runner needs a cancellation signal;
+    // pending unclaimed jobs die with the rejected promise.
+    if (job.claimedBy !== null) cancelledIds.add(id);
     job.reject(new Error(reason));
     return true;
   }

@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import redact from "../gui/lib/redact.js";
+
+const { redactSecrets } = redact;
+
+test("redacts password assignments and database password env vars", () => {
+  assert.equal(redactSecrets("password=hunter2 host=x"), "password=[REDACTED] host=x");
+  assert.equal(redactSecrets("PGPASSWORD=supersecret psql"), "PGPASSWORD=[REDACTED] psql");
+  assert.equal(redactSecrets("MYSQL_PWD='my secret' mysql"), "MYSQL_PWD=[REDACTED] mysql");
+  assert.equal(redactSecrets('{"user":"a","password":"p@ss"}'), '{"user":"a","password":[REDACTED]}');
+});
+
+test("redacts password flags regardless of separator", () => {
+  assert.equal(redactSecrets("cmd --password hunter2 --port 22"), "cmd --password [REDACTED] --port 22");
+  assert.equal(redactSecrets("cmd --password=hunter2"), "cmd --password=[REDACTED]");
+  assert.equal(redactSecrets("cmd --passphrase 'key pass'"), "cmd --passphrase [REDACTED]");
+});
+
+test("redacts bearer tokens and authorization headers", () => {
+  assert.equal(redactSecrets("Authorization: Bearer abc.def.ghi"), "Authorization: Bearer [REDACTED]");
+  assert.equal(redactSecrets("curl -H 'Authorization: Basic dXNlcjpwYXNz'"), "curl -H 'Authorization: Basic [REDACTED]'");
+  assert.equal(redactSecrets("token uses Bearer abcdefgh12345678"), "token uses Bearer [REDACTED]");
+});
+
+test("redacts credentials embedded in connection strings", () => {
+  assert.equal(
+    redactSecrets("postgres://app:secret@db.internal:5432/app"),
+    "postgres://app:[REDACTED]@db.internal:5432/app"
+  );
+  assert.equal(redactSecrets("mysql://root:pw@127.0.0.1/app"), "mysql://root:[REDACTED]@127.0.0.1/app");
+});
+
+test("redacts private key blocks and SQL passwords", () => {
+  const pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----";
+  const out = redactSecrets(`before ${pem} after`);
+  assert.ok(!out.includes("abc"));
+  assert.ok(out.includes("[REDACTED]"));
+  assert.equal(
+    redactSecrets("CREATE USER x IDENTIFIED BY 'secret'"),
+    "CREATE USER x IDENTIFIED BY [REDACTED]"
+  );
+});
+
+test("leaves ordinary text untouched and tolerates empty input", () => {
+  assert.equal(redactSecrets("ls -la /tmp"), "ls -la /tmp");
+  assert.equal(redactSecrets("SELECT * FROM users WHERE id = 1"), "SELECT * FROM users WHERE id = 1");
+  assert.equal(redactSecrets(""), "");
+  assert.equal(redactSecrets(null), "");
+  assert.equal(redactSecrets(undefined), "");
+});
