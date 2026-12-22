@@ -3,7 +3,7 @@
 // be unit-tested with a mock context.
 
 import { classifyCommand, classifySql } from "./lib/classify.js";
-import { createDbDriver } from "./lib/db-driver.js";
+import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
 import { formatDbResult, formatExecResult } from "./lib/parse.js";
 
@@ -109,6 +109,7 @@ export const rpcDefinition = {
           database: { type: "string" },
           sql: { type: "string" },
           timeoutSec: { type: "integer" },
+          maxRows: { type: "integer" },
         },
         required: [
           "requestId",
@@ -132,6 +133,7 @@ export const rpcDefinition = {
           error: { type: "string" },
           cancelled: { type: "boolean" },
           timedOut: { type: "boolean" },
+          truncated: { type: "boolean" },
         },
         required: ["columns", "rows", "affectedRows", "error", "cancelled", "timedOut"],
         additionalProperties: false,
@@ -220,20 +222,26 @@ function validateDbRunInput(input) {
   if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
     return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
   }
-  return {
-    ok: true,
-    value: {
-      requestId,
-      kind,
-      host,
-      port,
-      username,
-      password: data.password,
-      database,
-      sql: data.sql,
-      timeoutSec,
-    },
+  let maxRows;
+  if (data.maxRows !== undefined) {
+    if (!Number.isInteger(data.maxRows) || data.maxRows < 1 || data.maxRows > DEFAULT_DB_MAX_ROWS) {
+      return { ok: false, error: "maxRows 必须是 1..200 的整数" };
+    }
+    maxRows = data.maxRows;
+  }
+  const value = {
+    requestId,
+    kind,
+    host,
+    port,
+    username,
+    password: data.password,
+    database,
+    sql: data.sql,
+    timeoutSec,
   };
+  if (maxRows !== undefined) value.maxRows = maxRows;
+  return { ok: true, value };
 }
 
 function safeProgress(progress, update) {
@@ -282,6 +290,7 @@ function formatDbOutcome(outcome, { sql, maxRows }) {
     rows: r.rows,
     maxRows,
     maxChars: MAX_OUTPUT_CHARS,
+    truncated: r.truncated === true,
   });
   return formatted.text;
 }
@@ -463,7 +472,7 @@ export async function createRemoteOps(ctx, options = {}) {
       try {
         const result = await dbDriver.runQuery(validation.value);
         const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
-        return {
+        const output = {
           columns: Array.isArray(r.columns) ? r.columns.map(String) : [],
           rows: Array.isArray(r.rows) ? r.rows : [],
           affectedRows: Number.isInteger(r.affectedRows) && r.affectedRows > 0 ? r.affectedRows : 0,
@@ -471,12 +480,15 @@ export async function createRemoteOps(ctx, options = {}) {
           cancelled: r.cancelled === true,
           timedOut: r.timedOut === true,
         };
+        if (r.truncated === true) output.truncated = true;
+        return output;
       } catch (e) {
+        const message = "数据库查询失败：" + (e && e.message ? e.message : String(e));
         return {
           columns: [],
           rows: [],
           affectedRows: 0,
-          error: "数据库查询失败：" + (e && e.message ? e.message : String(e)),
+          error: redactError(message, validation.value.password),
           cancelled: false,
           timedOut: false,
         };

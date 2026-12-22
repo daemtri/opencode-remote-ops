@@ -575,3 +575,118 @@ test("dbCancel reports whether a query was cancelled and cleanup cancels all", a
   await cleanup();
   assert.equal(cancelAllCount, 1);
 });
+
+test("dbRun validates optional maxRows and forwards it to the driver", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async (input) => {
+      calls.push(input);
+      return { columns: [], rows: [], affectedRows: 0, error: "", cancelled: false, timedOut: false };
+    },
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const base = {
+    requestId: "r1",
+    kind: "mysql",
+    host: "db.local",
+    port: 3306,
+    username: "app",
+    password: "pw",
+    database: "app",
+    sql: "SELECT 1",
+    timeoutSec: 5,
+  };
+  const bad = await rpc.handlers.dbRun({ ...base, maxRows: 201 }, {});
+  assert.match(bad.error, /参数无效/);
+  assert.equal(calls.length, 0);
+  const ok = await rpc.handlers.dbRun({ ...base, maxRows: 7 }, {});
+  assert.equal(ok.error, "");
+  assert.equal(calls[0].maxRows, 7);
+  const omitted = await rpc.handlers.dbRun(base, {});
+  assert.equal(omitted.error, "");
+  assert.equal(Object.prototype.hasOwnProperty.call(calls[1], "maxRows"), false);
+  await cleanup();
+});
+
+test("dbRun forwards truncation metadata and tool output mentions it", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async () => ({
+      columns: ["a"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      truncated: true,
+    }),
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const tool = tools.get("db_query");
+  const { context } = makeToolContext();
+  const pending = tool.execute({ connectionId: "db1", sql: "SELECT a FROM big" }, context);
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["db1"] }, {});
+  const req = polled.requests[0];
+  const driverResult = await rpc.handlers.dbRun(
+    {
+      requestId: "r1",
+      kind: "mysql",
+      host: "h",
+      port: 3306,
+      username: "u",
+      password: "p",
+      database: "d",
+      sql: "SELECT a FROM big",
+      timeoutSec: 5,
+    },
+    {}
+  );
+  assert.equal(driverResult.truncated, true);
+  await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: { columns: ["a"], rows: [["1"]], exitCode: 0, truncated: true },
+    },
+    {}
+  );
+  const result = await pending;
+  assert.match(result.content, /truncated/);
+  await cleanup();
+});
+
+test("dbRun catch path redacts the database password", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const fake = {
+    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    runQuery: async () => {
+      throw new Error("boom mysql://u:secret-pw@db.local/app password=secret-pw");
+    },
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const result = await rpc.handlers.dbRun(
+    {
+      requestId: "r1",
+      kind: "mysql",
+      host: "db.local",
+      port: 3306,
+      username: "app",
+      password: "secret-pw",
+      database: "app",
+      sql: "SELECT 1",
+      timeoutSec: 5,
+    },
+    {}
+  );
+  assert.match(result.error, /\[REDACTED\]/);
+  assert.ok(!result.error.includes("secret-pw"));
+  await cleanup();
+});

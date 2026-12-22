@@ -90,7 +90,8 @@ function createHost(options = {}) {
     driverStatusResponse: options.driverStatusResponse
       ? clone(options.driverStatusResponse)
       : { builtin: false, mysql: false, postgres: false, runtime: "node", version: "" },
-    serverEndpoint: options.serverEndpoint ? clone(options.serverEndpoint) : { sameMachine: true },
+    serverEndpoint: options.serverEndpoint !== undefined ? clone(options.serverEndpoint) : { sameMachine: true },
+    serverEndpointThrows: options.serverEndpointThrows === true,
     runAsyncHandler: options.runAsyncHandler || null,
     httpCalls: [],
     httpHandler: null,
@@ -431,11 +432,14 @@ function createHost(options = {}) {
       throw new Error("unexpected rpc method " + method);
     },
   };
-  services.Servers = {
-    Endpoint() {
-      return host.serverEndpoint || { sameMachine: true };
-    },
-  };
+  if (!options.noServers) {
+    services.Servers = {
+      Endpoint() {
+        if (host.serverEndpointThrows) throw new Error("endpoint unavailable");
+        return host.serverEndpoint;
+      },
+    };
+  }
   services.Http = options.noHttp
     ? undefined
     : {
@@ -607,6 +611,7 @@ test("driver status probe and refreshClients populate the snapshot", async () =>
     await waitFor(() => host.latest.drivers && host.latest.drivers.checked && host.latest.drivers.builtin);
     assert.deepEqual(host.latest.drivers, {
       checked: true,
+      sameMachine: true,
       builtin: true,
       mysql: true,
       postgres: true,
@@ -942,6 +947,7 @@ test("builtin database queries run via dbRun with confirmation and formatting", 
     assert.equal(q1Call.password, "s3cretpw");
     assert.equal(q1Call.database, "app");
     assert.equal(q1Call.timeoutSec, 10);
+    assert.equal(q1Call.maxRows, 200);
     assert.match(q1Call.requestId, /^db-job-q1-/);
     const q1CallRecord = host.rpc.calls.find(
       (c) => c.method === "dbRun" && c.input.sql === "SELECT * FROM users"
@@ -1195,6 +1201,131 @@ test("installClient reports missing network service inline", async () => {
     assert.equal(host.httpCalls.length, 0);
   } finally {
     cleanupHost(host);
+  }
+});
+
+test("installClient success and failure swap app state and release the installing lock", async () => {
+  const manifestSha = "2f9b0af7e7e60e5c2c3ad6ca920692b42a92cfadd9a26140a1fcb9ab3c95f077";
+  const host = start({ platform: "windows" });
+  try {
+    let hashText = manifestSha;
+    host.httpHandler = async () => ({ ok: true, status: 200, bytes: Uint8Array.from([1, 2, 3]) });
+    host.runAsyncHandler = (spec) => {
+      if (spec.program === "certutil.exe") {
+        return { ok: true, code: 0, stdout: hashText + "\n", stderr: "", timedOut: false };
+      }
+      if (spec.program === "tar.exe") {
+        host.dataFiles.set("temp:client-install/extract/tools/mysql.exe", Uint8Array.from([7, 7]));
+        host.dataFiles.set("temp:client-install/extract/tools/libcrypto-1_1-x64.dll", Uint8Array.from([8, 8]));
+        host.dataFiles.set("temp:client-install/extract/tools/libssl-1_1-x64.dll", Uint8Array.from([9, 9]));
+        host.dataFiles.set("temp:client-install/extract/tools/LICENSE.txt", "GPL");
+        return { ok: true, code: 0, stdout: "", stderr: "", timedOut: false };
+      }
+      return { ok: true, code: 0, stdout: "", stderr: "", timedOut: false };
+    };
+    hashText = "0".repeat(64);
+    host.latest.request("installClient", { tool: "mysql" });
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        host.latest.clients.mysql.installing === false &&
+        /SHA-256/.test(host.latest.clients.mysql.error || "")
+    );
+    assert.equal(host.latest.clients.mysql.phase, "");
+    assert.equal(host.latest.clients.mysql.source, "none");
+    assert.equal(host.dataFiles.has("data:clients/mysql/8.0.26/mysql.exe"), false);
+
+    hashText = manifestSha;
+    host.latest.request("installClient", { tool: "mysql" });
+    await waitFor(
+      () =>
+        host.latest.clients &&
+        host.latest.clients.mysql.source === "managed" &&
+        host.latest.clients.mysql.installing === false &&
+        !host.latest.clients.mysql.error
+    );
+    const client = host.latest.clients.mysql;
+    assert.equal(client.available, true);
+    assert.equal(client.version, "8.0.26");
+    assert.equal(client.path, "/data/plugin/clients/mysql/8.0.26/mysql.exe");
+    assert.equal(client.phase, "");
+    assert.equal(host.dataFiles.has("data:clients/mysql/8.0.26/mysql.exe"), true);
+    assert.equal(host.dataFiles.has("data:clients/mysql/8.0.26/LICENSE.txt"), true);
+    assert.equal(host.dataFiles.has("temp:client-install/mysql.nupkg"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("same-machine guard fails closed when the local endpoint cannot be confirmed", async () => {
+  const scenarios = [
+    { name: "missing Servers service", options: { noServers: true } },
+    { name: "null endpoint", options: { serverEndpoint: null } },
+    { name: "missing sameMachine field", options: { serverEndpoint: {} } },
+    { name: "throwing endpoint", options: { serverEndpointThrows: true } },
+  ];
+  for (const scenario of scenarios) {
+    const host = start({
+      platform: "windows",
+      driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+      ...scenario.options,
+    });
+    try {
+      await waitFor(() => host.latest.drivers && host.latest.drivers.checked);
+      assert.equal(host.latest.drivers.sameMachine, false, scenario.name);
+      assert.equal(host.latest.drivers.builtin, false, scenario.name);
+      assert.equal(host.latest.drivers.mysql, false, scenario.name);
+
+      host.latest.request("saveConnection", {
+        name: "db-auto-" + scenario.name,
+        kind: "mysql",
+        readOnly: false,
+        dbHost: "db.local",
+        dbPort: "3306",
+        dbName: "app",
+        dbUser: "app",
+        dbPassword: "pw",
+        sshTunnel: "",
+        driver: "auto",
+      });
+      await waitFor(() => host.latest.connections.length === 1);
+      const auto = host.latest.connections[0];
+      host.latest.request("connect", { id: auto.id });
+      await waitFor(() => {
+        const c = host.latest.connections.find((x) => x.id === auto.id);
+        return c && c.status === "connected";
+      });
+      assert.ok(host.processes.some((p) => p.spec.program === "mysql.exe"), scenario.name);
+      assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false, scenario.name);
+
+      host.latest.request("saveConnection", {
+        name: "db-builtin-" + scenario.name,
+        kind: "mysql",
+        readOnly: false,
+        dbHost: "db2.local",
+        dbPort: "3306",
+        dbName: "app2",
+        dbUser: "app",
+        dbPassword: "pw2",
+        sshTunnel: "",
+        driver: "builtin",
+      });
+      await waitFor(() => host.latest.connections.length === 2);
+      const builtin = host.latest.connections.find((c) => c.name === "db-builtin-" + scenario.name);
+      host.latest.request("connect", { id: builtin.id });
+      await waitFor(() => {
+        const c = host.latest.connections.find((x) => x.id === builtin.id);
+        return c && c.status === "error";
+      });
+      assert.match(
+        host.latest.connections.find((x) => x.id === builtin.id).error,
+        /内置驱动不可用/,
+        scenario.name
+      );
+      assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false, scenario.name);
+    } finally {
+      cleanupHost(host);
+    }
   }
 });
 

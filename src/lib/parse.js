@@ -86,12 +86,19 @@ function cellText(cell) {
   return String(cell).replace(/\r\n/g, "\\n").replace(/\n/g, "\\n").replace(/\r/g, "\\n");
 }
 
-export function formatDbResult({ sql, columns, rows, maxRows = 200, maxChars = 65536 }) {
+export function formatDbResult({
+  sql,
+  columns,
+  rows,
+  maxRows = 200,
+  maxChars = 65536,
+  truncated: inputTruncated = false,
+}) {
   const allRows = Array.isArray(rows) ? rows : [];
   const cols = Array.isArray(columns) ? columns : [];
   const rowLimit = Math.max(1, Number(maxRows) || 200);
   const shown = allRows.slice(0, rowLimit);
-  let truncated = allRows.length > rowLimit;
+  let truncated = allRows.length > rowLimit || inputTruncated === true;
 
   const lines = [];
   lines.push(`SQL: ${String(sql ?? "").trim()}`);

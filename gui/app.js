@@ -60,6 +60,7 @@ module.exports = plugin.defineApp((ctx) => {
   const settingsStore = Store.Value("settings", { saveOutputSummary: false });
   const drivers = {
     checked: false,
+    sameMachine: false,
     builtin: false,
     mysql: false,
     postgres: false,
@@ -211,28 +212,31 @@ module.exports = plugin.defineApp((ctx) => {
 
   function isSameMachineServer() {
     try {
-      if (Servers && typeof Servers.Endpoint === "function") {
-        const endpoint = Servers.Endpoint();
-        if (endpoint && endpoint.sameMachine === false) return false;
-      }
+      if (!Servers || typeof Servers.Endpoint !== "function") return false;
+      const endpoint = Servers.Endpoint();
+      return !!(endpoint && endpoint.sameMachine === true);
     } catch (e) {
-      // Treat an unavailable endpoint as the app's local server.
+      // Fail closed: built-in RPC receives the password, so require a
+      // confirmed same-machine endpoint.
+      return false;
     }
-    return true;
   }
 
   async function refreshDriverStatus() {
+    const sameMachine = isSameMachineServer();
     try {
       const res = await rpcCall("driverStatus", {}, null);
       const r = res && typeof res === "object" ? res : {};
       drivers.checked = true;
-      drivers.builtin = r.builtin === true;
-      drivers.mysql = r.mysql === true;
-      drivers.postgres = r.postgres === true;
+      drivers.sameMachine = sameMachine;
+      drivers.builtin = r.builtin === true && sameMachine;
+      drivers.mysql = r.mysql === true && sameMachine;
+      drivers.postgres = r.postgres === true && sameMachine;
       drivers.runtime = typeof r.runtime === "string" ? r.runtime : "";
       drivers.version = typeof r.version === "string" ? r.version : "";
     } catch (e) {
       drivers.checked = true;
+      drivers.sameMachine = sameMachine;
       drivers.builtin = false;
       drivers.mysql = false;
       drivers.postgres = false;
@@ -2024,6 +2028,10 @@ module.exports = plugin.defineApp((ctx) => {
             database: conn.dbName,
             sql,
             timeoutSec,
+            maxRows:
+              job.action === "db_schema"
+                ? 200
+                : Math.min(200, Math.max(1, Number(job.payload.maxRows) || 200)),
           },
           job.dir,
           timeoutSec + 30
@@ -2106,6 +2114,7 @@ module.exports = plugin.defineApp((ctx) => {
           timedOut: false,
           cancelled: false,
           error: "",
+          ...(r.truncated === true ? { truncated: true } : {}),
         },
       });
       return;

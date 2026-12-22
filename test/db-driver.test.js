@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   detectBuiltin,
   buildSqlUrl,
+  buildSqlClientOptions,
   normalizeCell,
   normalizeResult,
   redactError,
@@ -64,10 +65,12 @@ function makeFakeClient(spec = {}) {
   const client = {
     closed: false,
     closeCount: 0,
+    closeArgs: [],
     sql: "",
-    close() {
+    close(...args) {
       client.closed = true;
       client.closeCount += 1;
+      client.closeArgs.push(args);
     },
     unsafe(sql) {
       client.sql = sql;
@@ -214,6 +217,7 @@ test("runQuery returns normalized rows and closes the client", async () => {
   });
   assert.equal(fake.client.sql, "SELECT 1");
   assert.equal(fake.client.closed, true);
+  assert.deepEqual(fake.client.closeArgs, [[]]);
   assert.equal(driver.cancelQuery("r1"), false);
 
   const invalid1 = await driver.runQuery({ ...VALID_INPUT, requestId: "r2", sql: "   " });
@@ -221,6 +225,10 @@ test("runQuery returns normalized rows and closes the client", async () => {
   assert.deepEqual(invalid1.rows, []);
   const invalid2 = await driver.runQuery({ ...VALID_INPUT, requestId: "r3", timeoutSec: 0 });
   assert.match(invalid2.error, /参数无效|timeoutSec/);
+  const invalid3 = await driver.runQuery({ ...VALID_INPUT, requestId: "r4", maxRows: 0 });
+  assert.match(invalid3.error, /maxRows/);
+  const invalid4 = await driver.runQuery({ ...VALID_INPUT, requestId: "r5", maxRows: 201 });
+  assert.match(invalid4.error, /maxRows/);
   assert.equal(factoryCalls, 1);
 });
 
@@ -242,6 +250,7 @@ test("runQuery times out and ignores late settlement", async () => {
   assert.deepEqual(result.rows, []);
   assert.ok(fake.query.cancelCount >= 1);
   assert.equal(fake.client.closed, true);
+  assert.deepEqual(fake.client.closeArgs, [[{ timeout: 0 }]]);
   assert.equal(driver.cancelQuery("r1"), false);
   fake.query.resolve([{ late: 1 }]);
   await new Promise((resolve) => setImmediate(resolve));
@@ -266,11 +275,148 @@ test("cancelQuery and cancelAll cancel active queries", async () => {
   const r1 = await p1;
   assert.equal(r1.cancelled, true);
   assert.equal(r1.timedOut, false);
+  assert.deepEqual(fakes[0].client.closeArgs, [[{ timeout: 0 }]]);
   assert.equal(driver.cancelQuery("r1"), false);
   assert.equal(driver.cancelAll(), 1);
   const r2 = await p2;
   assert.equal(r2.cancelled, true);
+  assert.deepEqual(fakes[1].client.closeArgs, [[{ timeout: 0 }]]);
   assert.equal(driver.cancelAll(), 0);
+});
+
+test("normalizeResult reads Bun array metadata for columns and affected rows", () => {
+  const empty = [];
+  empty.columns = [{ name: "id" }, { name: "name" }];
+  empty.affectedRows = 0;
+  assert.deepEqual(normalizeResult(empty), {
+    columns: ["id", "name"],
+    rows: [],
+    affectedRows: 0,
+  });
+
+  const inserted = [];
+  inserted.affectedRows = 2;
+  inserted.columns = null;
+  assert.deepEqual(normalizeResult(inserted), {
+    columns: [],
+    rows: [],
+    affectedRows: 2,
+  });
+
+  const rows = [{ id: 1, name: "a" }];
+  rows.columns = [{ name: "name" }, { name: "id" }];
+  rows.affectedRows = 0;
+  assert.deepEqual(normalizeResult(rows), {
+    columns: ["name", "id"],
+    rows: [["a", "1"]],
+    affectedRows: 0,
+  });
+});
+
+test("buildSqlClientOptions overrides env database and enables key retrieval only on loopback", () => {
+  const loop = buildSqlClientOptions(
+    "mysql://u:p@127.0.0.1:3306/urldb",
+    { kind: "mysql", host: "127.0.0.1", port: 3306, username: "u", password: "p", database: "urldb" },
+    7
+  );
+  assert.equal(loop.url, "mysql://u:p@127.0.0.1:3306/urldb");
+  assert.equal(loop.adapter, "mysql");
+  assert.equal(loop.hostname, "127.0.0.1");
+  assert.equal(loop.port, 3306);
+  assert.equal(loop.username, "u");
+  assert.equal(loop.password, "p");
+  assert.equal(loop.database, "urldb");
+  assert.equal(loop.max, 1);
+  assert.equal(loop.connectionTimeout, 7);
+  assert.equal(loop.allowPublicKeyRetrieval, true);
+
+  const v6 = buildSqlClientOptions(
+    "mysql://u:p@[::1]:3306/db",
+    { kind: "mysql", host: "[::1]", port: 3306, username: "u", password: "p", database: "db" },
+    5
+  );
+  assert.equal(v6.hostname, "::1");
+  assert.equal(v6.allowPublicKeyRetrieval, true);
+
+  const remote = buildSqlClientOptions(
+    "mysql://u:p@db.example.com:3306/db",
+    { kind: "mysql", host: "db.example.com", port: 3306, username: "u", password: "p", database: "db" },
+    5
+  );
+  assert.equal(remote.allowPublicKeyRetrieval, undefined);
+  assert.equal(remote.database, "db");
+
+  const pg = buildSqlClientOptions(
+    "postgres://u:p@localhost:5432/db",
+    { kind: "postgres", host: "localhost", port: 5432, username: "u", password: "p", database: "db" },
+    5
+  );
+  assert.equal(pg.adapter, "postgres");
+  assert.equal(pg.allowPublicKeyRetrieval, undefined);
+});
+
+test("default factory passes explicit connection fields and ignores MYSQL_DATABASE", async () => {
+  const prevBun = globalThis.Bun;
+  const prevEnv = process.env.MYSQL_DATABASE;
+  let captured = null;
+  class FakeSQL {
+    constructor(options) {
+      captured = options;
+    }
+    unsafe() {
+      return Promise.resolve([{ ok: 1 }]);
+    }
+    close() {
+      return Promise.resolve();
+    }
+  }
+  globalThis.Bun = { SQL: FakeSQL, version: "1.4.5" };
+  process.env.MYSQL_DATABASE = "envdb";
+  try {
+    const driver = createDbDriver();
+    const result = await driver.runQuery({ ...VALID_INPUT, database: "urldb", timeoutSec: 5 });
+    assert.equal(result.error, "");
+    assert.ok(captured);
+    assert.equal(captured.database, "urldb");
+    assert.equal(captured.hostname, "h");
+    assert.equal(captured.port, 3306);
+    assert.equal(captured.username, "u");
+    assert.equal(captured.password, "pw");
+    assert.equal(captured.connectionTimeout, 5);
+    assert.equal(captured.allowPublicKeyRetrieval, undefined);
+  } finally {
+    if (prevBun === undefined) delete globalThis.Bun;
+    else globalThis.Bun = prevBun;
+    if (prevEnv === undefined) delete process.env.MYSQL_DATABASE;
+    else process.env.MYSQL_DATABASE = prevEnv;
+  }
+});
+
+test("runQuery bounds rows and characters before returning", async () => {
+  const rows = [];
+  for (let i = 0; i < 30; i++) rows.push({ id: i, txt: "x".repeat(100000) });
+  const fake = makeFakeClient({ rows });
+  const driver = createDbDriver({ sqlFactory: () => fake.client });
+  const result = await driver.runQuery({ ...VALID_INPUT, maxRows: 5 });
+  assert.equal(result.error, "");
+  assert.ok(result.rows.length <= 6);
+  const total = result.rows.reduce(
+    (sum, row) => sum + row.reduce((n, cell) => n + String(cell ?? "").length, 0),
+    0
+  );
+  assert.ok(total <= 256 * 1024 + 1000, "total cells bounded: " + total);
+  for (const row of result.rows) {
+    for (const cell of row) {
+      assert.ok(cell === null || String(cell).length <= 64 * 1024 + 1);
+    }
+  }
+
+  const smallRows = Array.from({ length: 20 }, (_, i) => ({ id: i }));
+  const fake2 = makeFakeClient({ rows: smallRows });
+  const driver2 = createDbDriver({ sqlFactory: () => fake2.client });
+  const result2 = await driver2.runQuery({ ...VALID_INPUT, maxRows: 5 });
+  assert.equal(result2.rows.length, 6);
+  assert.equal(result2.truncated, true);
 });
 
 test("runQuery redacts the password from errors", async () => {

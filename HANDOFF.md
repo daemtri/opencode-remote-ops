@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**内置数据库驱动（OpenCode server 的 Bun.SQL）+ 系统客户端切换 + Windows MySQL 客户端可选安装已完成并真实联调通过（141 个测试全绿，17 个测试文件）；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单含执行引擎/客户端状态/可选安装。**
+> 当前阶段：**内置数据库驱动（OpenCode server 的 Bun.SQL）+ 系统客户端切换 + Windows MySQL 客户端可选安装已完成并真实联调通过；独立代码评审的 Critical/Important 问题已修复（150 个测试全绿，17 个测试文件）；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单含执行引擎/客户端状态/可选安装。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -77,7 +77,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单含执行引擎/客户端状态/安装、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse/clients/sha256/client-install
-├─ test/                     # 17 个测试文件，node --test 141/141 通过
+├─ test/                     # 17 个测试文件，node --test 150/150 通过
 ├─ docs/superpowers/         # 内置驱动设计规格（specs/2026-12-22-builtin-db-driver-design.md）与实现计划（plans/...md）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
@@ -387,10 +387,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands（含 driver 字段）、schema、parse（含 `formatDbRows`）、clients（Windows MySQL manifest/路径）、sha256（纯 JS，跨 realm 兼容）、client-install（下载/系统哈希/解压/写入/回滚） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置/CLI 引擎解析与同机检查、driverStatus 探测、客户端探测/托管路径解析/可选安装、内置 `dbRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（执行引擎/客户端状态/安装按钮/错误）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
-| `test/*.test.js` | 17 个文件 141 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 17 个文件 150 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动与可选安装/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 141 / pass 141 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 150 / pass 150 / fail 0`（2026-12-23）。
 
 **Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
@@ -481,6 +481,17 @@ node --test
   - 真实联调：临时移走系统 `mysql.exe` 后，`db_query(SHOW DATABASES)` 经信汇 SSH 隧道由内置 `Bun.SQL` 返回 7 个库；`db_schema` 返回 `xinhui` 127 张表；面板操作流展开可见输出；表单显示 `内置驱动：可用（Bun.SQL）`；`driver=cli` 且系统 `mysql.exe` 缺失时报带安装提示的错误、恢复后成功；点击面板「安装 MySQL 客户端」成功（下载→系统 certutil 校验→tar 解压→写入→状态 `系统客户端：已安装（插件托管） MySQL 8.0.26`）；系统 `mysql.exe` 隐藏期间 `cli` 引擎使用托管路径查询成功；切回 `auto` 后再次隐藏系统 `mysql.exe`，内置驱动查询 `xinhui` 表数量返回 127。验证结束后系统 `mysql.exe` 已恢复，托管客户端保留安装。
   - 联调中修复的缺陷（均已补测试并提交）：(1) `sha256Hex` 跨 realm `Uint8Array`/`ArrayBuffer` 处理（`1914bce`）；(2) Psychoscript 纯 JS 对 3.3MB 做 SHA-256 极慢导致安装卡在 verifying，改为先写临时包再用系统哈希工具 `certutil.exe`/`shasum`/`sha256sum`（Windows certutil 失败回退 PowerShell `Get-FileHash`）（`a9753f0`）；(3) 解压成员读取路径缺少 `client-install/extract/` 前缀导致「安装包内容不完整」（`25877de`）。另修复一次性同步安装目录时 PowerShell `Copy-Item -Recurse` 生成嵌套 `gui/gui`、`src/src` 导致真机仍跑旧版的问题。
   - 未覆盖：PostgreSQL 无本机服务（仅单测/构造检查）；真实写 SQL 未对生产库执行（写确认、只读拒绝、取消、超时由宿主模拟测试覆盖）；macOS/Linux 的 `shasum`/`sha256sum` 路径与 `psql` 一键安装未在真机测试。
+  - **独立代码评审修复（2026-12-23，150 测试通过）**：
+    - Critical #1：取消/超时现在先 `query.cancel()` 再强制 `client.close({ timeout: 0 })`（Bun 默认 `close()` 会等待运行中查询；默认 `connectionTimeout` 30s），并向默认工厂传 `connectionTimeout = timeoutSec`（Bun 以秒接收；实测 5 → 内部 5000ms）。测试断言 `closeArgs=[[{timeout:0}]]`。
+    - Critical #2：`isSameMachineServer()` 改为 fail-closed（仅 `Servers.Endpoint()` 返回 `sameMachine === true` 时启用内置驱动）；`drivers` 快照新增 `sameMachine`，`builtin/mysql/postgres` 发布有效可用性；测试覆盖缺 Servers 服务、Endpoint 返回 null、缺 sameMachine 字段、Endpoint 抛错四种回退/报错场景。真机确认 `Servers.Endpoint()` 可用，无需新增 `servers` capability。
+    - Important #3：`normalizeResult` 读取 Bun SQL 结果数组上的非枚举元数据 `columns` / `affectedRows`，空 SELECT 保留列名、写操作返回真实 affectedRows；新增元数据测试。
+    - Important #4：`buildSqlClientOptions` 显式传递 url/adapter/hostname/port/username/password/database/max/connectionTimeout，避免 `MYSQL_DATABASE`/`PGDATABASE` 覆盖连接库；用 fake Bun + `MYSQL_DATABASE=envdb` 测试。
+    - Important #5：MySQL loopback（127.0.0.1/::1/localhost）启用 `allowPublicKeyRetrieval` 以支持 SSH 隧道/本机场景下 MySQL 8 `caching_sha2_password` 冷缓存认证；直连远程不启用（避免明文下 RSA 公钥替换），该限制已写入 README。未做真实 caching_sha2 账号联调（本机无 MySQL 服务）。
+    - Important #6：驱动侧结果上限：行数 ≤ `maxRows + 1`、单元格 ≤64K 字符、整批 ≤256K 字符；截断时结果携带 `truncated`，经 RPC/GUI/`formatDbResult` 传到工具输出；GUI 传 `maxRows`（db_schema 固定 200）。真机 `maxRows: 5` 验证输出 `(1 more rows truncated; maxRows=5)`。
+    - Minor #9 升级修复：server `dbRun` catch 使用 `redactError(..., validation.value.password)` 并加测试。
+    - Minor #8 补测试：app 层 `installClient` 成功/失败状态切换与 installing 锁释放、同机 fail-closed 场景。
+    - 保留 Deferred Minor：`doRefreshClients` 与安装完成并发时，过期探测结果可能短暂覆盖刚安装成功的 `managed` 状态（重新打开表单可恢复）。
+    - 修复后真机同步/重载：表单显示 `内置驱动：可用（Bun.SQL）`；临时隐藏系统 `mysql.exe` 且移走托管客户端目录后，内置驱动 `SHOW DATABASES` 返回 7 个库、`maxRows: 5` 查询显示截断标记；已恢复系统客户端与托管目录。
 
 ---
 
