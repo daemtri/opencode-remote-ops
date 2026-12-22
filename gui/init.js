@@ -1344,10 +1344,12 @@ module.exports = plugin.defineWindow((ctx) => {
     title: "连接",
     size: "tall",
     render: (view, props) => {
+      const editorVersion = editorList.map((editor) => editor.Version()).join(",");
       const version = [
         live.State(),
         live.Generation(),
         rev.Version(),
+        editorVersion,
         form.editingId,
         form.kind,
         form.auth,

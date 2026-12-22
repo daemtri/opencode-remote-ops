@@ -196,6 +196,9 @@ function createInitHost(options = {}) {
       Version() {
         return version;
       },
+      Focus() {
+        version += 1;
+      },
       Changed: changed,
       Submitted: submitted,
     };
@@ -292,10 +295,13 @@ function makeSnapshot(host, overrides = {}) {
   return snapshot;
 }
 
+const memoLog = [];
+
 const view = {
   dark: false,
   reducedMotion: false,
   Memo(key, version, build) {
+    memoLog.push({ key, version });
     return build();
   },
   Handler(fn) {
@@ -461,6 +467,18 @@ test("connection dialog creates, validates and edits connections with blank secr
 
     const fields = allNodes(dialogTree).filter((node) => node.type === "field");
     const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+
+    // The dialog memo version must include Editor.Version(), which changes on
+    // focus/selection too; otherwise clicking a field in Desktop cannot focus it.
+    memoLog.length = 0;
+    host.dialog.render(view, {});
+    const beforeFocus = memoLog.find((m) => m.key === "remote-ops-connection-dialog").version;
+    editorFor("form-name").Focus();
+    memoLog.length = 0;
+    host.dialog.render(view, {});
+    const afterFocus = memoLog.find((m) => m.key === "remote-ops-connection-dialog").version;
+    assert.notEqual(afterFocus, beforeFocus);
+
     editorFor("form-name").SetText("new-ssh");
     editorFor("form-host").SetText("10.0.0.9");
     editorFor("form-username").SetText("root");
