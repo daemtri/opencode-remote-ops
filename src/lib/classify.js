@@ -561,3 +561,166 @@ export function classifySql(sql) {
   }
   return { readOnly: true, reason: "" };
 }
+
+// ------------------------------------------------------------------ redis
+
+const REDIS_READ_ONLY_COMMANDS = new Set([
+  // strings / keys / general
+  "PING",
+  "ECHO",
+  "TIME",
+  "INFO",
+  "DBSIZE",
+  "LASTSAVE",
+  "GET",
+  "MGET",
+  "GETRANGE",
+  "STRLEN",
+  "GETBIT",
+  "BITCOUNT",
+  "BITPOS",
+  "LCS",
+  "EXISTS",
+  "TYPE",
+  "TTL",
+  "PTTL",
+  "EXPIRETIME",
+  "PEXPIRETIME",
+  "KEYS",
+  "SCAN",
+  "RANDOMKEY",
+  "DUMP",
+  // hash
+  "HGET",
+  "HGETALL",
+  "HMGET",
+  "HLEN",
+  "HKEYS",
+  "HVALS",
+  "HEXISTS",
+  "HSTRLEN",
+  "HSCAN",
+  "HTTL",
+  "HPTTL",
+  "HEXPIRETIME",
+  "HPEXPIRETIME",
+  "HRANDFIELD",
+  // list
+  "LLEN",
+  "LRANGE",
+  "LINDEX",
+  "LPOS",
+  // set
+  "SMEMBERS",
+  "SISMEMBER",
+  "SMISMEMBER",
+  "SCARD",
+  "SSCAN",
+  "SRANDMEMBER",
+  "SINTER",
+  "SINTERCARD",
+  "SUNION",
+  "SDIFF",
+  // sorted set
+  "ZRANGE",
+  "ZREVRANGE",
+  "ZRANGEBYSCORE",
+  "ZREVRANGEBYSCORE",
+  "ZRANGEBYLEX",
+  "ZREVRANGEBYLEX",
+  "ZSCORE",
+  "ZMSCORE",
+  "ZCARD",
+  "ZCOUNT",
+  "ZLEXCOUNT",
+  "ZRANK",
+  "ZREVRANK",
+  "ZSCAN",
+  "ZRANDMEMBER",
+  // stream / geo / hll
+  "XLEN",
+  "XRANGE",
+  "XREVRANGE",
+  "XPENDING",
+  "XINFO",
+  "GEOHASH",
+  "GEOPOS",
+  "GEODIST",
+  "GEOSEARCH",
+  "PFCOUNT",
+]);
+
+const REDIS_COMMAND_READ_ONLY_SUBCOMMANDS = new Set(["", "COUNT", "LIST", "INFO", "DOCS", "GETKEYS"]);
+
+const REDIS_REJECTED_COMMANDS = new Set([
+  "SUBSCRIBE",
+  "PSUBSCRIBE",
+  "SSUBSCRIBE",
+  "UNSUBSCRIBE",
+  "PUNSUBSCRIBE",
+  "SUNSUBSCRIBE",
+  "MONITOR",
+  "SYNC",
+  "PSYNC",
+  "BLPOP",
+  "BRPOP",
+  "BZPOPMIN",
+  "BZPOPMAX",
+  "BLMOVE",
+  "BRPOPLPUSH",
+  "BLMPOP",
+  "BZMPOP",
+  "MULTI",
+  "EXEC",
+  "DISCARD",
+  "WATCH",
+  "UNWATCH",
+]);
+
+export function classifyRedisCommand(args) {
+  if (!Array.isArray(args) || !args.length) {
+    return { readOnly: false, rejected: false, reason: "empty Redis command" };
+  }
+  const first = typeof args[0] === "string" ? args[0] : String(args[0] ?? "");
+  const command = first.trim().toUpperCase();
+  if (!command) {
+    return { readOnly: false, rejected: false, reason: "empty Redis command" };
+  }
+  if (/[\x00-\x20\x7f]/.test(command)) {
+    return { readOnly: false, rejected: false, reason: "invalid Redis command name" };
+  }
+  const upperArgs = args.map((item) => (typeof item === "string" ? item.trim().toUpperCase() : ""));
+  if (REDIS_REJECTED_COMMANDS.has(command)) {
+    return {
+      readOnly: false,
+      rejected: true,
+      reason: `Redis command "${command}" is not supported in single-command mode`,
+    };
+  }
+  if (command === "XREAD" && upperArgs.slice(1).includes("BLOCK")) {
+    return {
+      readOnly: false,
+      rejected: true,
+      reason: "Redis command XREAD BLOCK is not supported in single-command mode",
+    };
+  }
+  if (command === "COMMAND") {
+    const subcommand = upperArgs[1] || "";
+    if (REDIS_COMMAND_READ_ONLY_SUBCOMMANDS.has(subcommand)) {
+      return { readOnly: true, rejected: false, reason: "" };
+    }
+    return {
+      readOnly: false,
+      rejected: false,
+      reason: `Redis COMMAND subcommand "${subcommand}" is not read-only`,
+    };
+  }
+  if (REDIS_READ_ONLY_COMMANDS.has(command)) {
+    return { readOnly: true, rejected: false, reason: "" };
+  }
+  return {
+    readOnly: false,
+    rejected: false,
+    reason: `Redis command "${command}" is not in the read-only whitelist`,
+  };
+}

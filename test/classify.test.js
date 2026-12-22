@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyCommand, classifySql } from "../src/lib/classify.js";
+import { classifyCommand, classifySql, classifyRedisCommand } from "../src/lib/classify.js";
 
 test("read-only shell commands are allowed", () => {
   assert.equal(classifyCommand("ls -la /var/log").readOnly, true);
@@ -69,4 +69,99 @@ test("SQL dollar-quoted strings do not confuse classification", () => {
     classifySql("SELECT $tag$ insert into x; drop table y $tag$ AS note").readOnly,
     true
   );
+});
+
+test("Redis read-only whitelist commands skip confirmation", () => {
+  for (const args of [
+    ["get", "k"],
+    ["  SCAN ", "0", "MATCH", "user:*"],
+    ["MGET", "a", "b"],
+    ["TTL", "k"],
+    ["TYPE", "k"],
+    ["EXISTS", "k"],
+    ["HGETALL", "u:1"],
+    ["HRANDFIELD", "u:1"],
+    ["LRANGE", "list", "0", "-1"],
+    ["SMEMBERS", "set"],
+    ["ZRANGE", "zset", "0", "-1", "WITHSCORES"],
+    ["XLEN", "stream"],
+    ["XINFO", "STREAM", "stream"],
+    ["INFO"],
+    ["PING"],
+    ["COMMAND"],
+    ["COMMAND", "COUNT"],
+    ["COMMAND", "LIST"],
+    ["COMMAND", "INFO", "GET"],
+    ["COMMAND", "DOCS"],
+    ["COMMAND", "GETKEYS", "GET", "k"],
+  ]) {
+    const verdict = classifyRedisCommand(args);
+    assert.equal(verdict.readOnly, true, JSON.stringify(args) + ": " + verdict.reason);
+    assert.equal(verdict.rejected, false, JSON.stringify(args));
+  }
+});
+
+test("Redis write, admin and unknown commands require confirmation", () => {
+  for (const args of [
+    ["SET", "k", "v"],
+    ["DEL", "k"],
+    ["HSET", "h", "f", "v"],
+    ["EXPIRE", "k", "60"],
+    ["INCR", "counter"],
+    ["EVAL", "return 1", "0"],
+    ["FLUSHDB"],
+    ["CONFIG", "GET", "requirepass"],
+    ["CONFIG", "SET", "requirepass", "x"],
+    ["MEMORY", "USAGE", "k"],
+    ["ACL", "LIST"],
+    ["CLIENT", "LIST"],
+    ["AUTH", "pw"],
+    ["SELECT", "1"],
+    ["COMMAND", "UNKNOWN"],
+    ["UNKNOWNCMD"],
+    [],
+    ["   "],
+  ]) {
+    const verdict = classifyRedisCommand(args);
+    assert.equal(verdict.readOnly, false, JSON.stringify(args));
+    assert.equal(verdict.rejected, false, JSON.stringify(args));
+    assert.ok(verdict.reason, JSON.stringify(args));
+  }
+});
+
+test("Redis streaming, blocking and transaction commands are rejected", () => {
+  for (const args of [
+    ["SUBSCRIBE", "chan"],
+    ["PSUBSCRIBE", "pat*"],
+    ["SSUBSCRIBE", "chan"],
+    ["UNSUBSCRIBE"],
+    ["PUNSUBSCRIBE"],
+    ["SUNSUBSCRIBE"],
+    ["MONITOR"],
+    ["SYNC"],
+    ["PSYNC"],
+    ["BLPOP", "list", "1"],
+    ["BRPOP", "list", "1"],
+    ["BZPOPMIN", "zset", "1"],
+    ["BZPOPMAX", "zset", "1"],
+    ["BLMOVE", "a", "b", "LEFT", "RIGHT", "1"],
+    ["BRPOPLPUSH", "a", "b", "1"],
+    ["BLMPOP", "1", "2", "list", "LEFT"],
+    ["BZMPOP", "1", "2", "zset", "MIN"],
+    ["MULTI"],
+    ["EXEC"],
+    ["DISCARD"],
+    ["WATCH", "k"],
+    ["UNWATCH"],
+    ["XREAD", "BLOCK", "1000", "STREAMS", "s", "$"],
+    ["xread", "block", "1", "streams", "s", "0"],
+  ]) {
+    const verdict = classifyRedisCommand(args);
+    assert.equal(verdict.rejected, true, JSON.stringify(args));
+    assert.equal(verdict.readOnly, false, JSON.stringify(args));
+    assert.ok(verdict.reason, JSON.stringify(args));
+  }
+  const xread = classifyRedisCommand(["XREAD", "STREAMS", "s", "0"]);
+  assert.equal(xread.rejected, false);
+  assert.equal(xread.readOnly, false);
 });
