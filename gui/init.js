@@ -76,6 +76,7 @@ module.exports = plugin.defineWindow((ctx) => {
   };
   let lastReportedDir = "";
   let latestDirectory = "";
+  let lastLiveState = "pending";
   let filterConnection = "";
   let onlyWrite = false;
   let expandedOpId = "";
@@ -1390,10 +1391,11 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   live.Changed.Connect((state) => {
-    if (state === "active") {
+    if (state === "active" && lastLiveState !== "active") {
       lastReportedDir = "";
       if (latestDirectory) reportDirectory(latestDirectory);
     }
+    lastLiveState = state;
     rev.Fire();
     task.defer(() => {
       pumpConfirms();

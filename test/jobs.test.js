@@ -112,6 +112,20 @@ test("list_connections is not expired by the unconnected grace period", () => {
   }
 });
 
+test("job ids do not collide across independent stores in the same millisecond", () => {
+  const a = createJobStore();
+  const b = createJobStore();
+  const realNow = Date.now;
+  try {
+    Date.now = () => 1790000000000;
+    const jobA = a.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });
+    const jobB = b.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });
+    assert.notEqual(jobA.id, jobB.id);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("cancelling a job that was never claimed does not leave a stale cancellation", () => {
   const store = createJobStore();
   const job = store.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });

@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-22
-> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（95 个测试全绿）；待真实 SSH/DB 连接与面板 UI 目检。**
+> 当前阶段：**server 插件 + GUI 两端 + 本地安装实测完成（100 个测试全绿）；已修复新建连接弹窗字段无法点击聚焦与控制台评审发现的注入/轮询/保存原子性问题；待真实 SSH/DB 连接与面板 UI 目检。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -75,7 +75,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（右侧面板、连接表单、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets / redact / audit / commands / schema / parse
-├─ test/                     # 14 个测试文件，node --test 95/95 通过
+├─ test/                     # 14 个测试文件，node --test 100/100 通过
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
 
@@ -383,10 +383,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands、schema、parse | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、RPC 300ms 轮询、确认、取消/超时、审计、contract、清理 | ✅ 宿主模拟测试 + 实测轮询应答 |
 | `gui/init.js` | window 半边：面板、连接表单、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 |
-| `test/*.test.js` | 14 个文件 95 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 14 个文件 100 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 95 / pass 95 / fail 0`（2026-12-22）。
+**最近一次测试结果**：`tests 100 / pass 100 / fail 0`（2026-12-22）。
 
 **Git**：master 上已有 scaffold commit `5aa5326`；本会话在分支 `feat/mvp` 上提交（未 merge 到 master、未 push）。
 
@@ -466,6 +466,8 @@ node --test
 - `Tool.Result` 形状 `{ content: text }` 真实调用正常（§7 #10 ✅）；`Rpc.define` 的 JSON Schema 通过运行时校验。
 - 本次未做/需用户确认：真实 SSH 服务器连接（执行命令、Askpass 密码提示、写确认弹窗、隧道到真实数据库）、真机面板视觉检查（window 半边 `init.js` 仅通过 mock 宿主测试与语法检查）；POSIX `chmod 600`、Keychain/Secret Service 后端未在本机测试。
 - `gui/app.js` 额外修正：动作与连接类型不匹配（如对 MySQL 连接调 `ssh_exec`）直接拒绝；工具未认领时 server 侧 2.6s 定时失败（`unclaimedTimeoutMs` 可测试覆盖）；window 半边在 setup/路由变化时通过 `App.Route()` 上报目录，无需先打开面板。
+- **新建连接弹窗字段无法鼠标聚焦修复**：`ctx.AddDialog` 的 `view.Memo` 版本必须包含所有 `Editor.Version()`（焦点/选区/文本变化都会变）；否则真实 Desktop 中 `ui.field` 点击无法获得焦点（UIA 结构正常但焦点留在 Dialog Window）。已修复并用 UIA + 真实鼠标点击实测输入框可聚焦、可输入（`gui/init.js` dialog render）。
+- **评审修复**：`buildSchemaSql` 对 MySQL 表名同时转义 `\` 与 `'` 并拒绝控制字符（防 `mysql -e` 多语句注入）；`persistConnection` 保存前备份旧凭据、失败回滚，编辑与并发删除不复活连接；目录轮询改为按目标并发/独立 inflight（慢目录不阻塞其他目录）并限制目录数；`live.Changed` 仅在状态切入 active 时复位目录；job id 加每 store 随机前缀避免跨目录实例同毫秒冲突。未处理的小问题（deferred）：多窗口同时弹同一写确认、多语句 SQL 输出只按单一结果集解析。
 
 ---
 

@@ -56,7 +56,7 @@ module.exports = plugin.defineApp((ctx) => {
   let attemptSeq = 0;
   let idCounter = 0;
   let disposed = false;
-  let polling = false;
+  const pollInflight = new Set();
   let publishScheduled = false;
   let publishDirty = false;
   let published = null;
@@ -637,69 +637,119 @@ module.exports = plugin.defineApp((ctx) => {
     };
   }
 
+  async function readSecretRaw(key) {
+    if (!secretsLib.isValidSecretKey(key)) return null;
+    try {
+      const value = await Secrets.GetAsync(key);
+      return typeof value === "string" ? value : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function restoreSecrets(backup) {
+    const keys = Array.from(backup.keys());
+    for (const key of keys) {
+      const previous = backup.get(key);
+      try {
+        if (typeof previous === "string") {
+          await Secrets.SetAsync(key, previous);
+        } else {
+          await Secrets.DeleteAsync(key);
+        }
+      } catch (e) {
+        // Best-effort rollback; keep restoring remaining keys.
+      }
+    }
+  }
+
   async function persistConnection(payload, prev) {
     const id = prev ? prev.id : generateConnectionId();
     const kind = payload.kind;
+    const auth = kind === "ssh" ? (payload.auth === "password" ? "password" : "key") : "";
     const keyBase = secretKey(id, "sshKey");
     const passphraseKey = secretKey(id, "sshPassphrase");
     const sshPasswordKey = secretKey(id, "sshPassword");
     const dbPasswordKey = secretKey(id, "dbPassword");
-    let chunkCount =
+    const oldChunkCount =
       prev && prev.kind === "ssh" && prev.auth === "key" ? Math.max(0, Number(prev.sshKeyChunks) || 0) : 0;
+    let chunkCount = oldChunkCount;
+    const newKey = kind === "ssh" && auth === "key" ? String(payload.sshKey || "") : "";
+    const newKeyChunks = newKey.trim() ? secretsLib.chunkSecret(newKey) : [];
+    const maxChunks = Math.max(oldChunkCount, newKeyChunks.length);
 
-    if (kind === "ssh") {
-      const auth = payload.auth === "password" ? "password" : "key";
-      if (auth === "key") {
-        if (prev && prev.kind === "ssh" && prev.auth === "password") {
-          await deleteSecretQuietly(sshPasswordKey);
-        }
-        if (prev && prev.kind !== "ssh") {
-          await deleteSecretQuietly(dbPasswordKey);
-        }
-        const newKey =
-          payload.sshKey === undefined || payload.sshKey === null ? "" : String(payload.sshKey);
-        if (newKey.trim()) {
-          const chunks = secretsLib.chunkSecret(newKey);
-          for (let i = 0; i < chunks.length; i++) {
-            await setSecretChecked(secretsLib.chunkKey(keyBase, i), chunks[i]);
+    const backup = new Map();
+    for (let i = 0; i < maxChunks; i++) {
+      const key = secretsLib.chunkKey(keyBase, i);
+      backup.set(key, await readSecretRaw(key));
+    }
+    backup.set(passphraseKey, await readSecretRaw(passphraseKey));
+    backup.set(sshPasswordKey, await readSecretRaw(sshPasswordKey));
+    backup.set(dbPasswordKey, await readSecretRaw(dbPasswordKey));
+
+    try {
+      if (kind === "ssh") {
+        if (auth === "key") {
+          if (prev && prev.kind === "ssh" && prev.auth === "password") {
+            await deleteSecretQuietly(sshPasswordKey);
           }
-          for (let i = chunks.length; i < chunkCount; i++) {
-            await deleteSecretQuietly(secretsLib.chunkKey(keyBase, i));
+          if (prev && prev.kind !== "ssh") {
+            await deleteSecretQuietly(dbPasswordKey);
           }
-          chunkCount = chunks.length;
-        }
-        if (payload.sshPassphrase) {
-          await setSecretChecked(passphraseKey, String(payload.sshPassphrase));
+          if (newKeyChunks.length) {
+            for (let i = 0; i < newKeyChunks.length; i++) {
+              await setSecretChecked(secretsLib.chunkKey(keyBase, i), newKeyChunks[i]);
+            }
+            for (let i = newKeyChunks.length; i < oldChunkCount; i++) {
+              await deleteSecretQuietly(secretsLib.chunkKey(keyBase, i));
+            }
+            chunkCount = newKeyChunks.length;
+          }
+          if (payload.sshPassphrase) {
+            await setSecretChecked(passphraseKey, String(payload.sshPassphrase));
+          }
+        } else {
+          if (payload.sshPassword) {
+            await setSecretChecked(sshPasswordKey, String(payload.sshPassword));
+          }
+          if (prev && prev.kind === "ssh" && prev.auth === "key") {
+            await deleteKeyChunks(id, prev);
+            await deleteSecretQuietly(passphraseKey);
+          }
+          if (prev && prev.kind !== "ssh") {
+            await deleteSecretQuietly(dbPasswordKey);
+          }
+          chunkCount = 0;
         }
       } else {
-        if (prev && prev.kind === "ssh" && prev.auth === "key") {
+        if (payload.dbPassword) {
+          await setSecretChecked(dbPasswordKey, String(payload.dbPassword));
+        }
+        if (prev && prev.kind === "ssh") {
           await deleteKeyChunks(id, prev);
           await deleteSecretQuietly(passphraseKey);
+          await deleteSecretQuietly(sshPasswordKey);
         }
-        if (prev && prev.kind !== "ssh") {
-          await deleteSecretQuietly(dbPasswordKey);
-        }
-        if (payload.sshPassword) {
-          await setSecretChecked(sshPasswordKey, String(payload.sshPassword));
-        }
-        chunkCount = 0;
       }
-    } else {
-      if (prev && prev.kind === "ssh") {
-        await deleteKeyChunks(id, prev);
-        await deleteSecretQuietly(passphraseKey);
-        await deleteSecretQuietly(sshPasswordKey);
-      }
-      if (payload.dbPassword) {
-        await setSecretChecked(dbPasswordKey, String(payload.dbPassword));
-      }
+    } catch (e) {
+      // A failed keychain write must leave the previously saved connection intact.
+      await restoreSecrets(backup);
+      throw e;
     }
 
     const meta = buildConnectionMeta(payload, id, chunkCount);
     const list = readConnections();
     const index = list.findIndex((c) => c.id === id);
-    const nextList =
-      index >= 0 ? list.map((c, i) => (i === index ? meta : c)) : list.concat([meta]);
+    if (prev && index < 0) {
+      // The connection was deleted while this save was in flight: remove any
+      // secrets this save wrote and never resurrect the metadata.
+      await deleteKeyChunks(id, { sshKeyChunks: Math.max(chunkCount, oldChunkCount) });
+      await deleteSecretQuietly(passphraseKey);
+      await deleteSecretQuietly(sshPasswordKey);
+      await deleteSecretQuietly(dbPasswordKey);
+      throw new Error("连接已被删除，保存已取消");
+    }
+    const nextList = index >= 0 ? list.map((c, i) => (i === index ? meta : c)) : list.concat([meta]);
     connectionsStore.Set(nextList);
     return meta;
   }
@@ -1810,7 +1860,13 @@ module.exports = plugin.defineApp((ctx) => {
         bump(true);
       } else if (kind === "watchDirectory") {
         const dir = String(p.directory || "").trim();
-        if (dir) watchedDirs.add(dir);
+        if (dir) {
+          if (!watchedDirs.has(dir) && watchedDirs.size >= 32) {
+            const oldest = Array.from(watchedDirs)[0];
+            if (oldest) watchedDirs.delete(oldest);
+          }
+          watchedDirs.add(dir);
+        }
       } else if (kind === "clearNotice") {
         notice = null;
         bump(true);
@@ -1855,47 +1911,55 @@ module.exports = plugin.defineApp((ctx) => {
     return unwrapRpc(res);
   }
 
-  async function pollOnce() {
-    if (disposed || polling) return;
-    polling = true;
-    try {
-      const running = Array.from(jobs.keys());
-      const connected = [];
-      for (const conn of readConnections()) {
-        const rt = runtime.get(conn.id);
-        if (rt && rt.status === "connected") connected.push(conn.id);
-      }
-      const input = { clientId, running, connected };
-      const targets = [null].concat(Array.from(watchedDirs));
-      for (const dir of targets) {
-        if (disposed) break;
-        try {
-          const out = await rpcCall("poll", input, dir);
-          if (!out || typeof out !== "object") continue;
-          const requests = Array.isArray(out.requests) ? out.requests : [];
-          for (const req of requests) {
-            if (!req || !req.id) continue;
-            try {
-              handleIncomingRequest(req, dir);
-            } catch (e) {
-              logError("[remote-ops] handle request failed: " + errorText(e));
-            }
-          }
-          const cancelled = Array.isArray(out.cancelled) ? out.cancelled : [];
-          for (const jobId of cancelled) cancelJob(String(jobId), "已取消");
-        } catch (e) {
-          const target = String(dir || "<default>");
-          const msg = errorText(e);
-          const signature = target + "|" + msg;
-          if (!rpcErrorsLogged.has(signature)) {
-            rpcErrorsLogged.add(signature);
-            logWarn("[remote-ops] poll RPC failed (" + target + "): " + msg);
+  function buildPollInput() {
+    const running = Array.from(jobs.keys());
+    const connected = [];
+    for (const conn of readConnections()) {
+      const rt = runtime.get(conn.id);
+      if (rt && rt.status === "connected") connected.push(conn.id);
+    }
+    return { clientId, running, connected };
+  }
+
+  function pollTarget(dir) {
+    if (disposed) return;
+    const targetKey = dir === null || dir === undefined ? "<default>" : String(dir);
+    if (pollInflight.has(targetKey)) return;
+    pollInflight.add(targetKey);
+    const input = buildPollInput();
+    const cleanup = () => {
+      pollInflight.delete(targetKey);
+    };
+    rpcCall("poll", input, dir)
+      .then((out) => {
+        if (disposed || !out || typeof out !== "object") return;
+        const requests = Array.isArray(out.requests) ? out.requests : [];
+        for (const req of requests) {
+          if (!req || !req.id) continue;
+          try {
+            handleIncomingRequest(req, dir);
+          } catch (e) {
+            logError("[remote-ops] handle request failed: " + errorText(e));
           }
         }
-      }
-    } finally {
-      polling = false;
-    }
+        const cancelled = Array.isArray(out.cancelled) ? out.cancelled : [];
+        for (const jobId of cancelled) cancelJob(String(jobId), "已取消");
+      })
+      .then(cleanup, (e) => {
+        cleanup();
+        const msg = errorText(e);
+        const signature = targetKey + "|" + msg;
+        if (!rpcErrorsLogged.has(signature)) {
+          rpcErrorsLogged.add(signature);
+          logWarn("[remote-ops] poll RPC failed (" + targetKey + "): " + msg);
+        }
+      });
+  }
+
+  function pollAll() {
+    if (disposed) return;
+    const targets = [null].concat(Array.from(watchedDirs));
+    for (const dir of targets) pollTarget(dir);
   }
 
   // --------------------------------------------------------------- cleanup
@@ -1938,7 +2002,7 @@ module.exports = plugin.defineApp((ctx) => {
     while (!disposed) {
       await task.wait(POLL_INTERVAL_SEC);
       if (disposed) break;
-      await pollOnce();
+      pollAll();
     }
   });
 

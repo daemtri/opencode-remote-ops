@@ -14,6 +14,7 @@ const GLOBAL_ACTIONS = new Set(["list_connections"]);
 export const UNCONNECTED_GRACE_MS = 2500;
 
 export function createJobStore() {
+  const storeToken = Math.random().toString(36).slice(2, 8);
   let counter = 0;
   /** @type {Map<string, any>} */
   const pending = new Map();
@@ -23,7 +24,7 @@ export function createJobStore() {
   function add(input) {
     const action = input && input.action;
     if (!ACTIONS.has(action)) throw new Error(`Unsupported job action: ${String(action)}`);
-    const id = `job-${Date.now().toString(36)}-${++counter}`;
+    const id = `job-${Date.now().toString(36)}-${storeToken}-${++counter}`;
     let resolve;
     let reject;
     const promise = new Promise((res, rej) => {

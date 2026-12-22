@@ -427,10 +427,13 @@ test("window reports its routed directory to the app half without the panel bein
   const host = startWindow(null, { route: { kind: "draft", directory: "/ws/route-a" } });
   try {
     await flush();
-    assert.ok(
-      host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/route-a"),
-      JSON.stringify(host.requests)
-    );
+    const countRouteA = () =>
+      host.requests.filter((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/route-a").length;
+    assert.ok(countRouteA() > 0, JSON.stringify(host.requests));
+    const firstCount = countRouteA();
+    host.setSnapshot(makeSnapshot(host, {}));
+    await flush();
+    assert.equal(countRouteA(), firstCount);
     host.setRoute({ kind: "session", directory: "/ws/route-b" });
     await flush();
     assert.ok(host.requests.some((r) => r.kind === "watchDirectory" && r.payload.directory === "/ws/route-b"));

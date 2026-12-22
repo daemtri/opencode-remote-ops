@@ -1,12 +1,18 @@
 // Metadata queries used by the db_schema tool (CommonJS mirror of
 // src/lib/schema-sql.js for the GUI runtime).
 
-function escapeLiteral(value) {
-  return String(value ?? "").replace(/'/g, "''");
+function escapeLiteral(value, backslashEscapes) {
+  let text = String(value ?? "");
+  if (backslashEscapes) text = text.replace(/\\/g, "\\\\");
+  return text.replace(/'/g, "''");
 }
 
 function buildSchemaSql(kind, table) {
-  const tableName = String(table ?? "").trim();
+  const rawTable = String(table ?? "");
+  if (/[\x00-\x1f\x7f]/.test(rawTable)) {
+    throw new Error("表名不能包含控制字符");
+  }
+  const tableName = rawTable.trim();
 
   if (kind === "mysql") {
     if (!tableName) {
@@ -20,7 +26,7 @@ function buildSchemaSql(kind, table) {
     return (
       "SELECT column_name, column_type, is_nullable, column_default, column_key, extra, column_comment " +
       "FROM information_schema.columns " +
-      `WHERE table_schema = DATABASE() AND table_name = '${escapeLiteral(tableName)}' ` +
+      `WHERE table_schema = DATABASE() AND table_name = '${escapeLiteral(tableName, true)}' ` +
       "ORDER BY ordinal_position LIMIT 500"
     );
   }
@@ -37,7 +43,7 @@ function buildSchemaSql(kind, table) {
     return (
       "SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default " +
       "FROM information_schema.columns " +
-      `WHERE table_name = '${escapeLiteral(tableName)}' ` +
+      `WHERE table_name = '${escapeLiteral(tableName, false)}' ` +
       "AND table_schema NOT IN ('pg_catalog', 'information_schema') " +
       "ORDER BY table_schema, ordinal_position LIMIT 500"
     );

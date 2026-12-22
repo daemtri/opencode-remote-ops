@@ -7,7 +7,7 @@ import { parseMysqlBatch as serverParseMysql, parsePsqlCsv as serverParsePsql } 
 
 test("gui buildSchemaSql matches the server implementation", () => {
   for (const kind of ["mysql", "postgres"]) {
-    for (const table of [undefined, "", "users", "it's"]) {
+    for (const table of [undefined, "", "users", "it's", "x\\'; DROP TABLE t; -- "]) {
       assert.equal(guiSchema.buildSchemaSql(kind, table), serverBuildSchemaSql(kind, table));
     }
   }

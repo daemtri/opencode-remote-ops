@@ -232,6 +232,7 @@ function createHost(options = {}) {
     async SetAsync(key, value) {
       host.secretCalls.push(["set", key, value]);
       if (!host.secretsAvailable || host.secretsSetFail) return false;
+      if (host.secretsShouldFail && host.secretsShouldFail(key)) return false;
       if (Buffer.byteLength(String(value), "utf8") > 2560) return false;
       host.secrets.set(key, String(value));
       return true;
@@ -355,6 +356,10 @@ function createHost(options = {}) {
       if (rpcId !== "remoteops") throw new Error("unexpected rpc " + rpcId);
       if (method === "poll") {
         host.rpc.pollCalls.push({ input: clone(input), options: clone(opts) || null });
+        const dir = opts && opts.directory;
+        if (dir && host.slowPollDirs && host.slowPollDirs[dir]) {
+          await new Promise((resolve) => setTimeout(resolve, host.slowPollDirs[dir]));
+        }
         const requests = host.rpc.incoming.splice(0, host.rpc.incoming.length);
         const cancelled = [];
         if (Array.isArray(input && input.running)) {
@@ -519,6 +524,66 @@ test("saveConnection validates, chunks secrets, edits with blank secrets and del
     await waitFor(() => host.latest.connections.length === 0);
     await waitFor(() => host.secrets.size === 0);
     assert.equal(host.latest.auditCount, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("a failed secret write while editing restores the previous credentials", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host, { sshPassphrase: "keypass" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const key = host.secrets.get("conn." + conn.id + ".sshKey");
+    const passphrase = host.secrets.get("conn." + conn.id + ".sshPassphrase");
+    assert.equal(key, SHORT_KEY);
+    assert.equal(passphrase, "keypass");
+
+    host.secretsShouldFail = (secretKey) => secretKey === "conn." + conn.id + ".sshPassword";
+    host.latest.request("saveConnection", {
+      id: conn.id,
+      name: "prod",
+      kind: "ssh",
+      readOnly: false,
+      host: "10.0.0.5",
+      port: "22",
+      username: "deploy",
+      auth: "password",
+      sshKey: "",
+      sshPassphrase: "",
+      sshPassword: "new-password",
+    });
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    const still = host.latest.connections[0];
+    assert.equal(still.auth, "key");
+    assert.equal(still.sshKeyChunks, 1);
+    assert.equal(host.secrets.get("conn." + conn.id + ".sshKey"), key);
+    assert.equal(host.secrets.get("conn." + conn.id + ".sshPassphrase"), passphrase);
+    assert.equal(host.secrets.has("conn." + conn.id + ".sshPassword"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("saving an edit after a concurrent deletion does not resurrect the connection", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("saveConnection", {
+      ...sshPayload(host),
+      id: conn.id,
+      name: "edited-after-delete",
+      sshKey: "",
+    });
+    host.latest.request("deleteConnection", { id: conn.id });
+    await waitFor(() => host.latest.connections.length === 0);
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(host.latest.connections.length, 0);
+    await waitFor(() => host.secrets.size === 0);
   } finally {
     cleanupHost(host);
   }
@@ -996,6 +1061,22 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
     const broken = host.latest.connections.find((x) => x.id === db.id);
     assert.match(broken.error, /SSH 隧道已断开/);
     await waitFor(() => !Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("a slow poll target does not block polling other directories", async () => {
+  const host = start();
+  try {
+    host.slowPollDirs = { "/ws/slow": 400 };
+    host.latest.request("watchDirectory", { directory: "/ws/slow" });
+    host.latest.request("watchDirectory", { directory: "/ws/fast" });
+    await waitFor(() => host.rpc.pollCalls.some((c) => c.options && c.options.directory === "/ws/slow"));
+    await waitFor(
+      () => host.rpc.pollCalls.some((c) => c.options && c.options.directory === "/ws/fast"),
+      150
+    );
   } finally {
     cleanupHost(host);
   }

@@ -20,6 +20,15 @@ test("buildSchemaSql escapes quotes in table names", () => {
   assert.equal((sql.match(/DROP TABLE/g) || []).length, 1);
 });
 
+test("buildSchemaSql escapes MySQL backslashes and quotes against injection", () => {
+  const sql = buildSchemaSql("mysql", "x\\'; DROP TABLE t; -- ");
+  const expected = "table_name = 'x" + "\\\\" + "''; DROP TABLE t; --'";
+  assert.ok(sql.includes(expected), sql);
+  assert.equal((sql.match(/DROP TABLE/g) || []).length, 1);
+  assert.throws(() => buildSchemaSql("mysql", "users\nDROP TABLE t"), /控制字符/);
+  assert.throws(() => buildSchemaSql("postgres", "users\0"), /控制字符/);
+});
+
 test("buildSchemaSql rejects unsupported kinds", () => {
   assert.throws(() => buildSchemaSql("oracle", ""), /unsupported/i);
 });
