@@ -1332,7 +1332,9 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildToolbar(view, snap, allOps) {
     const connOptions = [{ value: "", label: "全部连接" }];
     for (const c of snap.connections || []) {
-      connOptions.push({ value: c.id, label: c.name || c.id });
+      const base = c.name || c.id;
+      const kind = KIND_LABEL[c.kind] || c.kind || "";
+      connOptions.push({ value: c.id, label: kind ? base + " · " + kind : base });
     }
     if (filterConnection && !connOptions.some((o) => o.value === filterConnection)) {
       connOptions.push({ value: filterConnection, label: "已删除的连接" });

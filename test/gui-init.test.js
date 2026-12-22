@@ -818,6 +818,31 @@ test("manager shows app-half notices and secrets warnings in place", async () =>
   }
 });
 
+test("connection filter labels include the connection type for duplicate names", async () => {
+  const host = startWindow({
+    connections: [
+      { ...sshConnection, id: "c-ssh", name: "信汇" },
+      { ...dbConnection, id: "c-db", name: "信汇" },
+    ],
+    operations: [makeOperation({ connectionId: "c-ssh", connectionName: "信汇" })],
+  });
+  try {
+    const tree = host.panel.render(view, panelProps);
+    const filter = findByKey(tree, "ops-filter-conn");
+    assert.ok(filter);
+    assert.deepEqual(
+      filter.props.options.map((o) => ({ value: o.value, label: o.label })),
+      [
+        { value: "", label: "全部连接" },
+        { value: "c-ssh", label: "信汇 · SSH" },
+        { value: "c-db", label: "信汇 · MySQL" },
+      ]
+    );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("panel streams operations: expand, filter, only-write, clear and reset", async () => {
   const operations = [
     makeOperation(),
