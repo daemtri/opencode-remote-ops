@@ -529,11 +529,15 @@ test("connection manager dialog lists connections and keeps edit/delete out of t
     const dialog = host.dialogs["remote-ops-connections"];
     let dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "连接管理"));
+    assert.equal(findByText(dialogTree, "AI 调用工具时自动连接"), null);
+    assert.equal(findByText(dialogTree, "写操作每次都要人工确认"), null);
     assert.ok(findByText(dialogTree, "prod-web"));
     assert.ok(findByText(dialogTree, "deploy@10.0.0.5:22"));
-    assert.ok(findByText(dialogTree, "未连接（AI 操作时自动连接）"));
+    assert.ok(findByText(dialogTree, "未连接"));
+    assert.equal(findByText(dialogTree, "AI 操作时自动连接"), null);
     assert.ok(findByText(dialogTree, "app-db"));
-    assert.ok(findByText(dialogTree, "已连接，可供 AI 操作"));
+    assert.ok(findByText(dialogTree, "已连接"));
+    assert.equal(findByText(dialogTree, "可供 AI 操作"), null);
     assert.ok(findByKey(dialogTree, "c2-readonly"));
     assert.ok(findByText(dialogTree, "2 个连接"));
 
@@ -789,7 +793,8 @@ test("database form exposes driver choice, builtin/client status and optional My
       driverSelect.props.options.map((o) => o.value),
       ["auto", "builtin", "cli"]
     );
-    assert.ok(findByText(dialogTree, "内置驱动：可用（Bun.SQL）"));
+    assert.ok(findByText(dialogTree, "内置驱动：可用"));
+    assert.equal(findByText(dialogTree, "Bun.SQL"), null);
     assert.ok(findByText(dialogTree, "未检测到 mysql.exe"));
     const installButton = findByKey(dialogTree, "form-install-client");
     assert.ok(installButton);
@@ -857,7 +862,7 @@ test("database form exposes driver choice, builtin/client status and optional My
       })
     );
     dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "已安装（插件托管）"));
+    assert.ok(findByText(dialogTree, "（已安装）"));
     assert.equal(findByKey(dialogTree, "form-install-client"), null);
 
     // PostgreSQL form has no one-click install button and shows psql status.

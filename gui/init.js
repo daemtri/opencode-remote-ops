@@ -543,11 +543,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
         ui.col({ key: "form-readonly-text", gap: 1, grow: 1, minW: 0 }, [
           ui.text("只读连接", { size: 12, weight: "medium", color: "text-base" }),
-          ui.text("只读连接会直接拒绝所有写操作（不弹确认）", {
-            size: 11,
-            color: "text-weaker",
-            wrap: true,
-          }),
+          ui.text("禁止写操作", { size: 11, color: "text-weaker", wrap: true }),
         ]),
       ])
     );
@@ -751,11 +747,6 @@ module.exports = plugin.defineWindow((ctx) => {
               rev.Fire();
             }),
           }),
-          ui.text("通过 SSH 连接转发到数据库主机；使用时若该 SSH 连接未连接会自动连接。", {
-            size: 11,
-            color: "text-weaker",
-            wrap: true,
-          }),
         ])
       );
 
@@ -777,10 +768,6 @@ module.exports = plugin.defineWindow((ctx) => {
               rev.Fire();
             }),
           }),
-          ui.text(
-            "自动：本地 OpenCode server 支持 Bun.SQL 时优先内置驱动，否则使用系统客户端；写入开始后不会自动换引擎重试。",
-            { size: 11, color: "text-weaker", wrap: true }
-          ),
         ])
       );
 
@@ -797,8 +784,8 @@ module.exports = plugin.defineWindow((ctx) => {
       const builtinText =
         driversSnap.checked === true
           ? builtinAvailable
-            ? "内置驱动：可用（Bun.SQL）"
-            : "内置驱动：不可用（自动时回退系统客户端）"
+            ? "内置驱动：可用"
+            : "内置驱动：不可用"
           : "内置驱动：检测中…";
       const phaseText = {
         downloading: "正在下载 " + toolName + " 客户端…",
@@ -810,10 +797,13 @@ module.exports = plugin.defineWindow((ctx) => {
       if (client.installing === true) {
         clientText = phaseText[client.phase] || "正在安装 " + toolName + " 客户端…";
       } else if (client.available === true && client.source === "managed") {
-        clientText = "系统客户端：已安装（插件托管） " + toolName + (client.version ? " " + client.version : "");
-      } else if (client.available === true && client.source === "system") {
         clientText =
-          "系统客户端：已检测到 " + programName + (client.version ? " " + client.version : "");
+          "系统客户端：" +
+          programName +
+          (client.version ? " " + client.version : "") +
+          "（已安装）";
+      } else if (client.available === true && client.source === "system") {
+        clientText = "系统客户端：" + programName + (client.version ? " " + client.version : "");
       } else {
         clientText = "系统客户端：未检测到 " + programName;
       }
@@ -848,10 +838,12 @@ module.exports = plugin.defineWindow((ctx) => {
               send("installClient", { tool: "mysql" });
             }),
           }),
-          ui.text(
-            "来源：Chocolatey mysql-cli 8.0.26（Oracle MySQL Community，GPLv2），约 3.3MB，仅写入插件数据目录。",
-            { key: "form-client-source", size: 11, color: "text-weaker", wrap: true }
-          )
+          ui.text("Chocolatey mysql-cli 8.0.26 · GPLv2 · 3.3MB", {
+            key: "form-client-source",
+            size: 11,
+            color: "text-weaker",
+            wrap: true,
+          })
         );
       }
       if (client.error) {
@@ -889,12 +881,7 @@ module.exports = plugin.defineWindow((ctx) => {
       : null;
     const isEdit = !!form.editingId;
     return ui.col({ key: "remote-ops-connection-form", w: "full", gap: 0 }, [
-      buildDialogHeader(
-        view,
-        "form",
-        isEdit ? "编辑连接" : "新建连接",
-        isEdit ? "敏感字段留空表示保持原值。" : "凭据只保存在系统钥匙串，AI 拿不到明文。"
-      ),
+      buildDialogHeader(view, "form", isEdit ? "编辑连接" : "新建连接", ""),
       ui.col(
         { key: "form-body", w: "full", px: 16, pt: 12, pb: 8, gap: 12, maxH: 460, scrollY: true },
         buildFormFields(view, snap, editing)
@@ -977,18 +964,22 @@ module.exports = plugin.defineWindow((ctx) => {
       statusLine.push(ui.text("连接中…", { key: c.id + "-status", size: 11, color: "status-warning" }));
     } else if (status === "error") {
       statusLine.push(
-        ui.text(
-          "连接失败" + (c.error ? "：" + c.error : "") + "（下次 AI 操作时会自动重试）",
-          { key: c.id + "-status", size: 11, color: "status-danger", wrap: true, grow: 1, minW: 0 }
-        )
+        ui.text("连接失败" + (c.error ? "：" + c.error : ""), {
+          key: c.id + "-status",
+          size: 11,
+          color: "status-danger",
+          wrap: true,
+          grow: 1,
+          minW: 0,
+        })
       );
     } else if (status === "connected") {
       statusLine.push(
-        ui.text("已连接，可供 AI 操作", { key: c.id + "-status", size: 11, color: "status-success" })
+        ui.text("已连接", { key: c.id + "-status", size: 11, color: "status-success" })
       );
     } else {
       statusLine.push(
-        ui.text("未连接（AI 操作时自动连接）", { key: c.id + "-status", size: 11, color: "text-weaker" })
+        ui.text("未连接", { key: c.id + "-status", size: 11, color: "text-weaker" })
       );
     }
 
@@ -1020,7 +1011,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "conn-empty", w: "full", center: true, gap: 8, py: 24, px: 12 }, [
           ui.icon("server", { size: 22, color: "icon-weaker" }),
           ui.text("还没有连接", { size: 13, weight: "semibold", color: "text-strong" }),
-          ui.text("添加 SSH 或 MySQL / PostgreSQL 连接。AI 调用工具时会自动连接，写操作仍会弹窗确认。", {
+          ui.text("添加 SSH 或 MySQL / PostgreSQL 连接。", {
             size: 11,
             color: "text-weak",
             textAlign: "center",
@@ -1072,18 +1063,13 @@ module.exports = plugin.defineWindow((ctx) => {
     if (manager.mode === "form") return buildConnectionFormView(view, snap);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, [
-      buildDialogHeader(
-        view,
-        "manager",
-        "连接管理",
-        "AI 调用工具时自动连接；写操作每次都要人工确认。"
-      ),
+      buildDialogHeader(view, "manager", "连接管理", ""),
       ui.col(
         { key: "manager-body", w: "full", px: 16, pt: 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
         buildManagerList(view, snap)
       ),
       ui.row({ key: "manager-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
-        ui.text(conns.length + " 个连接 · 凭据只保存在系统钥匙串", {
+        ui.text(conns.length + " 个连接", {
           key: "manager-count",
           size: 11,
           color: "text-weaker",
@@ -1135,10 +1121,11 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
           ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
             ui.text("清空审计记录", { size: 12, weight: "medium", color: "text-base" }),
-            ui.text(
-              "删除 Store 中保存的全部审计条目（当前操作流不受影响）。已保存 " + auditCount + " 条。",
-              { size: 11, color: "text-weaker", wrap: true }
-            ),
+            ui.text("删除全部审计条目（不影响当前操作流）。已保存 " + auditCount + " 条。", {
+              size: 11,
+              color: "text-weaker",
+              wrap: true,
+            }),
           ]),
           ui.button({
             key: "remote-ops-clear-audit",
@@ -1151,7 +1138,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           }),
         ]),
-        ui.text("连接凭据只保存在系统钥匙串；操作流只保存在内存中，重启应用后清空。", {
+        ui.text("操作流仅保存在内存中，重启应用后清空。", {
           key: "settings-note",
           size: 11,
           color: "text-weaker",
@@ -1203,8 +1190,7 @@ module.exports = plugin.defineWindow((ctx) => {
               "」（" +
               kindLabel +
               "）请求执行写操作：\n\n" +
-              (next.summary || "") +
-              "\n\n确认后才会执行；拒绝则不会运行。",
+              (next.summary || ""),
             confirmLabel: "执行",
             cancelLabel: "拒绝",
             destructive: true,
@@ -1251,7 +1237,7 @@ module.exports = plugin.defineWindow((ctx) => {
       try {
         ok = await Dialog.ConfirmAsync({
           title: "清空审计记录？",
-          body: "将删除 Store 中保存的全部审计条目（不影响当前操作流）。",
+          body: "将删除全部审计条目（不影响当前操作流）。",
           confirmLabel: "清空",
           destructive: true,
         });
@@ -1494,7 +1480,7 @@ module.exports = plugin.defineWindow((ctx) => {
       parts.push(
         ui.col({ key: op.id + "-detail", w: "full", gap: 6, px: 10, pb: 10 }, kids([
           op.status === "waiting_confirm"
-            ? ui.text("等待确认：请在弹出的确认框里选择「执行」或「拒绝」。", {
+            ? ui.text("等待确认", {
                 key: op.id + "-confirm-hint",
                 size: 11,
                 color: "status-warning",
@@ -1570,9 +1556,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.icon("terminal", { size: 22, color: "icon-weaker" }),
       ui.text("暂无远程操作", { size: 13, weight: "semibold", color: "text-strong" }),
       ui.text(
-        noConnections
-          ? "先添加一个 SSH 或数据库连接，AI 就可以通过工具执行命令与查询。"
-          : "AI 调用 ssh_exec / db_query / db_schema 时会实时显示在这里。",
+        noConnections ? "添加一个 SSH 或数据库连接。" : "操作记录会显示在这里。",
         { size: 11, color: "text-weaker", textAlign: "center", wrap: true, maxW: 320 }
       ),
       noConnections
