@@ -246,6 +246,33 @@ test("runCommand times out, cancels and returns empty results when closed", asyn
   assert.equal(driver.cancelAll(), 0);
 });
 
+test("runCommand connects the client before sending when connect is available", async () => {
+  const events = [];
+  const client = {
+    closed: false,
+    connected: false,
+    async connect() {
+      events.push("connect");
+      this.connected = true;
+    },
+    async send(command, args) {
+      events.push("send:" + command + ":" + args.join(","));
+      if (!this.connected) throw new Error("Connection is closed and offline queue is disabled");
+      return "PONG";
+    },
+    close() {
+      this.closed = true;
+      events.push("close");
+    },
+  };
+  const driver = createRedisDriver({ clientFactory: () => client });
+  const result = await driver.runCommand({ ...VALID_INPUT, args: ["PING"] });
+  assert.equal(result.error, "");
+  assert.equal(result.resultText, '"PONG"');
+  assert.deepEqual(events, ["connect", "send:PING:", "close"]);
+  assert.equal(client.closed, true);
+});
+
 test("default factory errors when Bun.RedisClient is unavailable", async () => {
   const prevBun = globalThis.Bun;
   delete globalThis.Bun;

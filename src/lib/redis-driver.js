@@ -243,7 +243,10 @@ function createRedisDriver(options = {}) {
       if (!client || typeof client.send !== "function") {
         throw new Error("Redis 驱动客户端无效");
       }
-      sendPromise = client.send(command, commandArgs);
+      sendPromise =
+        typeof client.connect === "function"
+          ? Promise.resolve(client.connect()).then(() => client.send(command, commandArgs))
+          : client.send(command, commandArgs);
     } catch (e) {
       cleanup();
       return emptyResult({ error: redactRedisError(errorMessage(e), password) });
