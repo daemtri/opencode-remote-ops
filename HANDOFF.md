@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**数据库统一由内置驱动（OpenCode server 的 Bun.SQL）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除（134 个测试全绿，15 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
+> 当前阶段：**数据库/Redis 统一由内置驱动（OpenCode server 的 Bun.SQL / Bun.RedisClient）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除。已新增 Redis 连接类型与 `redis_command` 工具（只读白名单、写确认、只读拒绝、SSH 隧道、自动连接、取消/超时、脱敏），共 165 个测试全绿（16 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -29,7 +29,8 @@
 ### 2.1 范围（第一批）
 - SSH 命令执行。
 - MySQL / PostgreSQL：数据库直连，或通过 SSH 隧道（复用某个已配置的 SSH 连接）。
-- 数据库统一由内置驱动执行：MySQL / PostgreSQL 使用 OpenCode server（`opencode-cli.exe` 的 Bun 运行时）自带的 `Bun.SQL`，无需另装 Node/`mysql.exe`/`psql`；不提供系统客户端执行引擎、客户端探测/托管/安装或 `driver` 字段（旧连接的 `driver` 字段读取/保存时忽略并丢弃）。`ssh` 仍为必需（SSH 命令与数据库 SSH 隧道），由桌面侧 OpenSSH 执行。
+- 数据库/Redis 统一由内置驱动执行：MySQL / PostgreSQL 使用 OpenCode server（`opencode-cli.exe` 的 Bun 运行时）自带的 `Bun.SQL`，Redis 使用 `Bun.RedisClient`，无需另装 Node/`mysql.exe`/`psql`/`redis-cli`；不提供系统客户端执行引擎、客户端探测/托管/安装或 `driver` 字段（旧连接的 `driver` 字段读取/保存时忽略并丢弃）。`ssh` 仍为必需（SSH 命令与数据库/Redis SSH 隧道），由桌面侧 OpenSSH 执行。
+- Redis 支持：连接类型 `redis`（主机、端口默认 6379、用户名可选、密码可选、数据库编号默认 0、SSH 隧道）；工具 `redis_command(connectionId, args, timeoutSec?)`；只读白名单命令免确认，其余需确认，只读连接拒绝；拒绝订阅/阻塞/事务命令（`SUBSCRIBE`/`MONITOR`/`BLPOP`/`MULTI` 等及 `XREAD BLOCK`）；结果归一化为 JSON 安全文本并截断；Bun 原生客户端要求 Redis 7.2+，不支持 Sentinel/Cluster/TLS 开关/发布订阅监听。
 - 面板只做连接管理 + 实时操作流，**不做手动执行输入框**。
 
 ### 2.2 安全策略
@@ -63,10 +64,11 @@ D:\Workspace\opencode-remote-ops
 ├─ HANDOFF.md                # 本文档
 ├─ src/
 │  ├─ index.js               # 已实现：server 插件入口（Plugin.define + Rpc.define）
-│  ├─ server.js              # 已实现：4 个工具、RPC poll/finish/driverStatus/dbRun/dbCancel、超时/取消/未认领失败
+│  ├─ server.js              # 已实现：5 个工具、RPC poll/finish/driverStatus/dbRun/dbCancel/redisRun/redisCancel、超时/取消/未认领失败
 │  └─ lib/
 │     ├─ classify.js         # 已实现 + 已测：SSH/SQL 读写分类
-│     ├─ parse.js            # 已实现 + 已测：结果格式化、截断（DB 查询结果来自内置 Bun.SQL 驱动）
+│     ├─ parse.js            # 已实现 + 已测：结果格式化（含 Redis command/result）、截断
+│     ├─ redis-driver.js     # 已实现 + 已测：Bun.RedisClient 短连接、URL、结果归一化、超时/取消/脱敏
 │     ├─ secrets.js          # 已实现 + 已测：chunkSecret / joinSecret（SECRET_CHUNK_SIZE=2000）
 │     ├─ schema-sql.js       # 已实现 + 已测：buildSchemaSql(kind, table)
 │     ├─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
@@ -77,7 +79,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单仅连接字段、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse
-├─ test/                     # 15 个测试文件，node --test 134/134 通过
+├─ test/                     # 16 个测试文件，node --test 165/165 通过
 ├─ docs/superpowers/         # 历史内置驱动设计/计划文档（系统客户端部分已废弃）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
@@ -98,7 +100,7 @@ export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
     editor.add({ name, description, input: { type: "object", properties, required, additionalProperties: false }, execute });
   });
   ```
-  工具名直接用全局名（不加 namespace），四个工具：
+  工具名直接用全局名（不加 namespace），五个工具：
   - `remote_list_connections`：无入参；排队 `list_connections` job，GUI 返回连接的安全元数据（id、name、kind、readOnly、connected、host/db 摘要），让 AI 知道可用连接与是否已连接。
   - `ssh_exec(connectionId, command, timeoutSec?)`：`classifyCommand(command)` 决定 `needsConfirm = !readOnly`。
   - `db_query(connectionId, sql, maxRows?)`：`classifySql(sql)` 决定 `needsConfirm`。
@@ -218,7 +220,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
   - 连接状态机：`disconnected / connecting / connected / error`；SSH 探测（`ssh ... echo` 或 `true`）；DB 探测（`SELECT 1`）；SSH 隧道（`ssh -N -L 127.0.0.1:<localPort>:<dbHost>:<dbPort>`，`keepStdin: true`、`ExitOnForwardFailure=yes`、`ServerAliveInterval=15`）；断开时杀隧道/子进程、关闭 Askpass listener。
   - RPC 轮询循环（`task.spawn` + `task.wait`）：`Server.RpcAsync("remoteops", "poll", { clientId, connected, running }, options?)` → 处理 `requests` / `cancelled`；`Server.OnEvent("rpc.remoteops.", ...)` 可触发立即 poll（可选，先纯轮询 300ms 跑通）。**RPC 返回体待实测**：`Server.RpcAsync` 返回 `ServerResponse { ok, status, json, text, error }`，`json` 可能是 `{ output: ... }` 也可能已解包；写防御性 `unwrapRpc(res)`（见 §4.5）。**location/directory 传参待实测**（见 §6 风险）。
   - 写确认队列：收到 `needsConfirm` 的 job 且连接非只读 → 把待确认项放进 contract 状态快照（`pendingConfirms`），window 弹 `Dialog.ConfirmAsync` 后调用 contract `request("confirm", { jobId, allow })`；拒绝 → `finish` 返回 `{ denied: true, error: "用户拒绝执行" }` 并记审计；只读连接 → 直接 `finish` 报错，不弹确认；等待确认也算 running，收到 cancel 则撤销确认并结束。
-  - 执行 job：SSH 用 `Process.Spawn` 跑 `ssh` 并把 stdout/stderr 流式累积；DB 通过本地 RPC `dbRun` 交给 server 端内置 `Bun.SQL` 执行（取消走 `dbCancel`）；结束拼装结果并 `Server.RpcAsync("remoteops", "finish", { id, result })`；写审计（脱敏、`outputSummary` 仅在设置开启时保存且截断）；更新 contract 快照。
+  - 执行 job：SSH 用 `Process.Spawn` 跑 `ssh` 并把 stdout/stderr 流式累积；DB 通过本地 RPC `dbRun` 交给 server 端内置 `Bun.SQL` 执行（取消走 `dbCancel`）；Redis 通过本地 RPC `redisRun` 交给 `Bun.RedisClient` 执行（取消走 `redisCancel`）；结束拼装结果并 `Server.RpcAsync("remoteops", "finish", { id, result })`；写审计（脱敏、`outputSummary` 仅在设置开启时保存且截断）；更新 contract 快照。
   - 对 window 的契约接口（`Contracts.Provide("remote-ops", api)` + 每次状态变化重新 `Provide` 新快照）：
     - 状态快照对象（`live.Get()`，`live.Changed` 触发刷新）：`{ revision, connections: [...sanitized + runtime status], operations: [...最近运行/历史显示], pendingConfirms: [...], settings, secretsAvailable, error/notice }`
     - `api.request(kind, payload)`：`saveConnection`（含表单明文字段，app 半边负责落 Secrets，编辑时密码/私钥留空表示保持原值）、`deleteConnection`、`connect`、`disconnect`、`confirm`、`clearDisplay`、`updateSettings`、`watchDirectory`（window 汇报当前 `props.directory` 供 RPC 定位）、`clearAudit`、`saveAuditSummary` 等。
@@ -276,7 +278,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - 私钥：`-o IdentitiesOnly=yes -o BatchMode=yes -i <tempKeyPath>`（无口令时）；有口令时不加 `BatchMode=yes`，用 Askpass 回答 passphrase。私钥临时文件：`App.WriteDataFileAsync("remoteops-key-<rand>", keyText, { temp: true })` → 路径 `App.TempDir() + "/" + rel`，用后 `DeleteDataFileAsync(rel, { temp: true })`；POSIX 上先 `Process.RunAsync({ program: "chmod", args: ["600", path] })`（ssh 会拒绝权限过宽的私钥）；Windows 依赖用户 Temp 目录 ACL（需实测 Win32-OpenSSH 是否接受）。
 - 密码：`-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive`，Askpass listener 回答所有 `Secret` 提示；非 Secret 提示（host key yes/no）回 `null`（配合 `accept-new` 不应出现）。
 - 执行：`ssh ... <target> <command>`（args 数组直传，不经 shell；远端 shell 自然会解析命令本身，这是预期）。
-- 隧道：`ssh -N -L 127.0.0.1:<localPort>:<dbHost>:<dbPort> -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 ... <target>`，`keepStdin: true`；本地端口用 `System.FreePort()`；启动后等待 ~500ms 并通过 `SELECT 1` 探测（带重试，最长 ~8s）确认；失败则 kill 并报错。`Exited` 时把连接标记为 error/断开。
+- 隧道：`ssh -N -L 127.0.0.1:<localPort>:<dbHost>:<dbPort> -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 ... <target>`，`keepStdin: true`；本地端口用 `System.FreePort()`；启动后等待 ~500ms 并通过 `SELECT 1`（Redis 用 `PING`）探测（带重试，最长 ~8s）确认；失败则 kill 并报错。`Exited` 时把连接标记为 error/断开。
 - 程序名：`App.Platform === "windows"` → `ssh.exe`，否则 `ssh`（仅 SSH 使用系统 OpenSSH）。
 
 **MySQL / PostgreSQL（内置驱动，唯一执行路径）**
@@ -284,8 +286,15 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - 连接探测/查询经本地 RPC `dbRun` 交给 server 端 `src/lib/db-driver.js`；取消经 `dbCancel`；密码只经 RPC 临时传递并脱敏。
 - 不再调用 `mysql.exe` / `psql`，不探测/托管/下载客户端，不在 Store 保存 `driver` 字段。
 
+**Redis（内置 `Bun.RedisClient`，唯一执行路径）**
+- GUI 通过 `driverStatus.redis` + `sameMachine` 检查；不可用报「内置 Redis 驱动不可用」。连接探测/命令经本地 RPC `redisRun` 交给 `src/lib/redis-driver.js`，取消经 `redisCancel`；密码可选且只经 RPC 临时传递。
+- 每个探测/命令新建客户端并显式 `connect()`，设置 `connectionTimeout = timeoutSec * 1000`、`autoReconnect:false`、`enableOfflineQueue:false`、`enableAutoPipelining:false`；成功/错误/超时/取消后关闭。
+- `redis_command(connectionId, args, timeoutSec?)`：`args` 为命令+参数数组；`classifyRedisCommand` 只读白名单免确认，其余需确认，只读连接拒绝；订阅/阻塞/事务命令与 `XREAD BLOCK` 拒绝。
+- 结果归一化为 JSON 安全文本（nil→`(nil)`，BigInt/二进制/Map/Set 转换），驱动限制 256K 字符、工具输出 64KB；错误脱敏。
+- 连接参数：`dbHost/dbPort`（默认 6379）、可选 `dbUser`、可选 `dbPassword`、`dbName` 保存数据库编号（默认 `"0"`）、`sshTunnel`；Bun 原生客户端要求 Redis 7.2+，不支持 Sentinel/Cluster/TLS 开关/发布订阅监听。
+
 **DB 结果**：server 端 `Bun.SQL` 结果归一化为 `{ columns, rows, affectedRows, truncated? }` 回传 GUI；server `formatDbResult` 输出文本并截断（`maxChars=65536`、`maxRows=200`）。
-**退出/失败**：SSH 的 `ProcessExit { code?, error?, timedOut, killed }`；`exit.error` 表示 `ssh` 缺失/启动失败 → 明确提示未找到 ssh 客户端。`timedOut` → `timedOut: true`；取消用 `Handle.Kill()` 或 `dbCancel`。
+**退出/失败**：SSH 的 `ProcessExit { code?, error?, timedOut, killed }`；`exit.error` 表示 `ssh` 缺失/启动失败 → 明确提示未找到 ssh 客户端。`timedOut` → `timedOut: true`；取消用 `Handle.Kill()`、`dbCancel` 或 `redisCancel`。
 **清理**：无论成功失败都删除临时私钥文件、关闭 Askpass listener。
 
 ### 3.7 读写分类（已实现，`src/lib/classify.js`）
@@ -293,6 +302,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - 只读 SSH 白名单 + 特例：`ls/cat/head/grep/rg/wc/stat/file/du/df/pwd/whoami/id/uname/hostname/uptime/date/free/ps/ss/netstat/ifconfig/lsof/lsblk/env/printenv/echo/which/whereis`；`tail`（拒绝 `-f/-F/--follow`）；`find`（拒绝 `-delete/-exec/-execdir/-ok/-okdir/-fprint* /-fls`）；`systemctl` 只读子命令；`journalctl`（拒绝 vacuum/rotate/flush 等）；`docker`（ps/images/logs/inspect/version/info/stats --no-stream 及分组只读子命令）；`kubectl` 只读子命令；`git`（status/log/diff/show/rev-parse/describe/blame/shortlog/ls-files/ls-tree/cat-file/grep；`branch`/`remote`/`tag`/`config` 特判）；`crontab -l`；`ip` 只读查询；`service X status`。
 - 含 shell 元字符 `; & < > \n \r \` $( ||` → 非只读；管道 `|` 要求每一段都只读（注意：`|` 被排除在 SHELL_META 外，逐段判断；`|&` 会因 `&` 触发非只读）。
 - SQL：按顶层分号切分（处理单/双/反引号、`--`、`#`、`/* */`、PostgreSQL `$tag$...$tag$`）；每条必须首关键字是 `select/show/describe/desc/explain/with`（另有 `table/values` 在集合里，待确认是否要收紧）；`EXPLAIN ANALYZE`、`INTO`、`FOR UPDATE/SHARE`、`LOCK IN SHARE MODE`、`nextval/setval(`、`WITH` 中出现写关键字 → 非只读；`SELECT 'insert into x'`、注释里的写关键字不算。
+- Redis：`classifyRedisCommand(args)` 白名单（GET/HGETALL/SCAN/INFO/PING 等）只读，其余写/敏感；订阅/阻塞/事务命令及 `XREAD BLOCK` 直接拒绝。
 - 这些只用于决定 `needsConfirm`（server 端）；只读连接由 GUI 根据连接的 `readOnly` 拦截所有非只读作业。
 
 ---
@@ -378,16 +388,16 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `src/lib/schema-sql.js` | `buildSchemaSql(kind, table)`（mysql/postgres，单引号转义） | ✅ 测试通过 |
 | `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=2500`，支持 `ssh_exec/db_query/db_schema/list_connections`；list_connections 为全局动作；未认领取消不残留 | ✅ 测试通过 |
 | `src/lib/db-driver.js` | 内置驱动（`Bun.SQL` 隔离模块）：URL 编码、结果归一化、超时/取消/竞态、错误脱敏、注入 `sqlFactory` 供 Node 测试 | ✅ 测试通过 |
-| `src/server.js` | 4 个工具 + RPC poll/finish/driverStatus/dbRun/dbCancel、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup（取消活跃内置查询） | ✅ 测试通过 |
+| `src/server.js` | 5 个工具 + RPC poll/finish/driverStatus/dbRun/dbCancel/redisRun/redisCancel、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup（取消活跃内置查询/Redis 命令） | ✅ 测试通过 |
 | `src/index.js` | server 插件入口（`@opencode/plugin`） | ✅ 实测加载 |
 | `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities process/secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands（SSH 参数与连接校验，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
-| `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置驱动同机检查、driverStatus 探测、内置 `dbRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
-| `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（仅连接字段，无驱动/客户端控件）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
-| `test/*.test.js` | 15 个文件 134 个测试 | ✅ 全部通过（`node --test`） |
+| `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置驱动同机检查、driverStatus 探测、内置 `dbRun`/`redisRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
+| `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（SSH/MySQL/PostgreSQL/Redis，仅连接字段，无驱动/客户端控件）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
+| `test/*.test.js` | 16 个文件 165 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 134 / pass 134 / fail 0`（2026-12-23）。
+**最近一次测试结果**：`tests 165 / pass 165 / fail 0`（2026-12-23）。
 
 **Git**：master 分支已合并 MVP 并推送到私有仓库；后续变更记录见 git log。
 
