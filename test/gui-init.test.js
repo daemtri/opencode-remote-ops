@@ -89,6 +89,9 @@ const mockUi = {
   loader(props) {
     return makeUiNode("loader", props, []);
   },
+  progressBar(props) {
+    return makeUiNode("progressBar", props, []);
+  },
   badge(props) {
     return makeUiNode("badge", props, []);
   },
@@ -1072,6 +1075,50 @@ test("panel streams operations: expand, filter, only-write, clear and reset", as
       host.requests.some((r) => r.kind === "connect" || r.kind === "disconnect"),
       false
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation row shows upload and download progress while running", async () => {
+  const host = startWindow({
+    connections: [{ ...sshConnection, status: "connected", connected: true }],
+    operations: [
+      makeOperation({
+        id: "job-up",
+        tool: "ssh_upload",
+        summary: "ssh upload /ws/a.bin -> /srv/a.bin",
+        readOnly: false,
+        write: true,
+        needsConfirm: true,
+        status: "running",
+        exitCode: null,
+        output: "",
+        progress: { transferred: 512, total: 1024 },
+      }),
+      makeOperation({
+        id: "job-down",
+        tool: "ssh_download",
+        summary: "ssh download /srv/b.bin -> /ws/b.bin",
+        status: "running",
+        exitCode: null,
+        output: "",
+        progress: { transferred: 0, total: 0 },
+      }),
+    ],
+  });
+  try {
+    const tree = host.panel.render(view, panelProps);
+    const upBar = findByKey(tree, "job-up-progress-bar");
+    assert.ok(upBar);
+    assert.equal(upBar.props.value, 50);
+    assert.equal(upBar.props.max, 100);
+    assert.equal(upBar.props.indeterminate, false);
+    assert.ok(findByText(tree, "上传中 512 B / 1.0 KB (50%)"));
+    const downBar = findByKey(tree, "job-down-progress-bar");
+    assert.ok(downBar);
+    assert.equal(downBar.props.indeterminate, true);
+    assert.ok(findByText(tree, "下载中"));
   } finally {
     cleanupWindow(host);
   }

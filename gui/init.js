@@ -244,6 +244,19 @@ module.exports = plugin.defineWindow((ctx) => {
     return minutes + "m" + seconds + "s";
   }
 
+  function formatBytes(value) {
+    const n = Math.max(0, Number(value) || 0);
+    if (n < 1024) return Math.round(n) + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let v = n;
+    let i = -1;
+    do {
+      v /= 1024;
+      i += 1;
+    } while (v >= 1024 && i < units.length - 1);
+    return (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i];
+  }
+
   function connectionStatusColor(status) {
     if (status === "connected") return "status-success";
     if (status === "connecting") return "status-warning";
@@ -1924,6 +1937,51 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Only the header toggles the row, so selecting text in the output below
     // never collapses it.
+    const headRows = [
+      ui.row({ key: op.id + "-head", w: "full", gap: 6, align: "center", minW: 0 }, head),
+      ui.row({ key: op.id + "-meta", w: "full", gap: 6, align: "center", wrap: true }, meta),
+    ];
+    const isTransfer = op.tool === "ssh_upload" || op.tool === "ssh_download";
+    if (isTransfer && op.status === "running") {
+      const progress = op.progress || { transferred: 0, total: 0 };
+      const transferred = Math.max(0, Number(progress.transferred) || 0);
+      const total = Math.max(0, Number(progress.total) || 0);
+      const percent =
+        total > 0 ? Math.max(0, Math.min(100, Math.floor((transferred / total) * 100))) : 0;
+      const label = t(op.tool === "ssh_upload" ? "op.uploading" : "op.downloading");
+      const detail =
+        total > 0
+          ? label +
+            " " +
+            formatBytes(transferred) +
+            " / " +
+            formatBytes(total) +
+            " (" +
+            percent +
+            "%)"
+          : label;
+      headRows.push(
+        ui.col({ key: op.id + "-progress", w: "full", gap: 4 }, [
+          ui.text(detail, {
+            key: op.id + "-progress-text",
+            size: 10,
+            color: "text-weak",
+            mono: true,
+            tabular: true,
+          }),
+          ui.progressBar({
+            key: op.id + "-progress-bar",
+            w: "full",
+            h: 4,
+            value: total > 0 ? percent : undefined,
+            max: 100,
+            indeterminate: total <= 0,
+            tone: "accent",
+            label: detail,
+          }),
+        ])
+      );
+    }
     const headCol = ui.col(
       {
         key: op.id + "-toggle",
@@ -1938,10 +1996,7 @@ module.exports = plugin.defineWindow((ctx) => {
           rev.Fire();
         }),
       },
-      [
-        ui.row({ key: op.id + "-head", w: "full", gap: 6, align: "center", minW: 0 }, head),
-        ui.row({ key: op.id + "-meta", w: "full", gap: 6, align: "center", wrap: true }, meta),
-      ]
+      headRows
     );
 
     const parts = [headCol];

@@ -93,6 +93,7 @@ export function createSshDriver(options = {}) {
   const createServer =
     options.createServer || ((listener) => net.createServer(listener));
   const active = new Map();
+  const activeTransfers = new Map();
   const tunnels = new Map();
   let tunnelSeq = 0;
 
@@ -260,27 +261,61 @@ export function createSshDriver(options = {}) {
 
   async function transfer(input) {
     const direction = String(input.direction || "");
-    return withClient(input, (client, finish) => {
-      client.sftp((error, sftp) => {
-        if (error) {
-          finish({ error: errorMessage(error) });
-          return;
-        }
-        const done = (transferError) => {
-          if (transferError) finish({ error: errorMessage(transferError) });
-          else finish({ error: "" });
-        };
-        try {
-          if (direction === "upload") {
-            sftp.fastPut(String(input.localPath || ""), String(input.remotePath || ""), done);
-          } else {
-            sftp.fastGet(String(input.remotePath || ""), String(input.localPath || ""), done);
+    const requestId = String(input.requestId || "");
+    if (requestId) {
+      activeTransfers.set(requestId, { transferred: 0, total: 0 });
+    }
+    try {
+      return await withClient(input, (client, finish) => {
+        client.sftp((error, sftp) => {
+          if (error) {
+            finish({ error: errorMessage(error) });
+            return;
           }
-        } catch (e) {
-          finish({ error: errorMessage(e) });
-        }
+          const done = (transferError) => {
+            if (transferError) finish({ error: errorMessage(transferError) });
+            else finish({ error: "" });
+          };
+          const options = {
+            step: (transferred, _chunk, total) => {
+              if (!requestId) return;
+              const entry = activeTransfers.get(requestId);
+              if (!entry) return;
+              entry.transferred = Math.max(0, Number(transferred) || 0);
+              entry.total = Math.max(0, Number(total) || 0);
+            },
+          };
+          try {
+            if (direction === "upload") {
+              sftp.fastPut(
+                String(input.localPath || ""),
+                String(input.remotePath || ""),
+                options,
+                done
+              );
+            } else {
+              sftp.fastGet(
+                String(input.remotePath || ""),
+                String(input.localPath || ""),
+                options,
+                done
+              );
+            }
+          } catch (e) {
+            finish({ error: errorMessage(e) });
+          }
+        });
       });
-    });
+    } finally {
+      if (requestId) activeTransfers.delete(requestId);
+    }
+  }
+
+  function transferProgress(requestId) {
+    const id = String(requestId || "");
+    const entry = activeTransfers.get(id);
+    if (!entry) return { ok: false, transferred: 0, total: 0 };
+    return { ok: true, transferred: entry.transferred, total: entry.total };
   }
 
   function cancelAction(requestId) {
@@ -483,6 +518,7 @@ export function createSshDriver(options = {}) {
     probe,
     exec,
     transfer,
+    transferProgress,
     tunnelStart,
     tunnelStop,
     tunnelStatus,

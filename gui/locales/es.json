@@ -261,5 +261,7 @@
   "errors.testSubmitFailed": "No se pudo iniciar la prueba de conexión",
   "common.copyCommand": "Copiar comando",
   "op.menuLabel": "Menú de operación",
-  "common.copyOutput": "Copiar salida"
+  "common.copyOutput": "Copiar salida",
+  "op.uploading": "Subiendo",
+  "op.downloading": "Descargando"
 }

@@ -184,7 +184,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (258 Tests, 19 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (261 Tests, 19 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `258/258` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `261/261` Tests.
 
 ```bash
 node --check src/server.js

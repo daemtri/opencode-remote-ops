@@ -261,5 +261,7 @@
   "errors.testSubmitFailed": "接続テストを開始できませんでした",
   "common.copyCommand": "コマンドをコピー",
   "op.menuLabel": "操作メニュー",
-  "common.copyOutput": "出力をコピー"
+  "common.copyOutput": "出力をコピー",
+  "op.uploading": "アップロード中",
+  "op.downloading": "ダウンロード中"
 }

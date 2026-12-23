@@ -390,6 +390,12 @@ module.exports = plugin.defineApp((ctx) => {
         tool: op.tool,
         summary: op.summary,
         command: op.command || op.summary || "",
+        progress: op.progress
+          ? {
+              transferred: Math.max(0, Number(op.progress.transferred) || 0),
+              total: Math.max(0, Number(op.progress.total) || 0),
+            }
+          : null,
         readOnly: op.readOnly === true,
         write: op.write === true,
         needsConfirm: op.needsConfirm === true,
@@ -1667,6 +1673,7 @@ module.exports = plugin.defineApp((ctx) => {
       error: "",
       stdout: "",
       stderr: "",
+      progress: null,
     };
     opsList.unshift(op);
     if (opsList.length > MAX_OPERATIONS) opsList = opsList.slice(0, MAX_OPERATIONS);
@@ -2296,6 +2303,31 @@ module.exports = plugin.defineApp((ctx) => {
     const requestId = "ssh-" + job.id + "-" + safeRandomId().slice(0, 8);
     job.builtinRequestId = requestId;
     job.builtinKind = "ssh";
+    op.progress = { transferred: 0, total: 0 };
+    bump(true);
+    const progress = { stopped: false };
+    (async () => {
+      while (!progress.stopped) {
+        await task.wait(0.15);
+        if (progress.stopped || disposed) break;
+        let p = null;
+        try {
+          p = await rpcCall("sshTransferProgress", { requestId }, null, 5);
+        } catch (e) {
+          p = null;
+        }
+        if (progress.stopped || disposed) break;
+        if (p && p.ok === true) {
+          const transferred = Math.max(0, Number(p.transferred) || 0);
+          const total = Math.max(0, Number(p.total) || 0);
+          const prev = op.progress;
+          if (!prev || prev.transferred !== transferred || prev.total !== total) {
+            op.progress = { transferred, total };
+            bump(true);
+          }
+        }
+      }
+    })();
     let res;
     try {
       res = await rpcCall(
@@ -2313,6 +2345,7 @@ module.exports = plugin.defineApp((ctx) => {
         timeoutSec + 30
       );
     } catch (e) {
+      progress.stopped = true;
       if (job.cancelRequested) {
         await finalizeCancelled(job);
       } else {
@@ -2320,6 +2353,7 @@ module.exports = plugin.defineApp((ctx) => {
       }
       return;
     } finally {
+      progress.stopped = true;
       if (job.builtinRequestId === requestId) {
         job.builtinRequestId = "";
         job.builtinKind = "";

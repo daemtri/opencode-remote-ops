@@ -261,5 +261,7 @@
   "errors.testSubmitFailed": "Failed to start the connection test",
   "common.copyCommand": "Copy command",
   "op.menuLabel": "Operation menu",
-  "common.copyOutput": "Copy output"
+  "common.copyOutput": "Copy output",
+  "op.uploading": "Uploading",
+  "op.downloading": "Downloading"
 }

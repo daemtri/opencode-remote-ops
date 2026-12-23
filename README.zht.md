@@ -184,7 +184,7 @@ gui/
   init.js               window 半邊：面板、連線管理、設定、確認彈窗
   locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
   lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
-test/                   單元測試與宿主模擬測試（258 個測試，19 個檔案）
+test/                   單元測試與宿主模擬測試（261 個測試，19 個檔案）
 test-support/           測試輔助（I18n 模擬）
 docs/                   設計規格與實作計畫
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `258/258` 測試通過。
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `261/261` 測試通過。
 
 ```bash
 node --check src/server.js

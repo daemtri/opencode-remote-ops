@@ -261,5 +261,7 @@
   "errors.testSubmitFailed": "無法提交連線測試",
   "common.copyCommand": "複製命令",
   "op.menuLabel": "操作選單",
-  "common.copyOutput": "複製輸出"
+  "common.copyOutput": "複製輸出",
+  "op.uploading": "上傳中",
+  "op.downloading": "下載中"
 }

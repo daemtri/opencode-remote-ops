@@ -261,5 +261,7 @@
   "errors.testSubmitFailed": "Impossible de démarrer le test de connexion",
   "common.copyCommand": "Copier la commande",
   "op.menuLabel": "Menu de l'opération",
-  "common.copyOutput": "Copier la sortie"
+  "common.copyOutput": "Copier la sortie",
+  "op.uploading": "Envoi en cours",
+  "op.downloading": "Téléchargement en cours"
 }
