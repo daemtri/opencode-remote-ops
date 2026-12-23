@@ -52,7 +52,7 @@ Published on npm: <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` checks for updates on startup; you can also pin a version (for example `opencode-remote-ops@0.3.0`) or update manually with `opencode plugin update`.
+`@latest` checks for updates on startup; you can also pin a version (for example `opencode-remote-ops@0.4.0`) or update manually with `opencode plugin update`.
 
 Or add it directly to `opencode.jsonc`:
 

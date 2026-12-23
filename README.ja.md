@@ -52,7 +52,7 @@ npm で公開しています：<https://www.npmjs.com/package/opencode-remote-op
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` は OpenCode 起動時に更新を自動確認します。バージョン固定（例: `opencode-remote-ops@0.3.0`）や `opencode plugin update` での手動更新も可能です。
+`@latest` は OpenCode 起動時に更新を自動確認します。バージョン固定（例: `opencode-remote-ops@0.4.0`）や `opencode plugin update` での手動更新も可能です。
 
 `opencode.jsonc` に直接記載する方法：
 

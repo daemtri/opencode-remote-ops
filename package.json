@@ -1,6 +1,6 @@
 {
   "name": "opencode-remote-ops",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Remote operations plugin for OpenCode Desktop: SSH, MySQL, PostgreSQL, Redis and S3 with OS-keychain credentials, write confirmations and a live panel.",
   "type": "module",
   "license": "MIT",
