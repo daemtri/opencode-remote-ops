@@ -292,6 +292,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - `redis_command(connectionId, args, timeoutSec?)`：`args` 为命令+参数数组；`classifyRedisCommand` 只读白名单免确认，其余需确认，只读连接拒绝；订阅/阻塞/事务命令与 `XREAD BLOCK` 拒绝。
 - 结果归一化为 JSON 安全文本（nil→`(nil)`，BigInt/二进制/Map/Set 转换），驱动限制 256K 字符、工具输出 64KB；错误脱敏。
 - 连接参数：`dbHost/dbPort`（默认 6379）、可选 `dbUser`、可选 `dbPassword`、`dbName` 保存数据库编号（默认 `"0"`）、`sshTunnel`；Bun 原生客户端要求 Redis 7.2+，不支持 Sentinel/Cluster/TLS 开关/发布订阅监听。
+- 验证：本机 Bun 1.4.5 + RESP mock 验证 URL/认证/`HELLO 3 AUTH`/`SELECT`/`PING`/`GET`/nil/超时关闭；运行中的 `opencode-cli.exe`（Bun 1.4.4）`driverStatus` 返回 `redis:true`，并通过 RPC `redisRun` 对 mock 返回 `PING → "PONG"`、`GET → "alice"`；真实 Desktop 界面确认类型下拉含 `Redis`。
 
 **DB 结果**：server 端 `Bun.SQL` 结果归一化为 `{ columns, rows, affectedRows, truncated? }` 回传 GUI；server `formatDbResult` 输出文本并截断（`maxChars=65536`、`maxRows=200`）。
 **退出/失败**：SSH 的 `ProcessExit { code?, error?, timedOut, killed }`；`exit.error` 表示 `ssh` 缺失/启动失败 → 明确提示未找到 ssh 客户端。`timedOut` → `timedOut: true`；取消用 `Handle.Kill()`、`dbCancel` 或 `redisCancel`。
