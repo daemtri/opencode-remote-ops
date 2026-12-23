@@ -1,0 +1,197 @@
+# opencode-remote-ops
+
+**OpenCode Desktop 向けリモート操作プラグイン**：右側パネルから SSH、MySQL、PostgreSQL、Redis、S3 接続を管理し、AI が制御されたツールでリモート操作を実行できるようにします。
+
+[简体中文](README.md) | [English](README.en.md) | 日本語
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+## 機能
+
+- **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約。読み取り専用接続と自動接続に対応。
+- **AI ツール連携**：SSH コマンド実行、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 11 ツールを提供。
+- **サードパーティ実行時依存なし**：server 側は OpenCode Desktop 同梱 Bun ランタイムの `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` を使用。データベースクライアント、Redis CLI、AWS CLI の追加インストールは不要。
+- **認証情報の保護**：秘密鍵、パスワード、S3 Secret Access Key / Session Token は OS キーチェーンにのみ保存。Store、ログ、監査、ツール結果には書き込みません。
+- **書き込み確認**：書き込みコマンド、書き込み SQL、Redis の書き込み/機密コマンド、S3 の書き込み・削除は実行前に確認します。読み取り専用接続では書き込みを即座に拒否します。
+- **リアルタイム操作ストリームと監査**：右側パネルで操作の状態、所要時間、出力を表示。接続別・書き込みのみのフィルターに対応。監査は機密情報をマスクし最新 500 件を保持。
+- **明確なセキュリティ境界**：データベース/Redis/S3 の内蔵ドライバーは、server とデスクトップが同一マシンでランタイムが対応している場合のみ有効（fail-closed）。S3 は環境変数の認証情報を無視します。
+
+## 対応ツール
+
+| ツール | 読み書き | 説明 |
+|---|---|---|
+| `remote_list_connections` | 読み取り専用 | 保存済み接続の安全なメタデータを一覧表示し、AI が `connectionId` を取得します。 |
+| `ssh_exec` | 読み書き | SSH 接続でコマンドを実行。書き込みコマンドは確認が必要。`timeoutSec` 1..3600。 |
+| `db_query` | 読み書き | MySQL / PostgreSQL 接続で SQL を実行。書き込み SQL は確認が必要。`maxRows` 1..200。 |
+| `db_schema` | 読み取り専用 | MySQL / PostgreSQL のテーブル一覧またはカラム情報を表示。 |
+| `redis_command` | 読み書き | `args`（コマンド名と引数の配列）で Redis コマンドを 1 件実行。ホワイトリストの読み取り専用コマンドは確認不要、その他は確認が必要。購読/ブロッキング/トランザクション系コマンドは拒否。 |
+| `s3_list` | 読み取り専用 | S3 バケット内のオブジェクト一覧（`prefix`、`maxKeys` 1..200、`startAfter`）。 |
+| `s3_stat` | 読み取り専用 | オブジェクトのサイズ、ETag、Content-Type、最終更新日時を表示。 |
+| `s3_read` | 読み取り専用 | オブジェクトを範囲読み取り（`offset`、`maxBytes` 1..65536）。有効な UTF-8 はテキスト、それ以外は最大 256 バイトの 16 進プレビュー。 |
+| `s3_write` | 書き込み（要確認） | UTF-8 テキストオブジェクトを書き込み（最大 256K 文字）。`contentType` 任意。 |
+| `s3_delete` | 書き込み（要確認） | S3 オブジェクトを 1 件削除。 |
+| `s3_presign` | 読み取り専用 | GET/HEAD 用の署名付き URL を生成（既定 GET、`expiresIn` 60..604800 秒）。 |
+
+## 動作要件
+
+- **OpenCode Desktop 2.6.x**（プラグイン契約 `1.22`、2.6.7 で検証済み）。
+- **OpenSSH `ssh`**：SSH コマンドおよび MySQL/PostgreSQL/Redis の SSH トンネルで必要。Windows では OS 標準の OpenSSH を利用できます。
+- **MySQL / PostgreSQL / Redis / S3**：`mysql.exe`、`psql`、`redis-cli`、`aws`、`mc` のインストールは不要。OpenCode server 同梱の Bun ランタイムで動作します。
+- **Node.js >= 20** は開発・テスト時のみ必要です。
+
+## インストール
+
+このリポジトリを OpenCode のローカルプラグインディレクトリに `opencode-remote-ops` という名前で配置します。
+
+```bash
+# macOS / Linux / Git Bash
+mkdir -p ~/.config/opencode/plugins
+git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+```
+
+```powershell
+# Windows PowerShell
+$dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
+New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
+git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+```
+
+インストールまたは更新後：
+
+1. OpenCode Desktop を再起動するか、ローカルプラグインを再検出させます。
+2. 「プラグイン Remote Ops を有効にしますか？」という権限確認が表示されたら **有効にする** をクリックします。
+3. `opencode api plugin.list` でプラグインの読み込みを確認します（Windows デスクトップ版ではインストールディレクトリの `opencode-cli.exe api plugin.list` を利用できます）。
+
+出力に `id: "remote-ops"`、`features: { server: true, gui: true }`、`state.status: "active"` が含まれていれば正常です。
+
+> 更新時はプラグインディレクトリで `git pull` を実行し、プラグインを再起動または再検出させてください。Desktop 実行中に GUI ファイルを上書きしても GUI 側が再読み込みされない場合があります。
+
+## 使い方
+
+### 1. 接続を作成する
+
+右側の **「リモート操作」** パネルを開き、**接続管理 → 新規接続** をクリックします（コマンドパレットの `Remote Ops: 接続を管理` からも開けます）。
+
+| 種類 | 入力項目 | 備考 |
+|---|---|---|
+| **SSH** | ホスト、ポート、ユーザー名、認証方式（PEM 秘密鍵 / パスワード）、パスフレーズ（任意） | 既定ポート 22。 |
+| **MySQL / PostgreSQL** | ホスト、ポート、データベース名、ユーザー名、パスワード、SSH トンネル（任意） | 既定ポート 3306 / 5432。 |
+| **Redis** | ホスト、ポート（既定 6379）、DB 番号（既定 0）、ユーザー名（任意）、パスワード（任意）、SSH トンネル（任意） | Redis 7.2 以上が必要。 |
+| **S3** | Endpoint（任意）、Region（既定 `us-east-1`）、Bucket、Access Key ID、Secret Access Key、Session Token（任意）、Virtual Hosted Style | Endpoint へ直接接続し、SSH トンネルは使用しません。 |
+
+S3 設定のヒント：
+
+- **AWS S3**：Endpoint は空欄、Region に AWS リージョンを指定。Virtual Hosted Style はアクセス方式に応じて選択します。
+- **Alibaba Cloud OSS**：Endpoint に `https://oss-cn-shanghai.aliyuncs.com`（リージョンに合わせて変更）、Region に `oss-cn-shanghai` を指定し、**Virtual Hosted Style を有効** にします（`<bucket>.oss-cn-shanghai.aliyuncs.com` でアクセス）。
+- **MinIO / R2 / その他の S3 互換サービス**：Endpoint にサービス提供元の `https://...` URL を指定し、提供元のドキュメントに従って Virtual Hosted Style を選択します。
+
+その他のルール：
+
+- 同じ種類（SSH / MySQL / PostgreSQL / Redis / S3）内で接続名は重複できません（前後空白と大文字小文字を無視）。種類が異なれば同じ名前でも構いません。
+- 編集時に機密項目を空欄のままにすると既存値を保持します。接続を削除するとキーチェーンの認証情報も削除されます。
+- 「読み取り専用接続」を有効にすると、その接続の書き込みは確認なしで即座に拒否されます。
+- 手動の接続/切断ボタンはありません。AI のツール呼び出し時に自動接続し、パネルは接続状態のみを表示します。
+
+### 2. AI に操作させる
+
+AI はまず `remote_list_connections` を呼び出して `connectionId` を取得し、対応するツールを呼び出します。例：
+
+- SSH：`ssh_exec(connectionId, command, timeoutSec?)`
+- データベース：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
+- Redis：`redis_command(connectionId, args, timeoutSec?)`（例：`["GET", "key"]`）
+- S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+
+書き込み操作は確認ダイアログが表示され、**実行** をクリックした場合のみ動作します。**拒否** またはダイアログを閉じた場合は実行されず、監査に記録されます。
+
+### 3. パネルと監査
+
+- **メインパネル**：接続状態の概要、操作ストリーム、接続別/書き込みのみフィルター、表示クリア、設定ボタン。
+- **接続管理ダイアログ**：接続の新規作成/編集/削除。種類バッジ、接続先、自動管理の接続状態を表示。
+- **設定ダイアログ**：「監査にマスク済み出力サマリーを保存」の切替、監査履歴のクリア（確認あり）。
+- 操作ストリームの「クリア」はメモリ上の表示とフィルターのみをクリアし、監査は削除しません。監査は最新 500 件を保持します。
+
+## セキュリティモデル
+
+- **認証情報は OS キーチェーンのみに保存**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store には非機密の接続メタデータ（id、名前、種類、読み取り専用フラグ、接続先、`sshTunnel`、Redis/S3 の非機密項目など）、監査、設定のみを保存します。
+- **AI は認証情報に触れません**：内蔵ドライバーのプローブ/操作時、GUI はローカル RPC（`dbRun` / `redisRun` / `s3Run`）で今回のパスワードや S3 キーを一時的に server プロセスへ渡します。完了/タイムアウト/キャンセル後に解放し、ディスク・ログ・監査には残さず、エラーメッセージはマスクします。
+- **同一マシン確認**：内蔵ドライバーは `Servers.Endpoint().sameMachine === true` の場合のみ有効。確認できない場合や別マシンの場合は fail-closed でエラーになり、システムクライアントへフォールバックしません。
+- **自動接続**：保存済み接続を AI が初めて使うときに自動接続します。書き込みは先に確認が必要です。接続失敗時はマスク済みエラーを表示し、次回の AI 操作で再試行します。
+- **書き込み確認と読み取り専用**：`classifyCommand` / `classifySql` / `classifyRedisCommand` は不明な操作を保守的に書き込み/機密操作として扱います。`s3_write` / `s3_delete` は常に確認が必要です。読み取り専用の分類は確認ポリシーでありサンドボックスではないため、最小権限のアカウントを使用してください。
+- **Redis**：ホワイトリストの読み取り専用コマンドは確認不要、購読/ブロッキング/トランザクション制御コマンドは拒否、パスワードは空でも可。
+- **S3**：Secret Access Key / Session Token はキーチェーンに保存。S3 認証情報パターンおよび `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` はサマリー/監査でマスクします。`s3_presign` が返す署名付き URL は要求どおりに表示しますが、監査サマリーではマスクされます。S3 クライアントには明示的にオプションを渡し、`S3_*` / `AWS_*` 環境変数やカレントディレクトリの `.env` は読み込みません。
+- **SSH**：`StrictHostKeyChecking=accept-new` とプラグインデータディレクトリの `known_hosts` を使用。一時秘密鍵ファイルは使用後に削除し、パスワード/パスフレーズは Askpass サービス経由で応答します。
+- **監査マスク**：一般的なパスワード/トークン/URL 認証情報、PEM 秘密鍵ブロック、SQL `IDENTIFIED BY`、Redis 認証引数、AWS/S3 認証情報、署名付き URL のクエリ署名を対象にします。
+
+## 既知の制限
+
+- **Redis**：ネイティブ `Bun.RedisClient` に依存し Redis 7.2 以上が必要。Sentinel、Cluster、TLS 設定、Pub/Sub・ブロッキング消費、トランザクション編成には非対応。単一コマンドのみ。
+- **S3**：Bucket の作成/削除、Bucket をまたぐ操作、マルチパート大容量アップロード、バイナリ書き込み、オブジェクトのコピー/移動、バージョニング/ACL/タグ/SSE、カスタム TLS CA、SSH トンネルには非対応。`s3_read` は既定で最大 64KB、`s3_write` は最大 256K 文字、`s3_presign` は GET/HEAD のみ。`Bun.S3Client` には close/abort API がないため、タイムアウト/キャンセル後に基盤の HTTP リクエストがサーバー側で完了する可能性があります。
+- **MySQL**：TLS なしのリモート MySQL 8 で `caching_sha2_password` を使う場合、RSA 公開鍵の差し替えを防ぐため `allowPublicKeyRetrieval` を意図的に無効にしているため認証に失敗する場合があります。SSH トンネルまたは `mysql_native_password` アカウントを使用してください。TLS CA の UI はありません。
+- **読み取り専用分類**：ヒューリスティックなホワイトリストであり、確認の要否を決めるだけでサンドボックスではありません。読み取り専用接続は書き込み分類の操作を拒否しますが、読み取り操作は機密データを読んで AI に表示する可能性があります。
+- **マルチワークスペース**：ポーリングするウィンドウがない場合、未処理タイムアウト後にジョブが失敗しパネルを開くよう案内します。
+- **互換性**：OpenCode Desktop 2.6.7（Bun 1.4.4）の Windows 環境で検証済み。macOS/Linux の POSIX 秘密鍵権限や Keychain/Secret Service バックエンドは契約に沿って実装されていますが、各環境での実機検証は行っていません。
+
+## プロジェクト構成
+
+```text
+src/
+  index.js              server プラグインエントリ（@opencode/plugin）
+  server.js             ツール登録、RPC、ジョブキュー/タイムアウト/フォーマット
+  lib/
+    classify.js         SSH/SQL/Redis の読み書き分類
+    db-driver.js        Bun.SQL 内蔵ドライバー（MySQL/PostgreSQL）
+    redis-driver.js     Bun.RedisClient 内蔵ドライバー
+    s3-driver.js        Bun.S3Client 内蔵ドライバー
+    parse.js            結果フォーマットと切り詰め
+    jobs.js             ジョブキュー
+    schema-sql.js       スキーマ SQL 生成
+    secrets.js          秘密鍵の分割
+gui/
+  plugin.toml           GUI manifest（contract 1.22、capabilities: process/secrets/server-rpc）
+  app.js                app 側：接続/トンネル/Askpass/認証情報/監査/RPC ポーリング/内蔵ドライバー
+  init.js               window 側：パネル、接続管理、設定、確認ダイアログ
+  lib/                  GUI CJS ロジック（secrets/redact/audit/commands/schema/parse）
+test/                   単体テストとホストシミュレーションテスト（230 テスト、17 ファイル）
+docs/                   設計仕様と実装計画
+```
+
+## 開発とテスト
+
+```bash
+npm test
+# または
+node --test
+```
+
+テストは読み書き分類、内蔵ドライバー（実際の Bun を使った S3 環境分離の回帰テストを含む）、RPC 検証/マスク、GUI 接続モデルとフォーム、ホストシミュレーションによる実行/確認/キャンセル/監査をカバーしています。現在 `230/230` テスト成功。
+
+```bash
+node --check src/server.js
+node --check src/lib/s3-driver.js
+node --check gui/app.js
+node --check gui/init.js
+```
+
+### ローカル RPC インターフェース（開発者向け）
+
+GUI 側と server 側は `remoteops` RPC で通信します：
+
+- `poll` / `finish`：ジョブの取得と結果返却
+- `driverStatus`：内蔵ドライバーの利用可否（`mysql`/`postgres`/`redis`/`s3`）
+- `dbRun` / `dbCancel`：MySQL/PostgreSQL クエリ
+- `redisRun` / `redisCancel`：Redis コマンド
+- `s3Run` / `s3Cancel`：S3 オブジェクト操作
+
+## コントリビューション
+
+Issue および Pull Request を歓迎します。提出前に：
+
+1. `node --test` を実行し、すべてのテストが成功することを確認してください。
+2. サードパーティ実行時依存を追加せず、データベース/Redis/S3 操作に外部 CLI を使用しないでください。
+3. 認証情報を Store、ログ、テストスナップショット、ドキュメントに書き込まないでください。
+4. UI 文言は簡潔にし、機能ラベル・状態・エラーメッセージのみにしてください。
+5. 主要機能を変更する場合は中国語・英語・日本語の README を同時に更新してください。
+
+## ライセンス
+
+本プロジェクトは [MIT License](LICENSE) で公開されています。

@@ -1,9 +1,28 @@
 {
   "name": "opencode-remote-ops",
   "version": "0.1.0",
-  "description": "SSH and MySQL/PostgreSQL remote operations plugin for OpenCode Desktop: OS-keychain credentials, write confirmations and a live panel.",
+  "description": "Remote operations plugin for OpenCode Desktop: SSH, MySQL, PostgreSQL, Redis and S3 with OS-keychain credentials, write confirmations and a live panel.",
   "type": "module",
   "license": "MIT",
+  "author": "duanquanyong",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/daemtri/opencode-remote-ops.git"
+  },
+  "homepage": "https://github.com/daemtri/opencode-remote-ops#readme",
+  "bugs": {
+    "url": "https://github.com/daemtri/opencode-remote-ops/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "ssh",
+    "mysql",
+    "postgresql",
+    "redis",
+    "s3",
+    "remote-operations"
+  ],
   "exports": {
     ".": "./src/index.js",
     "./gui-experimental": "./gui/plugin.toml"
@@ -11,7 +30,10 @@
   "files": [
     "src",
     "gui",
-    "README.md"
+    "README.md",
+    "README.en.md",
+    "README.ja.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test"
