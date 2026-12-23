@@ -1458,6 +1458,18 @@ test("window UI follows the OpenCode interface language and updates live", async
     assert.ok(findByText(dialogTree, "プロトコル"));
     assert.equal(findByKey(dialogTree, "manager-count").content, "1 件の接続");
     assert.equal(findByKey(dialogTree, "manager-new").props.text, "新規接続");
+
+    // Additional bundled locales are picked up from the catalogs.
+    host.setLocale("de");
+    tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "Noch keine Remote-Vorgänge"));
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Verbindungen");
+
+    // Unsupported locales fall back to English.
+    host.setLocale("xx");
+    tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "Remote Ops"));
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Connections");
   } finally {
     cleanupWindow(host);
   }

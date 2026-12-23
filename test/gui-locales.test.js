@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { catalogs } from "../test-support/i18n.js";
 
-const LOCALES = ["en", "zh", "ja"];
+const LOCALES = ["en", "zh", "zht", "ja", "ko", "de", "es", "fr"];
 
 function placeholders(value) {
   return Array.from(String(value).matchAll(/\{\{(\w+)\}\}/g), (m) => m[1]).sort();

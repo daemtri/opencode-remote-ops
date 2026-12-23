@@ -9,7 +9,7 @@
 ## 功能特性
 
 - **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
-- **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、English、日本語；其他语言回退英文，语言切换时面板与弹窗实时刷新。
+- **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供 SSH 执行、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 11 个工具。
 - **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
@@ -172,7 +172,7 @@ gui/
   plugin.toml           GUI manifest（contract 1.22，capabilities: process/secrets/server-rpc）
   app.js                app 半边：连接/隧道/Askpass/凭据/审计/RPC 轮询/内置驱动
   init.js               window 半边：面板、连接管理、设置、确认弹窗
-  locales/              zh / en / ja 界面文案（跟随 OpenCode 语言设置）
+  locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
 test/                   单元测试与宿主模拟测试（237 个测试，18 个文件）
 test-support/           测试辅助（I18n 模拟）

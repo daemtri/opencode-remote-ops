@@ -13,7 +13,12 @@ function loadCatalog(id) {
 export const catalogs = {
   en: loadCatalog("en"),
   zh: loadCatalog("zh"),
+  zht: loadCatalog("zht"),
   ja: loadCatalog("ja"),
+  ko: loadCatalog("ko"),
+  de: loadCatalog("de"),
+  es: loadCatalog("es"),
+  fr: loadCatalog("fr"),
 };
 
 function formatMessage(template, args) {

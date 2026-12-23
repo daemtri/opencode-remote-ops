@@ -9,7 +9,7 @@
 ## 機能
 
 - **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約し、プロトコル別ドロップダウン（接続数付き）で絞り込み。読み取り専用接続と自動接続に対応。
-- **多言語 UI**：OpenCode の言語設定に従い、簡体字中国語・English・日本語のカタログを提供。その他の言語は英語にフォールバックし、言語変更時はパネルとダイアログが即座に更新されます。
+- **多言語 UI**：OpenCode の言語設定に従い、簡体字中国語・繁体字中国語・English・日本語・한국어・Deutsch・Español・Français のカタログを提供。その他の言語は英語にフォールバックし、言語変更時はパネルとダイアログが即座に更新されます。
 - **AI ツール連携**：SSH コマンド実行、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 11 ツールを提供。
 - **サードパーティ実行時依存なし**：server 側は OpenCode Desktop 同梱 Bun ランタイムの `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` を使用。データベースクライアント、Redis CLI、AWS CLI の追加インストールは不要。
 - **認証情報の保護**：秘密鍵、パスワード、S3 Secret Access Key / Session Token は OS キーチェーンにのみ保存。Store、ログ、監査、ツール結果には書き込みません。
@@ -172,7 +172,7 @@ gui/
   plugin.toml           GUI manifest（contract 1.22、capabilities: process/secrets/server-rpc）
   app.js                app 側：接続/トンネル/Askpass/認証情報/監査/RPC ポーリング/内蔵ドライバー
   init.js               window 側：パネル、接続管理、設定、確認ダイアログ
-  locales/              zh / en / ja の UI カタログ（OpenCode の言語設定に追従）
+  locales/              zh / zht / en / ja / ko / de / es / fr の UI カタログ（OpenCode の言語設定に追従）
   lib/                  GUI CJS ロジック（secrets/redact/audit/commands/schema/parse/messages）
 test/                   単体テストとホストシミュレーションテスト（237 テスト、18 ファイル）
 test-support/           テスト補助（I18n モック）

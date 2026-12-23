@@ -9,7 +9,7 @@
 ## Features
 
 - **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
-- **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, English, and Japanese catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
+- **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 11 tools covering SSH commands, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
@@ -172,7 +172,7 @@ gui/
   plugin.toml           GUI manifest (contract 1.22, capabilities: process/secrets/server-rpc)
   app.js                app half: connections/tunnels/Askpass/credentials/audit/RPC polling/drivers
   init.js               window half: panel, connection manager, settings, confirm dialogs
-  locales/              zh / en / ja interface catalogs (follow OpenCode language)
+  locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
 test/                   unit tests and host simulation tests (237 tests, 18 files)
 test-support/           test helpers (I18n mock)
