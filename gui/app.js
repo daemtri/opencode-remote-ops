@@ -9,6 +9,7 @@ const { redactSecrets } = require("./lib/redact.js");
 const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
 const { formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
+const messages = require("./lib/messages.js");
 
 const CONTRACT_ID = "remote-ops";
 const RPC_ID = "remoteops";
@@ -32,6 +33,19 @@ module.exports = plugin.defineApp((ctx) => {
   const App = ctx.GetService("App");
   const System = ctx.GetService("System");
   const Askpass = ctx.GetService("Askpass");
+  const I18n = ctx.GetService("I18n");
+
+  function t(key, args) {
+    try {
+      if (I18n && typeof I18n.T === "function") return I18n.T(key, args);
+    } catch (e) {
+      // ignore
+    }
+    return key;
+  }
+
+  messages.setTranslator(t);
+
   let Console = null;
   try {
     Console = ctx.GetService("Console");
@@ -86,7 +100,7 @@ module.exports = plugin.defineApp((ctx) => {
 
   function errorText(error) {
     if (error && typeof error.message === "string") return error.message;
-    return String(error === undefined || error === null ? "未知错误" : error);
+    return String(error === undefined || error === null ? t("errors.unknown") : error);
   }
 
   function safeRandomId() {
@@ -240,17 +254,21 @@ module.exports = plugin.defineApp((ctx) => {
       if (typeof existing !== "string") {
         const res = await App.WriteDataFileAsync("known_hosts", "", { createDirs: true });
         if (res && res.ok === false) {
-          knownHostsError = "无法初始化 known_hosts：" + (res.error || "写入失败");
+          knownHostsError = t("errors.knownHostsInit", {
+            detail: res.error || t("errors.writeFailed"),
+          });
         }
       }
     } catch (e) {
       try {
         const res = await App.WriteDataFileAsync("known_hosts", "", { createDirs: true });
         if (res && res.ok === false) {
-          knownHostsError = "无法初始化 known_hosts：" + (res.error || "写入失败");
+          knownHostsError = t("errors.knownHostsInit", {
+            detail: res.error || t("errors.writeFailed"),
+          });
         }
       } catch (e2) {
-        knownHostsError = "无法初始化 known_hosts：" + errorText(e2);
+        knownHostsError = t("errors.knownHostsInit", { detail: errorText(e2) });
       }
     }
   }
@@ -417,18 +435,23 @@ module.exports = plugin.defineApp((ctx) => {
     try {
       res = await App.WriteDataFileAsync(rel, String(keyText || ""), { temp: true });
     } catch (e) {
-      throw new Error("写入临时私钥文件失败：" + errorText(e));
+      throw new Error(t("errors.tempKeyWrite", { detail: errorText(e) }));
     }
     if (!res || res.ok === false) {
-      throw new Error("写入临时私钥文件失败：" + ((res && res.error) || "未知错误"));
+      throw new Error(
+        t("errors.tempKeyWrite", {
+          detail: (res && res.error) || t("errors.unknown"),
+        })
+      );
     }
     const fullPath = joinPath(App.TempDir(), rel);
     if (platform !== "windows") {
       try {
         const chmod = await Process.RunAsync({ program: "chmod", args: ["600", fullPath] });
         if (!chmod || chmod.ok === false) {
-          const detail = chmod ? chmod.error || chmod.stderr || "chmod 失败" : "chmod 失败";
-          throw new Error("设置私钥文件权限失败：" + detail);
+          const chmodFailed = t("errors.chmodFailed");
+          const detail = chmod ? chmod.error || chmod.stderr || chmodFailed : chmodFailed;
+          throw new Error(t("errors.chmodKey", { detail }));
         }
       } catch (e) {
         await deleteTempKey(rel);
@@ -439,17 +462,11 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   function missingClientMessage(tool, program, error) {
-    return (
-      "未找到或无法启动 " +
-      tool +
-      " 客户端（" +
-      program +
-      "）：" +
-      (error || "未知错误") +
-      "。请确认已安装 " +
-      tool +
-      " 客户端并加入 PATH。"
-    );
+    return t("errors.missingClient", {
+      tool,
+      program,
+      error: error || t("errors.unknown"),
+    });
   }
 
   function runCaptured(spec, onHandle) {
@@ -582,7 +599,8 @@ module.exports = plugin.defineApp((ctx) => {
 
   function disconnectConnection(id, finalStatus, finalError) {
     const status = finalStatus || "disconnected";
-    const reason = status === "error" ? finalError || "连接已断开" : "连接已断开";
+    const disconnectedText = t("errors.disconnected");
+    const reason = status === "error" ? finalError || disconnectedText : disconnectedText;
     cancelJobsForConnection(id, reason);
     stopRuntime(id, status, finalError || "");
     const list = readConnections();
@@ -598,7 +616,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (c.kind === "ssh" || c.sshTunnel !== id) continue;
         const rt = runtime.get(c.id);
         if (rt && (rt.status === "connected" || rt.status === "connecting")) {
-          disconnectConnection(c.id, "error", "SSH 隧道连接已断开");
+          disconnectConnection(c.id, "error", t("errors.sshTunnelClosed"));
         }
       }
     }
@@ -615,14 +633,16 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   async function setSecretChecked(key, value) {
-    if (!secretsLib.isValidSecretKey(key)) throw new Error("凭据键名无效");
+    if (!secretsLib.isValidSecretKey(key)) {
+      throw new Error(t("errors.secretKeyInvalid"));
+    }
     let ok = false;
     try {
       ok = await Secrets.SetAsync(key, String(value));
     } catch (e) {
-      throw new Error("写入系统凭据库失败：" + errorText(e));
+      throw new Error(t("errors.keychainWrite", { detail: errorText(e) }));
     }
-    if (!ok) throw new Error("写入系统凭据库失败（系统凭据库不可用或值过大）");
+    if (!ok) throw new Error(t("errors.keychainWriteUnavailable"));
   }
 
   async function deleteSecretQuietly(key) {
@@ -673,7 +693,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (conn.auth === "password") {
         out.sshPassword = await readSecret(secretKey(conn.id, "sshPassword"));
         if (!out.sshPassword) {
-          throw new Error("系统凭据库中未找到该连接的 SSH 密码，请在面板中编辑连接并重新填写密码。");
+          throw new Error(t("errors.keychainSshPassword"));
         }
       } else {
         const count = Math.max(0, Math.floor(Number(conn.sshKeyChunks) || 0));
@@ -681,12 +701,12 @@ module.exports = plugin.defineApp((ctx) => {
         for (let i = 0; i < count; i++) {
           const value = await readSecret(sshKeyKey(conn.id, i));
           if (!value) {
-            throw new Error("系统凭据库中未找到完整的 SSH 私钥，请在面板中编辑连接并重新粘贴私钥。");
+            throw new Error(t("errors.keychainSshKeyIncomplete"));
           }
           chunks.push(value);
         }
         if (!chunks.length) {
-          throw new Error("系统凭据库中未找到 SSH 私钥，请在面板中编辑连接并重新粘贴私钥。");
+          throw new Error(t("errors.keychainSshKey"));
         }
         out.sshKey = secretsLib.joinSecret(chunks);
         out.sshPassphrase = await readSecret(secretKey(conn.id, "sshPassphrase"));
@@ -694,15 +714,13 @@ module.exports = plugin.defineApp((ctx) => {
     } else if (conn.kind === "s3") {
       out.s3SecretAccessKey = await readSecret(secretKey(conn.id, "s3SecretAccessKey"));
       if (!out.s3SecretAccessKey) {
-        throw new Error(
-          "系统凭据库中未找到该连接的 S3 Secret Access Key，请在面板中编辑连接并重新填写 Secret Access Key。"
-        );
+        throw new Error(t("errors.keychainS3Secret"));
       }
       out.s3SessionToken = await readSecret(secretKey(conn.id, "s3SessionToken"));
     } else {
       out.dbPassword = await readSecret(secretKey(conn.id, "dbPassword"));
       if (!out.dbPassword && conn.kind !== "redis") {
-        throw new Error("系统凭据库中未找到该连接的数据库密码，请在面板中编辑连接并重新填写密码。");
+        throw new Error(t("errors.keychainDbPassword"));
       }
     }
     return out;
@@ -889,7 +907,7 @@ module.exports = plugin.defineApp((ctx) => {
       await deleteSecretQuietly(dbPasswordKey);
       await deleteSecretQuietly(s3SecretKey);
       await deleteSecretQuietly(s3SessionKey);
-      throw new Error("连接已被删除，保存已取消");
+      throw new Error(t("errors.saveCancelledDeleted"));
     }
     const nextList = index >= 0 ? list.map((c, i) => (i === index ? meta : c)) : list.concat([meta]);
     connectionsStore.Set(nextList);
@@ -901,7 +919,7 @@ module.exports = plugin.defineApp((ctx) => {
   function connectConnection(id) {
     const conn = readConnections().find((c) => c.id === id);
     if (!conn) {
-      setNotice("error", "连接不存在");
+      setNotice("error", t("errors.connectionMissing"));
       return;
     }
     const rt = getRuntime(id);
@@ -923,7 +941,7 @@ module.exports = plugin.defineApp((ctx) => {
     if (!runtimeIsCurrent(rt, token)) return;
     if (knownHostsError) throw new Error(knownHostsError);
     if (!secretsAvailable()) {
-      throw new Error("系统凭据库不可用，无法读取密码或私钥。");
+      throw new Error(t("errors.keychainRead"));
     }
     const secrets = await loadSecrets(conn);
     if (!runtimeIsCurrent(rt, token)) return;
@@ -939,7 +957,9 @@ module.exports = plugin.defineApp((ctx) => {
 
   function failRuntime(connId, rt, token, message) {
     if (!runtimeIsCurrent(rt, token)) return;
-    const text = redactSecrets(String(message || "连接失败")).slice(0, 800);
+    const text = redactSecrets(
+      String(message || t("errors.connectFailed"))
+    ).slice(0, 800);
     killHandle(rt.connectProc);
     rt.connectProc = null;
     const tunnel = rt.tunnel;
@@ -965,7 +985,7 @@ module.exports = plugin.defineApp((ctx) => {
     try {
       listener = Askpass.Listen();
     } catch (e) {
-      throw new Error("无法启动 SSH 认证代理（Askpass）：" + errorText(e));
+      throw new Error(t("errors.askpass", { detail: errorText(e) }));
     }
     if (!runtimeIsCurrent(rt, token)) {
       closeListener(listener);
@@ -1024,13 +1044,17 @@ module.exports = plugin.defineApp((ctx) => {
       if (rt.connectProc) rt.connectProc = null;
       if (!runtimeIsCurrent(rt, token)) return;
       if (out.error) throw new Error(missingClientMessage("ssh", program, out.error));
-      if (out.timedOut) throw new Error("连接 SSH 超时（" + SSH_CONNECT_TIMEOUT_SEC + " 秒）");
+      if (out.timedOut) {
+        throw new Error(t("errors.sshTimeout", { seconds: SSH_CONNECT_TIMEOUT_SEC }));
+      }
       if (out.code !== 0) {
         const detail = String(out.stderr || out.stdout || "").trim();
         throw new Error(
           detail
             ? detail.slice(0, 600)
-            : "SSH 连接失败（退出码 " + (out.code === undefined ? "?" : out.code) + "）"
+            : t("errors.sshExit", {
+                code: out.code === undefined ? "?" : out.code,
+              })
         );
       }
       rt.status = "connected";
@@ -1053,12 +1077,14 @@ module.exports = plugin.defineApp((ctx) => {
     const detail = rt.tunnelStderr ? rt.tunnelStderr.trim() : "";
     const codeText =
       e.code !== undefined && e.code !== null
-        ? "退出码 " + e.code
+        ? t("errors.exitCode", { code: e.code })
         : e.error
           ? String(e.error)
-          : "已退出";
+          : t("errors.exited");
     const reason = redactSecrets(
-      "SSH 隧道已断开（" + codeText + "）" + (detail ? "：" + detail : "")
+      detail
+        ? t("errors.sshTunnelDisconnectedDetail", { codeText, detail })
+        : t("errors.sshTunnelDisconnected", { codeText })
     ).slice(0, 600);
     if (rt.status === "connecting") {
       rt.token = ++attemptSeq;
@@ -1080,7 +1106,7 @@ module.exports = plugin.defineApp((ctx) => {
     closeListener(rt.listener);
     rt.listener = null;
     rt.secrets = null;
-    cancelJobsForConnection(conn.id, "SSH 隧道已断开");
+    cancelJobsForConnection(conn.id, t("errors.sshTunnelClosed"));
     bump(true);
   }
 
@@ -1094,52 +1120,49 @@ module.exports = plugin.defineApp((ctx) => {
       if (status === "connected" && rt && rt.listener && rt.secrets) return "";
       if (status === "connecting") {
         if (System.Now() > deadline) {
-          return "SSH 隧道连接「" + tunnelConn.name + "」自动连接超时";
+          return t("errors.sshTunnelAutoTimeout", { name: tunnelConn.name });
         }
         await task.wait(0.12);
         continue;
       }
       if (connectStarted) {
-        const detail = rt && rt.error ? rt.error : "连接已断开或不存在";
-        return "SSH 隧道连接「" + tunnelConn.name + "」自动连接失败：" + detail;
+        const detail = rt && rt.error ? rt.error : t("errors.disconnectedOrMissing");
+        return t("errors.sshTunnelAutoFailed", {
+          name: tunnelConn.name,
+          detail,
+        });
       }
       connectStarted = true;
       connectConnection(tunnelConn.id);
       await task.wait(0.05);
     }
-    return "插件已卸载";
+    return t("errors.pluginUnloaded");
   }
 
   async function ensureBuiltinDbReady(conn) {
     await ensureDriverStatus();
     if (conn.kind === "s3") {
       if (!(drivers.s3 === true && isSameMachineServer())) {
-        throw new Error(
-          "内置 S3 驱动不可用：当前 OpenCode server 不支持 Bun.S3Client 或不是本机 server。"
-        );
+        throw new Error(t("errors.s3DriverUnavailable"));
       }
       return;
     }
     if (conn.kind === "redis") {
       if (!(drivers.redis === true && isSameMachineServer())) {
-        throw new Error(
-          "内置 Redis 驱动不可用：当前 OpenCode server 不支持 Bun.RedisClient 或不是本机 server。"
-        );
+        throw new Error(t("errors.redisDriverUnavailable"));
       }
       return;
     }
     const kindKey = conn.kind === "postgres" ? "postgres" : "mysql";
     if (!(drivers.builtin === true && drivers[kindKey] === true && isSameMachineServer())) {
-      throw new Error(
-        "内置驱动不可用：当前 OpenCode server 不支持 Bun.SQL 或不是本机 server。"
-      );
+      throw new Error(t("errors.dbDriverUnavailable"));
     }
   }
 
   async function startDbTunnel(conn, rt, token) {
     const tunnelConn = readConnections().find((c) => c.id === conn.sshTunnel);
     if (!tunnelConn || tunnelConn.kind !== "ssh") {
-      throw new Error("SSH 隧道连接不存在：请编辑连接并重新选择 SSH 隧道。");
+      throw new Error(t("errors.sshTunnelMissing"));
     }
     const tunnelReadyError = await ensureTunnelConnection(tunnelConn, () =>
       runtimeIsCurrent(rt, token)
@@ -1148,10 +1171,10 @@ module.exports = plugin.defineApp((ctx) => {
     if (tunnelReadyError) throw new Error(tunnelReadyError);
     const tunnelRt = runtime.get(tunnelConn.id);
     if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.listener || !tunnelRt.secrets) {
-      throw new Error("SSH 隧道连接「" + tunnelConn.name + "」未就绪");
+      throw new Error(t("errors.sshTunnelNotReady", { name: tunnelConn.name }));
     }
     const localPort = System.FreePort();
-    if (!localPort) throw new Error("无法分配本地空闲端口用于 SSH 隧道");
+    if (!localPort) throw new Error(t("errors.localPortFailed"));
     let tempKey = null;
     let tunnelProc = null;
     try {
@@ -1268,11 +1291,17 @@ module.exports = plugin.defineApp((ctx) => {
       }
       if (!runtimeIsCurrent(rt, token)) return;
       if (!res || typeof res !== "object") {
-        lastFailure = isRedis ? "Redis 连接探测失败" : "数据库连接探测失败";
+        lastFailure = isRedis
+          ? t("errors.redisProbeFailed")
+          : t("errors.dbProbeFailed");
       } else if (res.cancelled === true) {
-        throw new Error(isRedis ? "Redis 连接探测已取消" : "数据库连接探测已取消");
+        throw new Error(
+          isRedis ? t("errors.redisProbeCancelled") : t("errors.dbProbeCancelled")
+        );
       } else if (res.timedOut === true) {
-        lastFailure = isRedis ? "Redis 连接探测超时" : "数据库连接探测超时";
+        lastFailure = isRedis
+          ? t("errors.redisProbeTimeout")
+          : t("errors.dbProbeTimeout");
       } else if (res.error) {
         lastFailure = String(res.error);
       } else {
@@ -1283,7 +1312,10 @@ module.exports = plugin.defineApp((ctx) => {
       await task.wait(0.5);
     }
     if (!runtimeIsCurrent(rt, token)) return;
-    throw new Error(lastFailure || (isRedis ? "无法连接 Redis" : "无法连接数据库"));
+    throw new Error(
+      lastFailure ||
+        (isRedis ? t("errors.cannotConnectRedis") : t("errors.cannotConnectDb"))
+    );
   }
 
   async function connectDb(conn, rt, token, secrets) {
@@ -1304,7 +1336,9 @@ module.exports = plugin.defineApp((ctx) => {
     } catch (e) {
       if (!runtimeIsCurrent(rt, token)) return;
       const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
-      const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
+      const suffix = detail
+        ? t("errors.tunnelOutputSuffix", { detail: detail.slice(-500) })
+        : "";
       throw new Error(errorText(e) + suffix);
     }
     if (!runtimeIsCurrent(rt, token)) return;
@@ -1348,13 +1382,13 @@ module.exports = plugin.defineApp((ctx) => {
     }
     if (!runtimeIsCurrent(rt, token)) return;
     if (!res || typeof res !== "object") {
-      throw new Error("S3 连接探测失败");
+      throw new Error(t("errors.s3ProbeFailed"));
     }
     if (res.cancelled === true) {
-      throw new Error("S3 连接探测已取消");
+      throw new Error(t("errors.s3ProbeCancelled"));
     }
     if (res.timedOut === true) {
-      throw new Error("S3 连接探测超时");
+      throw new Error(t("errors.s3ProbeTimeout"));
     }
     if (res.error) {
       throw new Error(String(res.error));
@@ -1378,7 +1412,9 @@ module.exports = plugin.defineApp((ctx) => {
     if (action === "ssh_exec") return "ssh: " + collapse(p.command, 180);
     if (action === "db_query") return "sql: " + collapse(p.sql, 180);
     if (action === "db_schema") {
-      return p.table ? "schema: " + collapse(p.table, 80) : "schema: 列出所有表";
+      return p.table
+        ? "schema: " + collapse(p.table, 80)
+        : t("summary.schemaListAll");
     }
     if (action === "redis_command") {
       const args = Array.isArray(p.args) ? p.args.map((item) => String(item)) : [];
@@ -1402,7 +1438,7 @@ module.exports = plugin.defineApp((ctx) => {
       }
       return "s3: " + action;
     }
-    return String(action || "操作");
+    return String(action || t("summary.operation"));
   }
 
   function createOp(req, conn, rawSummary) {
@@ -1413,7 +1449,7 @@ module.exports = plugin.defineApp((ctx) => {
       id: String(req.id),
       ts: now,
       connectionId: conn ? conn.id : String(req.connectionId || ""),
-      connectionName: conn ? conn.name : "未知连接",
+      connectionName: conn ? conn.name : t("errors.unknownConnection"),
       kind: conn ? conn.kind : "",
       tool: String(req.action || ""),
       summary: redactSecrets(rawSummary).slice(0, 200),
@@ -1504,9 +1540,9 @@ module.exports = plugin.defineApp((ctx) => {
 
   async function finalizeCancelled(job, sql) {
     const op = job.op;
-    const reason = job.cancelReason || "已取消";
+    const reason = job.cancelReason || t("errors.cancelled");
     const durationMs = op.startedAt > 0 ? Math.max(0, System.Now() - op.startedAt) : 0;
-    const errorForResult = reason === "已取消" ? "" : reason;
+    const errorForResult = job.cancelDefault === true ? "" : reason;
     if (job.action === "ssh_exec") {
       await finalizeJob(job, {
         status: "cancelled",
@@ -1620,7 +1656,7 @@ module.exports = plugin.defineApp((ctx) => {
       id,
       action,
       connectionId: conn ? conn.id : String(req.connectionId || ""),
-      connectionName: conn ? conn.name : "未知连接",
+      connectionName: conn ? conn.name : t("errors.unknownConnection"),
       kind: conn ? conn.kind : "",
       tool: action,
       payload,
@@ -1635,6 +1671,7 @@ module.exports = plugin.defineApp((ctx) => {
       handle: null,
       cancelRequested: false,
       cancelReason: "",
+      cancelDefault: false,
       finished: false,
       sql: "",
       builtinRequestId: "",
@@ -1645,17 +1682,19 @@ module.exports = plugin.defineApp((ctx) => {
 
     if (!conn) {
       op.status = "error";
-      op.error = "连接不存在或已被删除";
+      op.error = t("errors.connectionDeletedShort");
       finalizeJob(job, {
         status: "error",
         exitCode: null,
         error: op.error,
-        result: { error: "连接不存在或已被删除：" + job.connectionId + "。请让用户在右侧面板中新建连接。" },
+        result: {
+          error: t("errors.connectionDeletedCreate", { id: job.connectionId }),
+        },
       });
       return;
     }
     if (job.action === "ssh_exec" && conn.kind !== "ssh") {
-      const msg = "连接类型不匹配：ssh_exec 只能用于 SSH 连接，该连接是 " + conn.kind + "。";
+      const msg = t("errors.kindMismatchSsh", { kind: conn.kind });
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
@@ -1666,24 +1705,24 @@ module.exports = plugin.defineApp((ctx) => {
       conn.kind !== "mysql" &&
       conn.kind !== "postgres"
     ) {
-      const msg =
-        "连接类型不匹配：该连接是 " + conn.kind + " 连接，不能执行 SQL 查询或查看表结构。";
+      const msg = t("errors.kindMismatchDb", { kind: conn.kind });
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
     if (job.action === "redis_command" && conn.kind !== "redis") {
-      const msg =
-        "连接类型不匹配：redis_command 只能用于 Redis 连接，该连接是 " + conn.kind + "。";
+      const msg = t("errors.kindMismatchRedis", { kind: conn.kind });
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
     if (job.action.startsWith("s3_") && conn.kind !== "s3") {
-      const msg =
-        "连接类型不匹配：" + job.action + " 只能用于 S3 连接，该连接是 " + conn.kind + "。";
+      const msg = t("errors.kindMismatchS3", {
+        action: job.action,
+        kind: conn.kind,
+      });
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
@@ -1691,12 +1730,12 @@ module.exports = plugin.defineApp((ctx) => {
     }
     if (job.needsConfirm && conn.readOnly === true) {
       op.status = "denied";
-      op.error = "只读连接拒绝写操作";
+      op.error = t("errors.readOnlyDenied");
       finalizeJob(job, {
         status: "denied",
         exitCode: null,
-        error: "只读连接拒绝写操作",
-        result: { denied: true, error: "该连接为只读，已拒绝写操作。" },
+        error: t("errors.readOnlyDenied"),
+        result: { denied: true, error: t("errors.readOnlyDeniedResult") },
       });
       return;
     }
@@ -1721,24 +1760,24 @@ module.exports = plugin.defineApp((ctx) => {
     while (!disposed) {
       if (job.cancelRequested) return "__cancelled__";
       const conn = readConnections().find((c) => c.id === connectionId);
-      if (!conn) return "连接不存在或已被删除";
+      if (!conn) return t("errors.connectionDeletedShort");
       const rt = runtime.get(connectionId);
       const status = rt ? rt.status : "disconnected";
       if (status === "connected") return "";
       if (status === "connecting") {
-        if (System.Now() > deadline) return "自动连接超时，请在右侧面板检查连接配置";
+        if (System.Now() > deadline) return t("errors.autoConnectTimeout");
         await task.wait(0.12);
         continue;
       }
       if (connectStarted) {
         if (status === "error" && rt && rt.error) return rt.error;
-        return "自动连接失败或连接已断开";
+        return t("errors.autoConnectFailed");
       }
       connectStarted = true;
       connectConnection(connectionId);
       await task.wait(0.05);
     }
-    return "插件已卸载";
+    return t("errors.pluginUnloaded");
   }
 
   function startJobExecution(job) {
@@ -1749,11 +1788,12 @@ module.exports = plugin.defineApp((ctx) => {
         else if (job.action.startsWith("s3_")) await executeS3Job(job);
         else if (job.action === "db_query" || job.action === "db_schema") await executeDbJob(job);
         else {
+          const msg = t("errors.unsupportedOperation");
           await finalizeJob(job, {
             status: "error",
             exitCode: null,
-            error: "不支持的操作类型",
-            result: { error: "不支持的操作类型" },
+            error: msg,
+            result: { error: msg },
           });
         }
       } catch (e) {
@@ -1790,7 +1830,7 @@ module.exports = plugin.defineApp((ctx) => {
     const op = job.op;
     const conn = readConnections().find((c) => c.id === job.connectionId);
     if (!conn) {
-      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      const msg = t("errors.connectionDeletedGeneric");
       await finalizeJob(job, {
         status: "error",
         exitCode: null,
@@ -1832,7 +1872,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const rt = runtime.get(job.connectionId);
     if (!rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
-      const msg = "连接未开启或已断开，请重新连接后再试。";
+      const msg = t("errors.connectionNotOpenReconnect");
       await finalizeJob(job, {
         status: "error",
         exitCode: null,
@@ -1957,7 +1997,7 @@ module.exports = plugin.defineApp((ctx) => {
     const op = job.op;
     const conn = readConnections().find((c) => c.id === job.connectionId);
     if (!conn) {
-      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      const msg = t("errors.connectionDeletedGeneric");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2010,7 +2050,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const rt = runtime.get(job.connectionId);
     if (!rt || rt.status !== "connected" || !rt.secrets) {
-      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      const msg = t("errors.connectionNotOpen");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2025,7 +2065,7 @@ module.exports = plugin.defineApp((ctx) => {
     let effective = conn;
     if (conn.sshTunnel) {
       if (!rt.tunnel || !rt.tunnelPort) {
-        const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
+        const msg = t("errors.sshTunnelNotRunning");
         op.status = "error";
         op.error = msg;
         await finalizeJob(job, {
@@ -2153,7 +2193,7 @@ module.exports = plugin.defineApp((ctx) => {
     const op = job.op;
     const conn = readConnections().find((c) => c.id === job.connectionId);
     if (!conn) {
-      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      const msg = t("errors.connectionDeletedGeneric");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2168,7 +2208,7 @@ module.exports = plugin.defineApp((ctx) => {
       ? job.payload.args.map((item) => String(item))
       : [];
     if (!args.length) {
-      const msg = "Redis 命令不能为空";
+      const msg = t("errors.redisCommandEmpty");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2202,7 +2242,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const rt = runtime.get(job.connectionId);
     if (!rt || rt.status !== "connected" || !rt.secrets) {
-      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      const msg = t("errors.connectionNotOpen");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2217,7 +2257,7 @@ module.exports = plugin.defineApp((ctx) => {
     let effective = conn;
     if (conn.sshTunnel) {
       if (!rt.tunnel || !rt.tunnelPort) {
-        const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
+        const msg = t("errors.sshTunnelNotRunning");
         op.status = "error";
         op.error = msg;
         await finalizeJob(job, {
@@ -2376,7 +2416,7 @@ module.exports = plugin.defineApp((ctx) => {
     const action = s3ActionName(job);
     const conn = readConnections().find((c) => c.id === job.connectionId);
     if (!conn) {
-      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      const msg = t("errors.connectionDeletedGeneric");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2388,7 +2428,7 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     if (!s3PayloadFields(action)) {
-      const msg = "不支持的 S3 操作类型";
+      const msg = t("errors.unsupportedS3Action");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2422,7 +2462,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const rt = runtime.get(job.connectionId);
     if (!rt || rt.status !== "connected" || !rt.secrets) {
-      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      const msg = t("errors.connectionNotOpen");
       op.status = "error";
       op.error = msg;
       await finalizeJob(job, {
@@ -2531,7 +2571,8 @@ module.exports = plugin.defineApp((ctx) => {
     const job = jobs.get(String(id));
     if (!job || job.finished) return;
     job.cancelRequested = true;
-    job.cancelReason = reason || "已取消";
+    job.cancelDefault = !reason;
+    job.cancelReason = reason || t("errors.cancelled");
     if (job.phase === "confirm") {
       pendingConfirms.delete(job.id);
       finalizeCancelled(job);
@@ -2577,7 +2618,7 @@ module.exports = plugin.defineApp((ctx) => {
     if (!job || job.finished || job.phase !== "confirm") return;
     pendingConfirms.delete(jobId);
     if (!payload || payload.allow !== true) {
-      const msg = "用户拒绝执行";
+      const msg = t("errors.userDenied");
       job.op.status = "denied";
       job.op.error = msg;
       finalizeJob(job, {
@@ -2602,32 +2643,36 @@ module.exports = plugin.defineApp((ctx) => {
     const existingId = p.id ? String(p.id) : "";
     const prev = existingId ? readConnections().find((c) => c.id === existingId) || null : null;
     if (existingId && !prev) {
-      setNotice("error", "要编辑的连接不存在");
+      setNotice("error", t("errors.editMissingApp"));
       return;
     }
     if (prev && p.kind !== prev.kind) {
-      setNotice("error", "编辑连接时不能更改类型");
+      setNotice("error", t("errors.kindImmutable"));
       return;
     }
     const validation = commands.validateConnectionInput(p, prev);
     if (!validation.ok) {
-      setNotice("error", "连接信息有误：" + validation.errors.join("；"));
+      setNotice(
+        "error",
+        t("errors.invalidConnection", {
+          errors: validation.errors.join(t("common.listSeparator")),
+        })
+      );
       return;
     }
     const duplicate = commands.findDuplicateConnectionName(readConnections(), p, existingId);
     if (duplicate) {
       setNotice(
         "error",
-        "同一类型下已存在同名连接：" +
-          (duplicate.name || duplicate.id) +
-          "（" +
-          duplicate.kind +
-          "），请修改名称"
+        t("errors.duplicateName", {
+          name: duplicate.name || duplicate.id,
+          kind: duplicate.kind,
+        })
       );
       return;
     }
     if (!secretsAvailable()) {
-      setNotice("error", "系统凭据库不可用，无法保存密码或私钥。请检查系统凭据库后重试。");
+      setNotice("error", t("errors.keychainRetry"));
       return;
     }
     if (p.kind !== "ssh" && p.kind !== "s3") {
@@ -2635,7 +2680,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (tunnelId) {
         const tunnelConn = readConnections().find((c) => c.id === tunnelId);
         if (!tunnelConn || tunnelConn.kind !== "ssh") {
-          setNotice("error", "所选的 SSH 隧道连接不存在");
+          setNotice("error", t("errors.tunnelMissing"));
           return;
         }
       }
@@ -2654,7 +2699,7 @@ module.exports = plugin.defineApp((ctx) => {
         notice = null;
         bump(true);
       } catch (e) {
-        setNotice("error", "保存连接失败：" + errorText(e));
+        setNotice("error", t("errors.saveConnectionFailed", { detail: errorText(e) }));
       }
     });
   }
@@ -2733,7 +2778,7 @@ module.exports = plugin.defineApp((ctx) => {
         logWarn("[remote-ops] unknown contract request: " + String(kind));
       }
     } catch (e) {
-      setNotice("error", "请求失败：" + errorText(e));
+      setNotice("error", t("errors.requestFailed", { detail: errorText(e) }));
     }
     return id;
   }
@@ -2741,8 +2786,12 @@ module.exports = plugin.defineApp((ctx) => {
   // ------------------------------------------------------------------- RPC
 
   function unwrapRpc(res) {
-    if (!res) throw new Error("RPC 无响应");
-    if (res.ok === false) throw new Error(res.error || "RPC 失败 (" + (res.status || 0) + ")");
+    if (!res) throw new Error(t("errors.rpcNoResponse"));
+    if (res.ok === false) {
+      throw new Error(
+        res.error || t("errors.rpcFailed", { status: res.status || 0 })
+      );
+    }
     let body = res.json;
     if (body === undefined || body === null) {
       if (typeof res.text === "string" && res.text.trim()) {
@@ -2800,7 +2849,7 @@ module.exports = plugin.defineApp((ctx) => {
           }
         }
         const cancelled = Array.isArray(out.cancelled) ? out.cancelled : [];
-        for (const jobId of cancelled) cancelJob(String(jobId), "已取消");
+        for (const jobId of cancelled) cancelJob(String(jobId));
       })
       .then(cleanup, (e) => {
         cleanup();
@@ -2824,7 +2873,7 @@ module.exports = plugin.defineApp((ctx) => {
   function cleanupAll() {
     for (const job of jobs.values()) {
       job.cancelRequested = true;
-      job.cancelReason = "插件已卸载";
+      job.cancelReason = t("errors.pluginUnloaded");
       pendingConfirms.delete(job.id);
       if (job.builtinRequestId && !job.builtinCancelSent) {
         job.builtinCancelSent = true;

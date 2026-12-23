@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
+import { createI18nMock } from "../test-support/i18n.js";
 
 const require = createRequire(import.meta.url);
 
@@ -215,7 +216,13 @@ function createInitHost(options = {}) {
 
   const routeChanged = createSignal();
   let currentRoute = options.route || null;
+  const i18n = createI18nMock(createSignal, options.locale || "zh");
+  host.i18n = i18n;
+  host.setLocale = (locale) => {
+    i18n.setLocale(locale);
+  };
   const services = {
+    I18n: i18n,
     Contracts: {
       Use() {
         return live;
@@ -1408,6 +1415,69 @@ test("connection manager defaults to the first protocol that has connections", a
     assert.equal(findByKey(dialogTree, "manager-kind-select").props.value, "redis");
     assert.ok(findByText(dialogTree, "cache"));
     assert.equal(findByText(dialogTree, "prod-web"), null);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("window UI follows the OpenCode interface language and updates live", async () => {
+  const host = startWindow(
+    { connections: [sshConnection], auditCount: 2 },
+    { locale: "en" }
+  );
+  try {
+    assert.equal(host.panel.title, "Remote Ops");
+    assert.equal(host.dialogs["remote-ops-connections"].title, "Connections");
+    assert.equal(host.dialogs["remote-ops-settings"].title, "Settings");
+    assert.equal(host.commands.open.title, "Remote Ops: Toggle panel");
+    assert.equal(host.commands.connections.title, "Remote Ops: Manage connections");
+
+    let tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "Remote Ops"));
+    assert.ok(findByText(tree, "No remote operations yet"));
+    assert.ok(findByText(tree, "Operations 0 · Audit 2"));
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Connections");
+    assert.equal(findByKey(tree, "remote-ops-open-settings").props.text, "Settings");
+
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = host.dialogs["remote-ops-connections"].render(view, {});
+    assert.ok(findByText(dialogTree, "Connections"));
+    assert.ok(findByText(dialogTree, "Protocol"));
+    assert.equal(findByKey(dialogTree, "manager-count").content, "1 connection");
+    assert.equal(findByKey(dialogTree, "manager-new").props.text, "New connection");
+
+    // Switching the interface language redraws the panel and dialogs immediately.
+    host.setLocale("ja");
+    tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "リモート操作"));
+    assert.ok(findByText(tree, "リモート操作はまだありません"));
+    assert.ok(findByText(tree, "操作 0 件 · 監査 2 件"));
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "接続管理");
+    dialogTree = host.dialogs["remote-ops-connections"].render(view, {});
+    assert.ok(findByText(dialogTree, "接続管理"));
+    assert.ok(findByText(dialogTree, "プロトコル"));
+    assert.equal(findByKey(dialogTree, "manager-count").content, "1 件の接続");
+    assert.equal(findByKey(dialogTree, "manager-new").props.text, "新規接続");
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("connection form and validation follow the interface language", async () => {
+  const host = startWindow({ connections: [] }, { locale: "en" });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "ops-empty-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "New connection"));
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    const error = nodeText(findByKey(dialogTree, "form-error"));
+    assert.match(error, /Error: /);
+    assert.match(error, /Name is required/);
+    assert.match(error, /Host is required/);
+    assert.match(error, /Private key is required/);
   } finally {
     cleanupWindow(host);
   }

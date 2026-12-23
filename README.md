@@ -9,6 +9,7 @@
 ## 功能特性
 
 - **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
+- **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、English、日本語；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供 SSH 执行、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 11 个工具。
 - **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
@@ -41,6 +42,27 @@
 
 ## 安装
 
+### 方式一：通过 npm 安装（推荐）
+
+已发布到 npm：<https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` 会在 OpenCode 启动时自动检查更新；也可以固定版本（如 `opencode-remote-ops@0.1.0`）或通过 `opencode plugin update` 手动更新。
+
+也可以直接写入 `opencode.jsonc`：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### 方式二：本地插件目录（克隆仓库）
+
 将仓库放到 OpenCode 的本地插件目录，目录名保持 `opencode-remote-ops`：
 
 ```bash
@@ -58,13 +80,13 @@ git clone https://github.com/daemtri/opencode-remote-ops.git $dir
 
 安装或更新后：
 
-1. 重启 OpenCode Desktop，或重新发现本地插件目录。
+1. 重启 OpenCode Desktop，或在 **设置 → 扩展 → 插件** 中点击 **重新加载**（重新发现插件）。
 2. 如弹出「启用插件 Remote Ops？」能力确认，请点击 **启用**。
 3. 在 OpenCode CLI 中确认插件已加载：`opencode api plugin.list`（Windows 桌面版可使用安装目录下的 `opencode-cli.exe api plugin.list`）。
 
 输出应包含 `id: "remote-ops"`、`features: { server: true, gui: true }` 和 `state.status: "active"`。
 
-> 更新插件时在插件目录执行 `git pull`，随后重启或重新发现插件。GUI 半边正在运行时原地覆盖文件不一定会重新加载。
+> 本地目录更新时在插件目录执行 `git pull`，随后重启或重新加载插件。GUI 半边正在运行时原地覆盖文件不一定会重新加载。
 
 ## 使用
 
@@ -150,8 +172,10 @@ gui/
   plugin.toml           GUI manifest（contract 1.22，capabilities: process/secrets/server-rpc）
   app.js                app 半边：连接/隧道/Askpass/凭据/审计/RPC 轮询/内置驱动
   init.js               window 半边：面板、连接管理、设置、确认弹窗
-  lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse）
-test/                   单元测试与宿主模拟测试（233 个测试，17 个文件）
+  locales/              zh / en / ja 界面文案（跟随 OpenCode 语言设置）
+  lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
+test/                   单元测试与宿主模拟测试（237 个测试，18 个文件）
+test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
 
@@ -163,7 +187,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、宿主模拟执行/确认/取消/审计等。当前 `233/233` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `237/237` 测试通过。
 
 ```bash
 node --check src/server.js

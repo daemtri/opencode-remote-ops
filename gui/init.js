@@ -11,6 +11,7 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const commands = require("./lib/commands.js");
+const messages = require("./lib/messages.js");
 
 const PANEL_ID = "remote-ops";
 const MANAGER_DIALOG_ID = "remote-ops-connections";
@@ -18,15 +19,15 @@ const SETTINGS_DIALOG_ID = "remote-ops-settings";
 
 const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
 const CONNECTION_KINDS = ["ssh", "mysql", "postgres", "redis", "s3"];
-const OP_STATUS_LABEL = {
-  queued: "排队中",
-  waiting_confirm: "等待确认",
-  running: "运行中",
-  ok: "成功",
-  error: "失败",
-  denied: "已拒绝",
-  cancelled: "已取消",
-  timeout: "超时",
+const OP_STATUS_KEY = {
+  queued: "opStatus.queued",
+  waiting_confirm: "opStatus.waiting_confirm",
+  running: "opStatus.running",
+  ok: "opStatus.ok",
+  error: "opStatus.error",
+  denied: "opStatus.denied",
+  cancelled: "opStatus.cancelled",
+  timeout: "opStatus.timeout",
 };
 const OP_ACTIVE = { queued: true, waiting_confirm: true, running: true };
 
@@ -43,6 +44,30 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   const live = Contracts.Use("remote-ops");
   const rev = ctx.CreateSignal();
+  const I18n = ctx.GetService("I18n");
+
+  function t(key, args) {
+    try {
+      if (I18n && typeof I18n.T === "function") return I18n.T(key, args);
+    } catch (e) {
+      // ignore
+    }
+    return key;
+  }
+
+  function localeId() {
+    try {
+      const info = I18n && typeof I18n.Locale === "function" ? I18n.Locale() : null;
+      return info && info.id ? String(info.id) : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  messages.setTranslator(t);
+  if (I18n && I18n.Changed && typeof I18n.Changed.Connect === "function") {
+    I18n.Changed.Connect(() => rev.Fire());
+  }
 
   const ed = {
     name: ctx.CreateEditor(""),
@@ -124,7 +149,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const snap = apiNow();
     if (!snap || typeof snap.request !== "function") {
       try {
-        Toast.Error("远程操作", "插件引擎尚未就绪，请稍后重试");
+        Toast.Error(t("toast.title"), t("toast.engineNotReady"));
       } catch (e) {
         // ignore
       }
@@ -135,7 +160,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return true;
     } catch (e) {
       try {
-        Toast.Error("远程操作", String((e && e.message) || e));
+        Toast.Error(t("toast.title"), String((e && e.message) || e));
       } catch (e2) {
         // ignore
       }
@@ -233,10 +258,15 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function engineNotReady() {
     try {
-      Toast.Error("远程操作", "插件引擎尚未就绪，请稍后重试");
+      Toast.Error(t("toast.title"), t("toast.engineNotReady"));
     } catch (e) {
       // ignore
     }
+  }
+
+  function opStatusLabel(status) {
+    const key = OP_STATUS_KEY[status];
+    return key ? t(key) : status || "";
   }
 
   // ------------------------------------------------------- connection dialog
@@ -381,12 +411,12 @@ module.exports = plugin.defineWindow((ctx) => {
   function submitConnectionForm() {
     const snap = apiNow();
     if (!snap) {
-      form.error = "插件引擎尚未就绪";
+      form.error = t("errors.engineNotReady");
       rev.Fire();
       return;
     }
     if (form.editingId && !snap.connections.some((c) => c.id === form.editingId)) {
-      form.error = "要编辑的连接已不存在，请返回列表后重试";
+      form.error = t("errors.editMissing");
       rev.Fire();
       return;
     }
@@ -429,7 +459,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const validation = commands.validateConnectionInput(payload, editing);
     if (!validation.ok) {
-      form.error = validation.errors.join("；");
+      form.error = validation.errors.join(t("common.listSeparator"));
       rev.Fire();
       return;
     }
@@ -439,31 +469,29 @@ module.exports = plugin.defineWindow((ctx) => {
       form.editingId || ""
     );
     if (duplicate) {
-      form.error =
-        "同一类型下已存在同名连接：" +
-        (duplicate.name || duplicate.id) +
-        "（" +
-        duplicate.kind +
-        "），请修改名称";
+      form.error = t("errors.duplicateName", {
+        name: duplicate.name || duplicate.id,
+        kind: duplicate.kind,
+      });
       rev.Fire();
       return;
     }
     if (!snap.secretsAvailable) {
-      form.error = "系统凭据库不可用，无法保存密码或私钥。";
+      form.error = t("errors.secretsUnavailable");
       rev.Fire();
       return;
     }
     if (payload.kind !== "ssh" && payload.sshTunnel) {
       const exists = snap.connections.some((c) => c.kind === "ssh" && c.id === payload.sshTunnel);
       if (!exists) {
-        form.error = "所选的 SSH 隧道连接不存在";
+        form.error = t("errors.tunnelMissing");
         rev.Fire();
         return;
       }
     }
     form.error = "";
     if (!send("saveConnection", payload)) {
-      form.error = "无法提交保存请求";
+      form.error = t("errors.saveSubmitFailed");
       rev.Fire();
       return;
     }
@@ -490,7 +518,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.iconButton({
           key: keyPrefix + "-close",
           icon: "close",
-          label: "关闭",
+          label: t("common.close"),
           size: "small",
           variant: "ghost",
           onPress: view.Handler(() => {
@@ -533,7 +561,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ? ui.iconButton({
               key: opts.key + "-close",
               icon: "close",
-              label: "关闭提示",
+              label: t("common.dismiss"),
               size: "small",
               variant: "ghost",
               onPress: view.Handler(() => {
@@ -560,7 +588,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return buildBanner(view, {
       key: key || "secrets-warning",
       tone: "warning",
-      text: "系统凭据库不可用：无法保存或读取密码/私钥。",
+      text: t("banner.secrets"),
     });
   }
 
@@ -571,17 +599,17 @@ module.exports = plugin.defineWindow((ctx) => {
     body.push(
       ui.row({ key: "form-name-kind", w: "full", gap: 8, align: "end" }, [
         ui.col({ key: "form-name-col", grow: 1, minW: 0, gap: 4 }, [
-          formLabel("名称"),
+          formLabel(t("form.name")),
           ui.field({
             key: "form-name",
             editor: ed.name,
-            placeholder: "例如 prod-web",
+            placeholder: t("form.namePlaceholder"),
             w: "full",
             dir: "auto",
           }),
         ]),
         ui.col({ key: "form-kind-col", w: 150, gap: 4 }, [
-          formLabel("类型"),
+          formLabel(t("form.type")),
           ui.select({
             key: "form-kind",
             value: form.kind,
@@ -613,8 +641,8 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         }),
         ui.col({ key: "form-readonly-text", gap: 1, grow: 1, minW: 0 }, [
-          ui.text("只读连接", { size: 12, weight: "medium", color: "text-base" }),
-          ui.text("禁止写操作", { size: 11, color: "text-weaker", wrap: true }),
+          ui.text(t("form.readOnly"), { size: 12, weight: "medium", color: "text-base" }),
+          ui.text(t("form.readOnlyHint"), { size: 11, color: "text-weaker", wrap: true }),
         ]),
       ])
     );
@@ -627,18 +655,18 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.row({ key: "form-ssh-address", w: "full", gap: 8, align: "end" }, [
           ui.col({ key: "form-host-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel("主机"),
+            formLabel(t("form.host")),
             ui.field({
               key: "form-host",
               editor: ed.host,
-              placeholder: "10.0.0.5 或 host.example.com",
+              placeholder: t("form.hostPlaceholder"),
               w: "full",
               mono: true,
               dir: "ltr",
             }),
           ]),
           ui.col({ key: "form-port-col", w: 90, gap: 4 }, [
-            formLabel("端口"),
+            formLabel(t("form.port")),
             ui.field({
               key: "form-port",
               editor: ed.port,
@@ -652,7 +680,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
       body.push(
         ui.col({ key: "form-user-col", w: "full", gap: 4 }, [
-          formLabel("用户名"),
+          formLabel(t("form.username")),
           ui.field({
             key: "form-username",
             editor: ed.username,
@@ -664,13 +692,13 @@ module.exports = plugin.defineWindow((ctx) => {
       );
       body.push(
         ui.col({ key: "form-auth-col", w: "full", gap: 4 }, [
-          formLabel("认证方式"),
+          formLabel(t("form.auth")),
           ui.select({
             key: "form-auth",
             value: form.auth,
             options: [
-              { value: "key", label: "私钥" },
-              { value: "password", label: "密码" },
+              { value: "key", label: t("form.authKey") },
+              { value: "password", label: t("form.authPassword") },
             ],
             onChange: view.Handler((ev) => {
               if (!ev || !ev.value) return;
@@ -686,12 +714,12 @@ module.exports = plugin.defineWindow((ctx) => {
           editing && editing.kind === "ssh" && editing.auth === "key" && editing.sshKeyChunks > 0;
         body.push(
           ui.col({ key: "form-key-col", w: "full", gap: 4 }, [
-            formLabel("私钥（PEM）"),
+            formLabel(t("form.privateKey")),
             ui.field({
               key: "form-sshkey",
               editor: ed.sshKey,
               placeholder: savedKey
-                ? "已保存，留空保持不变"
+                ? t("form.savedKeep")
                 : "-----BEGIN OPENSSH PRIVATE KEY-----\n...",
               multiline: true,
               mono: true,
@@ -704,11 +732,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const savedPassphrase = editing && editing.kind === "ssh" && editing.auth === "key";
         body.push(
           ui.col({ key: "form-passphrase-col", w: "full", gap: 4 }, [
-            formLabel("私钥口令（可选）"),
+            formLabel(t("form.passphrase")),
             ui.field({
               key: "form-passphrase",
               editor: ed.sshPassphrase,
-              placeholder: savedPassphrase ? "已保存，留空保持不变" : "如私钥没有口令可留空",
+              placeholder: savedPassphrase
+                ? t("form.savedKeep")
+                : t("form.passphrasePlaceholder"),
               secure: true,
               w: "full",
               dir: "ltr",
@@ -719,11 +749,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const savedPassword = editing && editing.kind === "ssh" && editing.auth === "password";
         body.push(
           ui.col({ key: "form-sshpassword-col", w: "full", gap: 4 }, [
-            formLabel("SSH 密码"),
+            formLabel(t("form.sshPassword")),
             ui.field({
               key: "form-sshpassword",
               editor: ed.sshPassword,
-              placeholder: savedPassword ? "已保存，留空保持不变" : "SSH 登录密码",
+              placeholder: savedPassword
+                ? t("form.savedKeep")
+                : t("form.sshPasswordPlaceholder"),
               secure: true,
               w: "full",
               dir: "ltr",
@@ -739,7 +771,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.field({
             key: "form-s3endpoint",
             editor: ed.s3Endpoint,
-            placeholder: "https://s3.example.com 或留空",
+            placeholder: t("form.s3EndpointPlaceholder"),
             w: "full",
             mono: true,
             dir: "ltr",
@@ -791,7 +823,9 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.field({
             key: "form-s3secretaccesskey",
             editor: ed.s3SecretAccessKey,
-            placeholder: savedS3 ? "已保存，留空保持不变" : "输入 Secret Access Key",
+            placeholder: savedS3
+              ? t("form.savedKeep")
+              : t("form.s3SecretPlaceholder"),
             secure: true,
             w: "full",
             dir: "ltr",
@@ -804,7 +838,9 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.field({
             key: "form-s3sessiontoken",
             editor: ed.s3SessionToken,
-            placeholder: savedS3 ? "已保存，留空保持不变" : "可选，使用临时凭据时填写",
+            placeholder: savedS3
+              ? t("form.savedKeep")
+              : t("form.s3SessionPlaceholder"),
             secure: true,
             w: "full",
             dir: "ltr",
@@ -824,7 +860,7 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
           ui.col({ key: "form-s3virtualhostedstyle-text", gap: 1, grow: 1, minW: 0 }, [
             ui.text("Virtual Hosted Style", { size: 12, weight: "medium", color: "text-base" }),
-            ui.text("使用 bucket.host 形式访问", { size: 11, color: "text-weaker", wrap: true }),
+            ui.text(t("form.vhsHint"), { size: 11, color: "text-weaker", wrap: true }),
           ]),
         ])
       );
@@ -832,19 +868,21 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.row({ key: "form-db-address", w: "full", gap: 8, align: "end" }, [
           ui.col({ key: "form-dbhost-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel("主机"),
+            formLabel(t("form.host")),
             ui.field({
               key: "form-dbhost",
               editor: ed.dbHost,
               placeholder:
-                form.kind === "redis" ? "redis.internal 或 127.0.0.1" : "db.internal 或 127.0.0.1",
+                form.kind === "redis"
+                  ? t("form.dbHostPlaceholderRedis")
+                  : t("form.dbHostPlaceholder"),
               w: "full",
               mono: true,
               dir: "ltr",
             }),
           ]),
           ui.col({ key: "form-dbport-col", w: 90, gap: 4 }, [
-            formLabel("端口"),
+            formLabel(t("form.port")),
             ui.field({
               key: "form-dbport",
               editor: ed.dbPort,
@@ -859,7 +897,7 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.row({ key: "form-db-ident", w: "full", gap: 8, align: "end" }, [
           ui.col({ key: "form-dbname-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel(form.kind === "redis" ? "数据库编号" : "数据库名"),
+            formLabel(form.kind === "redis" ? t("form.dbIndex") : t("form.dbName")),
             ui.field({
               key: "form-dbname",
               editor: ed.dbName,
@@ -869,11 +907,12 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ]),
           ui.col({ key: "form-dbuser-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel(form.kind === "redis" ? "用户名（可选）" : "用户名"),
+            formLabel(form.kind === "redis" ? t("form.usernameOptional") : t("form.username")),
             ui.field({
               key: "form-dbuser",
               editor: ed.dbUser,
-              placeholder: form.kind === "redis" ? "留空或 ACL 用户名" : "app",
+              placeholder:
+                form.kind === "redis" ? t("form.dbUserPlaceholderRedis") : "app",
               w: "full",
               dir: "ltr",
             }),
@@ -883,33 +922,33 @@ module.exports = plugin.defineWindow((ctx) => {
       const savedDbPassword = editing && editing.kind !== "ssh";
       body.push(
         ui.col({ key: "form-dbpassword-col", w: "full", gap: 4 }, [
-          formLabel(form.kind === "redis" ? "密码（可选）" : "数据库密码"),
+          formLabel(form.kind === "redis" ? t("form.passwordOptional") : t("form.dbPassword")),
           ui.field({
             key: "form-dbpassword",
             editor: ed.dbPassword,
             placeholder: savedDbPassword
-              ? "已保存，留空保持不变"
+              ? t("form.savedKeep")
               : form.kind === "redis"
-                ? "可留空"
-                : "数据库用户密码",
+                ? t("form.passwordBlank")
+                : t("form.dbPasswordPlaceholder"),
             secure: true,
             w: "full",
             dir: "ltr",
           }),
         ])
       );
-      const tunnelOptions = [{ value: "", label: "不使用（直连）" }];
+      const tunnelOptions = [{ value: "", label: t("form.tunnelNone") }];
       for (const c of snap.connections || []) {
         if (c.kind === "ssh") {
           tunnelOptions.push({ value: c.id, label: (c.name || c.id) + " · " + (c.target || "") });
         }
       }
       if (form.sshTunnel && !tunnelOptions.some((o) => o.value === form.sshTunnel)) {
-        tunnelOptions.push({ value: form.sshTunnel, label: "（当前选择的 SSH 连接已删除）" });
+        tunnelOptions.push({ value: form.sshTunnel, label: t("form.tunnelDeleted") });
       }
       body.push(
         ui.col({ key: "form-tunnel-col", w: "full", gap: 4 }, [
-          formLabel("SSH 隧道"),
+          formLabel(t("form.tunnel")),
           ui.select({
             key: "form-tunnel",
             value: form.sshTunnel || "",
@@ -926,7 +965,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     if (form.error) {
       body.push(
-        ui.text("错误：" + form.error, {
+        ui.text(t("common.errorPrefix", { message: form.error }), {
           key: "form-error",
           size: 11,
           color: "status-danger",
@@ -945,7 +984,12 @@ module.exports = plugin.defineWindow((ctx) => {
       : null;
     const isEdit = !!form.editingId;
     return ui.col({ key: "remote-ops-connection-form", w: "full", gap: 0 }, [
-      buildDialogHeader(view, "form", isEdit ? "编辑连接" : "新建连接", ""),
+      buildDialogHeader(
+        view,
+        "form",
+        isEdit ? t("form.editTitle") : t("form.newTitle"),
+        ""
+      ),
       ui.col(
         { key: "form-body", w: "full", px: 16, pt: 12, pb: 8, gap: 12, maxH: 460, scrollY: true },
         buildFormFields(view, snap, editing)
@@ -953,7 +997,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.row({ key: "form-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
         ui.button({
           key: "form-back",
-          text: "返回列表",
+          text: t("common.backToList"),
           icon: "arrow-left",
           variant: "ghost",
           size: "small",
@@ -964,7 +1008,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.spacer(),
         ui.button({
           key: "dialog-save",
-          text: "保存",
+          text: t("common.save"),
           variant: "primary",
           size: "small",
           onPress: view.Handler(() => {
@@ -980,7 +1024,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const busy = status === "connecting";
     const top = [
       statusDot(connectionStatusColor(status), 7, c.id + "-dot"),
-      ui.text(c.name || "(未命名)", {
+      ui.text(c.name || t("common.unnamed"), {
         key: c.id + "-name",
         size: 13,
         weight: "medium",
@@ -991,13 +1035,20 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     ];
     if (c.readOnly) {
-      top.push(ui.badge({ key: c.id + "-readonly", text: "只读", variant: "warning", icon: "lock" }));
+      top.push(
+        ui.badge({
+          key: c.id + "-readonly",
+          text: t("common.readOnly"),
+          variant: "warning",
+          icon: "lock",
+        })
+      );
     }
     top.push(
       ui.iconButton({
         key: c.id + "-edit",
         icon: "pencil-line",
-        label: "编辑连接",
+        label: t("conn.edit"),
         size: "small",
         variant: "ghost",
         disabled: busy,
@@ -1010,7 +1061,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.iconButton({
         key: c.id + "-delete",
         icon: "trash",
-        label: "删除连接",
+        label: t("conn.delete"),
         size: "small",
         variant: "ghost",
         color: "status-danger",
@@ -1024,25 +1075,44 @@ module.exports = plugin.defineWindow((ctx) => {
     const statusLine = [];
     if (status === "connecting") {
       statusLine.push(ui.loader({ key: c.id + "-loader", size: 10 }));
-      statusLine.push(ui.text("连接中…", { key: c.id + "-status", size: 11, color: "status-warning" }));
-    } else if (status === "error") {
       statusLine.push(
-        ui.text("连接失败" + (c.error ? "：" + c.error : ""), {
+        ui.text(t("conn.connecting"), {
           key: c.id + "-status",
           size: 11,
-          color: "status-danger",
-          wrap: true,
-          grow: 1,
-          minW: 0,
+          color: "status-warning",
         })
+      );
+    } else if (status === "error") {
+      statusLine.push(
+        ui.text(
+          c.error
+            ? t("conn.failedDetail", { error: c.error })
+            : t("conn.failed"),
+          {
+            key: c.id + "-status",
+            size: 11,
+            color: "status-danger",
+            wrap: true,
+            grow: 1,
+            minW: 0,
+          }
+        )
       );
     } else if (status === "connected") {
       statusLine.push(
-        ui.text("已连接", { key: c.id + "-status", size: 11, color: "status-success" })
+        ui.text(t("conn.connected"), {
+          key: c.id + "-status",
+          size: 11,
+          color: "status-success",
+        })
       );
     } else {
       statusLine.push(
-        ui.text("未连接", { key: c.id + "-status", size: 11, color: "text-weaker" })
+        ui.text(t("conn.disconnected"), {
+          key: c.id + "-status",
+          size: 11,
+          color: "text-weaker",
+        })
       );
     }
 
@@ -1074,7 +1144,11 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.row(
       { key: "manager-kind-filter", w: "full", px: 16, pt: 10, pb: 0, gap: 8, align: "center" },
       [
-        ui.text("协议", { key: "manager-kind-label", size: 11, color: "text-weak" }),
+        ui.text(t("common.protocol"), {
+          key: "manager-kind-label",
+          size: 11,
+          color: "text-weak",
+        }),
         ui.col({ key: "manager-kind-col", grow: 1, minW: 0 }, [
           ui.select({
             key: "manager-kind-select",
@@ -1099,8 +1173,12 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.col({ key: "conn-empty", w: "full", center: true, gap: 8, py: 24, px: 12 }, [
           ui.icon("server", { size: 22, color: "icon-weaker" }),
-          ui.text("还没有连接", { size: 13, weight: "semibold", color: "text-strong" }),
-          ui.text("添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接。", {
+          ui.text(t("manager.emptyTitle"), {
+            size: 13,
+            weight: "semibold",
+            color: "text-strong",
+          }),
+          ui.text(t("manager.emptyHint"), {
             size: 11,
             color: "text-weak",
             textAlign: "center",
@@ -1109,7 +1187,7 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
           ui.button({
             key: "conn-empty-new",
-            text: "新建连接",
+            text: t("common.newConnection"),
             icon: "plus",
             variant: "primary",
             size: "small",
@@ -1127,12 +1205,12 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.col({ key: "conn-empty-tab", w: "full", center: true, gap: 6, py: 22, px: 12 }, [
           ui.icon("server", { size: 20, color: "icon-weaker" }),
-          ui.text("暂无 " + KIND_LABEL[activeKind] + " 连接", {
+          ui.text(t("manager.emptyKindTitle", { kind: KIND_LABEL[activeKind] }), {
             size: 12,
             weight: "semibold",
             color: "text-strong",
           }),
-          ui.text("点击「新建连接」添加 " + KIND_LABEL[activeKind] + " 连接。", {
+          ui.text(t("manager.emptyKindHint", { kind: KIND_LABEL[activeKind] }), {
             size: 11,
             color: "text-weak",
             textAlign: "center",
@@ -1175,14 +1253,14 @@ module.exports = plugin.defineWindow((ctx) => {
     const activeKind = activeManagerKind(conns);
     const showKindFilter = conns.length > 0;
     return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, kids([
-      buildDialogHeader(view, "manager", "连接管理", ""),
+      buildDialogHeader(view, "manager", t("manager.title"), ""),
       showKindFilter ? buildManagerKindFilter(view, conns, activeKind) : null,
       ui.col(
         { key: "manager-body", w: "full", px: 16, pt: showKindFilter ? 8 : 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
         buildManagerList(view, snap, activeKind)
       ),
       ui.row({ key: "manager-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
-        ui.text(conns.length + " 个连接", {
+        ui.text(t("manager.count", { count: conns.length }), {
           key: "manager-count",
           size: 11,
           color: "text-weaker",
@@ -1192,7 +1270,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
         ui.button({
           key: "manager-new",
-          text: "新建连接",
+          text: t("common.newConnection"),
           icon: "plus",
           variant: "primary",
           size: "small",
@@ -1209,14 +1287,14 @@ module.exports = plugin.defineWindow((ctx) => {
     const saveSummary = !!(snap.settings && snap.settings.saveOutputSummary === true);
     const auditCount = Number(snap.auditCount) || 0;
     return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
-      buildDialogHeader(view, "settings", "设置", "", () => {
+      buildDialogHeader(view, "settings", t("settings.title"), "", () => {
         Dialog.Close();
       }),
       ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, [
         ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
           ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.text("审计保存脱敏输出摘要", { size: 12, weight: "medium", color: "text-base" }),
-            ui.text("在审计记录里保存最多 2000 字符的脱敏输出，便于事后排查。", {
+            ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),
+            ui.text(t("settings.summaryHint"), {
               size: 11,
               color: "text-weaker",
               wrap: true,
@@ -1233,8 +1311,8 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.box({ key: "settings-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
         ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
           ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.text("清空审计记录", { size: 12, weight: "medium", color: "text-base" }),
-            ui.text("删除全部审计条目（不影响当前操作流）。已保存 " + auditCount + " 条。", {
+            ui.text(t("settings.clearTitle"), { size: 12, weight: "medium", color: "text-base" }),
+            ui.text(t("settings.clearHint", { count: auditCount }), {
               size: 11,
               color: "text-weaker",
               wrap: true,
@@ -1242,7 +1320,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ]),
           ui.button({
             key: "remote-ops-clear-audit",
-            text: "清空",
+            text: t("common.clear"),
             variant: "danger",
             size: "small",
             disabled: !(auditCount > 0),
@@ -1286,20 +1364,19 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (!next) break;
         promptedConfirms[next.jobId] = true;
-        const kindLabel = KIND_LABEL[next.kind] || next.kind || "远程";
+        const kindLabel =
+          KIND_LABEL[next.kind] || next.kind || t("confirm.remoteKind");
         let allow = false;
         try {
           allow = await Dialog.ConfirmAsync({
-            title: "确认远程写操作",
-            body:
-              "连接「" +
-              (next.connectionName || next.connectionId) +
-              "」（" +
-              kindLabel +
-              "）请求执行写操作：\n\n" +
-              (next.summary || ""),
-            confirmLabel: "执行",
-            cancelLabel: "拒绝",
+            title: t("confirm.writeTitle"),
+            body: t("confirm.writeBody", {
+              name: next.connectionName || next.connectionId,
+              kind: kindLabel,
+              summary: next.summary || "",
+            }),
+            confirmLabel: t("confirm.run"),
+            cancelLabel: t("confirm.deny"),
             destructive: true,
           });
         } catch (e) {
@@ -1323,9 +1400,9 @@ module.exports = plugin.defineWindow((ctx) => {
       let ok = false;
       try {
         ok = await Dialog.ConfirmAsync({
-          title: "删除连接「" + (conn.name || conn.id) + "」？",
-          body: "将同时删除系统凭据库中保存的密码/私钥，且无法恢复。",
-          confirmLabel: "删除",
+          title: t("confirm.deleteTitle", { name: conn.name || conn.id }),
+          body: t("confirm.deleteBody"),
+          confirmLabel: t("confirm.delete"),
           destructive: true,
         });
       } catch (e) {
@@ -1343,9 +1420,9 @@ module.exports = plugin.defineWindow((ctx) => {
       let ok = false;
       try {
         ok = await Dialog.ConfirmAsync({
-          title: "清空审计记录？",
-          body: "将删除全部审计条目（不影响当前操作流）。",
-          confirmLabel: "清空",
+          title: t("confirm.clearAuditTitle"),
+          body: t("confirm.clearAuditBody"),
+          confirmLabel: t("confirm.clear"),
           destructive: true,
         });
       } catch (e) {
@@ -1359,7 +1436,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildConnectionSummary(conns) {
     if (!conns.length) {
-      return ui.text("尚未配置连接", {
+      return ui.text(t("panel.summaryEmpty"), {
         key: "remote-ops-summary-empty",
         size: 11,
         color: "text-weaker",
@@ -1375,10 +1452,10 @@ module.exports = plugin.defineWindow((ctx) => {
       counts[status] += 1;
     }
     const order = [
-      ["connected", "已连接", "status-success", "text-weak"],
-      ["connecting", "连接中", "status-warning", "text-weak"],
-      ["error", "失败", "status-danger", "status-danger"],
-      ["disconnected", "未连接", "text-weaker", "text-weaker"],
+      ["connected", "summary.connected", "status-success", "text-weak"],
+      ["connecting", "summary.connecting", "status-warning", "text-weak"],
+      ["error", "summary.error", "status-danger", "status-danger"],
+      ["disconnected", "summary.disconnected", "text-weaker", "text-weaker"],
     ];
     const items = [];
     for (const entry of order) {
@@ -1387,7 +1464,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.row({ key: "summary-" + entry[0], gap: 4, align: "center", minW: 0 }, [
           statusDot(entry[2], 6, "summary-" + entry[0] + "-dot"),
-          ui.text(count + " " + entry[1], {
+          ui.text(t(entry[1], { count }), {
             key: "summary-" + entry[0] + "-text",
             size: 11,
             color: entry[3],
@@ -1417,18 +1494,23 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "remote-ops-title", grow: 1, minW: 0, gap: 3 }, [
           ui.row({ key: "remote-ops-title-row", gap: 6, align: "center", minW: 0 }, [
             ui.icon("server", { size: 14, color: "icon-weak" }),
-            ui.text("远程操作", { size: 13, weight: "semibold", color: "text-strong", truncate: true }),
+            ui.text(t("panel.title"), {
+              size: 13,
+              weight: "semibold",
+              color: "text-strong",
+              truncate: true,
+            }),
           ]),
           buildConnectionSummary(conns),
         ]),
         ui.button({
           key: "remote-ops-open-connections",
-          text: "连接管理",
+          text: t("panel.connections"),
           icon: "sliders",
           variant: "outline",
           size: "small",
           disabled: !snap,
-          help: "新建、编辑或删除 SSH / 数据库 / S3 连接",
+          help: t("panel.connectionsHelp"),
           onPress: view.Handler(() => {
             openManager("list");
           }),
@@ -1438,21 +1520,21 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildToolbar(view, snap, allOps) {
-    const connOptions = [{ value: "", label: "全部连接" }];
+    const connOptions = [{ value: "", label: t("toolbar.allConnections") }];
     for (const c of snap.connections || []) {
       const base = c.name || c.id;
       const kind = KIND_LABEL[c.kind] || c.kind || "";
       connOptions.push({ value: c.id, label: kind ? base + " · " + kind : base });
     }
     if (filterConnection && !connOptions.some((o) => o.value === filterConnection)) {
-      connOptions.push({ value: filterConnection, label: "已删除的连接" });
+      connOptions.push({ value: filterConnection, label: t("toolbar.deletedConnection") });
     }
     return ui.row({ key: "ops-toolbar", w: "full", px: 12, py: 8, gap: 8, align: "center", wrap: true }, [
       ui.select({
         key: "ops-filter-conn",
         value: filterConnection,
         options: connOptions,
-        placeholder: "全部连接",
+        placeholder: t("toolbar.allConnections"),
         grow: 1,
         minW: 150,
         onChange: view.Handler((ev) => {
@@ -1462,7 +1544,7 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
       ui.checkbox({
         key: "ops-only-write",
-        text: "只看写",
+        text: t("toolbar.onlyWrite"),
         checked: onlyWrite,
         onChange: view.Handler((ev) => {
           onlyWrite = !!(ev && ev.checked);
@@ -1471,12 +1553,12 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
       ui.button({
         key: "ops-clear",
-        text: "清空",
+        text: t("toolbar.clear"),
         icon: "trash",
         variant: "ghost",
         size: "small",
         disabled: allOps.length === 0,
-        help: "清空当前显示的操作（不删除审计记录）",
+        help: t("toolbar.clearHelp"),
         onPress: view.Handler(() => {
           send("clearDisplay", {});
           expandedOpId = "";
@@ -1494,7 +1576,7 @@ module.exports = plugin.defineWindow((ctx) => {
       op.status === "running"
         ? ui.loader({ key: op.id + "-loader", size: 10 })
         : statusDot(opStatusColor(op.status), 7, op.id + "-dot"),
-      ui.text(op.summary || "(无摘要)", {
+      ui.text(op.summary || t("op.noSummary"), {
         key: op.id + "-summary",
         size: 12,
         color: "text-base",
@@ -1511,7 +1593,7 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     ];
     const meta = [
-      ui.text(OP_STATUS_LABEL[op.status] || op.status || "", {
+      ui.text(opStatusLabel(op.status), {
         key: op.id + "-status",
         size: 11,
         weight: "medium",
@@ -1519,7 +1601,9 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
       ui.badge({ key: op.id + "-kind", text: KIND_LABEL[op.kind] || op.kind || "?", variant: "subtle" }),
     ];
-    if (op.write) meta.push(ui.badge({ key: op.id + "-write", text: "写", variant: "warning" }));
+    if (op.write) {
+      meta.push(ui.badge({ key: op.id + "-write", text: t("op.writeBadge"), variant: "warning" }));
+    }
     meta.push(
       ui.text(op.connectionName || op.connectionId || "-", {
         key: op.id + "-conn",
@@ -1587,7 +1671,7 @@ module.exports = plugin.defineWindow((ctx) => {
       parts.push(
         ui.col({ key: op.id + "-detail", w: "full", gap: 6, px: 10, pb: 10 }, kids([
           op.status === "waiting_confirm"
-            ? ui.text("等待确认", {
+            ? ui.text(t("op.waitingConfirm"), {
                 key: op.id + "-confirm-hint",
                 size: 11,
                 color: "status-warning",
@@ -1595,7 +1679,7 @@ module.exports = plugin.defineWindow((ctx) => {
               })
             : null,
           op.error
-            ? ui.text("错误：" + op.error, {
+            ? ui.text(t("common.errorPrefix", { message: op.error }), {
                 key: op.id + "-error",
                 size: 11,
                 color: "status-danger",
@@ -1603,7 +1687,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 selectable: true,
               })
             : null,
-          ui.text("输出", { key: op.id + "-output-label", size: 10, color: "text-weaker" }),
+          ui.text(t("op.output"), { key: op.id + "-output-label", size: 10, color: "text-weaker" }),
           ui.col(
             {
               key: op.id + "-output",
@@ -1616,7 +1700,7 @@ module.exports = plugin.defineWindow((ctx) => {
               border: "border-weak",
             },
             [
-              ui.text(op.output ? op.output : "(无输出)", {
+              ui.text(op.output ? op.output : t("op.noOutput"), {
                 size: 11,
                 color: "text-weak",
                 mono: true,
@@ -1644,10 +1728,15 @@ module.exports = plugin.defineWindow((ctx) => {
     if (allOps.length && filtered) {
       return ui.col({ key: "ops-empty-filtered", w: "full", grow: 1, center: true, gap: 8, pad: 24 }, [
         ui.icon("magnifying-glass", { size: 20, color: "icon-weaker" }),
-        ui.text("当前筛选条件下没有操作", { size: 12, color: "text-weak", textAlign: "center", wrap: true }),
+        ui.text(t("ops.filteredEmpty"), {
+          size: 12,
+          color: "text-weak",
+          textAlign: "center",
+          wrap: true,
+        }),
         ui.button({
           key: "ops-reset-filters",
-          text: "清除筛选",
+          text: t("ops.clearFilters"),
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
@@ -1661,15 +1750,15 @@ module.exports = plugin.defineWindow((ctx) => {
     const noConnections = !(snap.connections || []).length;
     return ui.col({ key: "ops-empty", w: "full", grow: 1, center: true, gap: 8, pad: 24 }, kids([
       ui.icon("terminal", { size: 22, color: "icon-weaker" }),
-      ui.text("暂无远程操作", { size: 13, weight: "semibold", color: "text-strong" }),
+      ui.text(t("ops.emptyTitle"), { size: 13, weight: "semibold", color: "text-strong" }),
       ui.text(
-        noConnections ? "添加一个 SSH、数据库或 S3 连接。" : "操作记录会显示在这里。",
+        noConnections ? t("ops.emptyHintNoConnections") : t("ops.emptyHint"),
         { size: 11, color: "text-weaker", textAlign: "center", wrap: true, maxW: 320 }
       ),
       noConnections
         ? ui.button({
             key: "ops-empty-open-connections",
-            text: "添加连接",
+            text: t("ops.addConnection"),
             icon: "plus",
             variant: "primary",
             size: "small",
@@ -1698,10 +1787,17 @@ module.exports = plugin.defineWindow((ctx) => {
       kids([
         runningCount > 0 ? ui.loader({ key: "footer-loader", size: 10 }) : null,
         runningCount > 0
-          ? ui.text(runningCount + " 进行中", { key: "footer-running", size: 11, color: "status-info" })
+          ? ui.text(t("footer.running", { count: runningCount }), {
+              key: "footer-running",
+              size: 11,
+              color: "status-info",
+            })
           : null,
         ui.text(
-          "操作 " + visibleCount + " 条 · 审计 " + (Number(snap.auditCount) || 0) + " 条",
+          t("footer.counts", {
+            ops: visibleCount,
+            audit: Number(snap.auditCount) || 0,
+          }),
           {
             key: "footer-counts",
             size: 11,
@@ -1713,7 +1809,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ),
         ui.button({
           key: "remote-ops-open-settings",
-          text: "设置",
+          text: t("footer.settings"),
           icon: "settings-gear",
           variant: "ghost",
           size: "small",
@@ -1733,7 +1829,7 @@ module.exports = plugin.defineWindow((ctx) => {
       root.push(
         ui.col({ key: "remote-ops-waiting", w: "full", grow: 1, center: true, gap: 8, pad: 24 }, [
           ui.loader({ size: 16 }),
-          ui.text("正在等待远程操作引擎…", { size: 12, color: "text-weak" }),
+          ui.text(t("panel.waiting"), { size: 12, color: "text-weak" }),
         ])
       );
       return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
@@ -1797,8 +1893,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddPanel({
     id: PANEL_ID,
-    title: "远程操作",
-    description: "SSH / 数据库 / S3 远程操作与审计",
+    title: t("panel.title"),
+    description: t("panel.description"),
     icon: "server",
     order: 32,
     width: 540,
@@ -1806,6 +1902,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const directory = props && props.directory ? String(props.directory) : "";
       if (directory) reportDirectory(directory);
       const version = [
+        localeId(),
         live.State(),
         live.Generation(),
         rev.Version(),
@@ -1827,7 +1924,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddDialog({
     id: MANAGER_DIALOG_ID,
-    title: "连接管理",
+    title: t("manager.title"),
     size: "tall",
     render: (view) => {
       // Every editor's Version() must be in this memo: the form view draws
@@ -1835,6 +1932,7 @@ module.exports = plugin.defineWindow((ctx) => {
       // unfocusable by mouse in Desktop.
       const editorVersion = editorList.map((editor) => editor.Version()).join(",");
       const version = [
+        localeId(),
         live.State(),
         live.Generation(),
         rev.Version(),
@@ -1859,10 +1957,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddDialog({
     id: SETTINGS_DIALOG_ID,
-    title: "设置",
+    title: t("settings.title"),
     size: "normal",
     render: (view) => {
-      const version = [live.State(), live.Generation(), rev.Version()].join("|");
+      const version = [localeId(), live.State(), live.Generation(), rev.Version()].join("|");
       return view.Memo("remote-ops-settings-dialog", version, () => buildSettingsDialog(view));
     },
     onDismiss: () => {
@@ -1872,8 +1970,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "open",
-    title: "Remote Ops: 切换面板",
-    description: "SSH / 数据库 / S3 远程操作与审计",
+    title: t("command.open.title"),
+    description: t("panel.description"),
     keywords: "remote ssh mysql postgres redis s3 database panel",
     slash: { name: "remote-ops" },
     requiresSession: true,
@@ -1884,8 +1982,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "connections",
-    title: "Remote Ops: 管理连接",
-    description: "新建、编辑或删除 SSH / 数据库 / S3 连接",
+    title: t("command.connections.title"),
+    description: t("command.connections.description"),
     keywords: "remote ssh mysql postgres redis s3 database connection manage",
     requiresSession: true,
     run: () => {

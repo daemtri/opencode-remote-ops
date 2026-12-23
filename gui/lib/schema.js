@@ -1,6 +1,8 @@
 // Metadata queries used by the db_schema tool (CommonJS mirror of
 // src/lib/schema-sql.js for the GUI runtime).
 
+const { msg } = require("./messages.js");
+
 function escapeLiteral(value, backslashEscapes) {
   let text = String(value ?? "");
   if (backslashEscapes) text = text.replace(/\\/g, "\\\\");
@@ -10,7 +12,7 @@ function escapeLiteral(value, backslashEscapes) {
 function buildSchemaSql(kind, table) {
   const rawTable = String(table ?? "");
   if (/[\x00-\x1f\x7f]/.test(rawTable)) {
-    throw new Error("表名不能包含控制字符");
+    throw new Error(msg("errors.tableControl", "表名不能包含控制字符"));
   }
   const tableName = rawTable.trim();
 

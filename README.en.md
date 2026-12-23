@@ -9,6 +9,7 @@
 ## Features
 
 - **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
+- **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, English, and Japanese catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 11 tools covering SSH commands, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
@@ -41,6 +42,27 @@
 
 ## Installation
 
+### Option 1: Install from npm (recommended)
+
+Published on npm: <https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` checks for updates on startup; you can also pin a version (for example `opencode-remote-ops@0.1.0`) or update manually with `opencode plugin update`.
+
+Or add it directly to `opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### Option 2: Local plugin directory (clone the repository)
+
 Place this repository in OpenCode's local plugin directory with the directory name `opencode-remote-ops`:
 
 ```bash
@@ -58,13 +80,13 @@ git clone https://github.com/daemtri/opencode-remote-ops.git $dir
 
 After installing or updating:
 
-1. Restart OpenCode Desktop or re-discover local plugins.
+1. Restart OpenCode Desktop, or click **Reload** in **Settings → Extensions → Plugins** (re-discover local plugins).
 2. If the **"Enable plugin Remote Ops?"** capability prompt appears, click **Enable**.
 3. Confirm the plugin is loaded with `opencode api plugin.list` (on Windows Desktop you can use `opencode-cli.exe api plugin.list` from the installation directory).
 
 The output should include `id: "remote-ops"`, `features: { server: true, gui: true }`, and `state.status: "active"`.
 
-> To update, run `git pull` in the plugin directory, then restart or re-discover the plugin. Overwriting GUI files in place while Desktop is running may not reload the GUI half.
+> To update a local checkout, run `git pull` in the plugin directory, then restart or reload the plugin. Overwriting GUI files in place while Desktop is running may not reload the GUI half.
 
 ## Usage
 
@@ -150,8 +172,10 @@ gui/
   plugin.toml           GUI manifest (contract 1.22, capabilities: process/secrets/server-rpc)
   app.js                app half: connections/tunnels/Askpass/credentials/audit/RPC polling/drivers
   init.js               window half: panel, connection manager, settings, confirm dialogs
-  lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse)
-test/                   unit tests and host simulation tests (233 tests, 17 files)
+  locales/              zh / en / ja interface catalogs (follow OpenCode language)
+  lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
+test/                   unit tests and host simulation tests (237 tests, 18 files)
+test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
 
@@ -163,7 +187,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, and host-simulated execution/confirmation/cancellation/audit. Currently `233/233` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `237/237` tests pass.
 
 ```bash
 node --check src/server.js

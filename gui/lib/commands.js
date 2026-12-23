@@ -1,43 +1,57 @@
 // Pure builders/validators for SSH command lines and connection metadata.
 
+const { msg } = require("./messages.js");
+
 function programFor(base, platform) {
   return platform === "windows" ? `${base}.exe` : base;
 }
 
-function validatePort(value, label = "端口") {
+function validatePort(value, label = msg("fields.port", "端口")) {
   const text = String(value ?? "").trim();
-  if (!/^\d+$/.test(text)) return `${label}必须是 1..65535 的整数`;
+  if (!/^\d+$/.test(text)) {
+    return msg("validation.port.integer", "{{label}}必须是 1..65535 的整数", { label });
+  }
   const port = Number(text);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return `${label}必须是 1..65535 的整数`;
+    return msg("validation.port.integer", "{{label}}必须是 1..65535 的整数", { label });
   }
   return "";
 }
 
 function validateToken(value, label) {
   const raw = String(value ?? "");
-  if (/[\x00-\x1f\x7f]/.test(raw)) return `${label}不能包含空白或控制字符`;
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return msg("validation.token.control", "{{label}}不能包含空白或控制字符", { label });
+  }
   const text = raw.trim();
-  if (!text) return `${label}必填`;
-  if (text.startsWith("-")) return `${label}不能以 - 开头`;
-  if (/\s/.test(text)) return `${label}不能包含空白或控制字符`;
+  if (!text) return msg("validation.token.required", "{{label}}必填", { label });
+  if (text.startsWith("-")) {
+    return msg("validation.token.leadingDash", "{{label}}不能以 - 开头", { label });
+  }
+  if (/\s/.test(text)) {
+    return msg("validation.token.control", "{{label}}不能包含空白或控制字符", { label });
+  }
   return "";
 }
 
-function validateHost(value, label = "主机") {
+function validateHost(value, label = msg("fields.host", "主机")) {
   return validateToken(value, label);
 }
 
-function validateUser(value, label = "用户名") {
+function validateUser(value, label = msg("fields.username", "用户名")) {
   return validateToken(value, label);
 }
 
 function validateName(value) {
   const raw = String(value ?? "");
-  if (/[\x00-\x1f\x7f]/.test(raw)) return "名称不能包含控制字符";
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return msg("validation.name.control", "名称不能包含控制字符");
+  }
   const text = raw.trim();
-  if (!text) return "名称必填";
-  if (text.length > 100) return "名称不能超过 100 个字符";
+  if (!text) return msg("validation.name.required", "名称必填");
+  if (text.length > 100) {
+    return msg("validation.name.tooLong", "名称不能超过 100 个字符");
+  }
   return "";
 }
 
@@ -50,29 +64,52 @@ function normalizeS3Endpoint(value) {
 function validateS3Endpoint(value) {
   const raw = String(value ?? "").trim();
   if (!raw) return "";
-  if (/[\x00-\x1f\x7f\s]/.test(raw)) return "Endpoint 不能包含空白或控制字符";
+  if (/[\x00-\x1f\x7f\s]/.test(raw)) {
+    return msg(
+      "validation.endpoint.whitespace",
+      "Endpoint 不能包含空白或控制字符"
+    );
+  }
   const scheme = raw.indexOf("://");
-  if (scheme < 0) return "Endpoint 必须是 http:// 或 https:// URL";
+  if (scheme < 0) {
+    return msg("validation.endpoint.url", "Endpoint 必须是 http:// 或 https:// URL");
+  }
   const authority = raw.slice(scheme + 3).split(/[/?#]/)[0];
-  if (authority.includes("@")) return "Endpoint 不能包含用户名或密码";
-  if (raw.includes("?") || raw.includes("#")) return "Endpoint 不能包含查询参数或片段";
+  if (authority.includes("@")) {
+    return msg(
+      "validation.endpoint.credentials",
+      "Endpoint 不能包含用户名或密码"
+    );
+  }
+  if (raw.includes("?") || raw.includes("#")) {
+    return msg("validation.endpoint.query", "Endpoint 不能包含查询参数或片段");
+  }
   let url;
   try {
     url = new URL(raw);
   } catch (e) {
-    return "Endpoint 必须是 http:// 或 https:// URL";
+    return msg("validation.endpoint.url", "Endpoint 必须是 http:// 或 https:// URL");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return "Endpoint 必须是 http:// 或 https:// URL";
+    return msg("validation.endpoint.url", "Endpoint 必须是 http:// 或 https:// URL");
   }
-  if (!url.hostname) return "Endpoint 必须包含主机";
-  if (url.username || url.password) return "Endpoint 不能包含用户名或密码";
-  if (url.search) return "Endpoint 不能包含查询参数或片段";
-  if (url.hash) return "Endpoint 不能包含查询参数或片段";
+  if (!url.hostname) return msg("validation.endpoint.host", "Endpoint 必须包含主机");
+  if (url.username || url.password) {
+    return msg(
+      "validation.endpoint.credentials",
+      "Endpoint 不能包含用户名或密码"
+    );
+  }
+  if (url.search) {
+    return msg("validation.endpoint.query", "Endpoint 不能包含查询参数或片段");
+  }
+  if (url.hash) {
+    return msg("validation.endpoint.query", "Endpoint 不能包含查询参数或片段");
+  }
   return "";
 }
 
-function resolvePort(value, fallback, label = "端口") {
+function resolvePort(value, fallback, label = msg("fields.port", "端口")) {
   const raw = value === undefined || value === null || value === "" ? fallback : value;
   const error = validatePort(raw, label);
   if (error) throw new Error(error);
@@ -95,17 +132,17 @@ function defaultPortFor(kind) {
 }
 
 function resolveSshPort(conn) {
-  return resolvePort(conn.port, 22, "端口");
+  return resolvePort(conn.port, 22, msg("fields.port", "端口"));
 }
 
 function sshCommonArgs(conn, opts = {}) {
-  const hostError = validateHost(conn.host, "主机");
+  const hostError = validateHost(conn.host, msg("fields.host", "主机"));
   if (hostError) throw new Error(hostError);
-  const userError = validateUser(conn.username, "用户名");
+  const userError = validateUser(conn.username, msg("fields.username", "用户名"));
   if (userError) throw new Error(userError);
   const port = resolveSshPort(conn);
   const knownHostsPath = String(opts.knownHostsPath ?? "").trim();
-  if (!knownHostsPath) throw new Error("缺少 known_hosts 路径");
+  if (!knownHostsPath) throw new Error(msg("errors.knownHostsPathMissing", "缺少 known_hosts 路径"));
 
   const args = [
     "-o",
@@ -125,7 +162,7 @@ function sshCommonArgs(conn, opts = {}) {
     );
   } else {
     const keyPath = String(opts.keyPath ?? "").trim();
-    if (!keyPath) throw new Error("缺少私钥文件路径");
+    if (!keyPath) throw new Error(msg("errors.keyPathMissing", "缺少私钥文件路径"));
     args.push("-o", "IdentitiesOnly=yes", "-i", keyPath);
     if (!opts.hasPassphrase) args.push("-o", "BatchMode=yes");
   }
@@ -136,7 +173,7 @@ function sshCommonArgs(conn, opts = {}) {
 
 function buildSshExecArgs(conn, command, opts = {}) {
   const cmd = String(command ?? "");
-  if (!cmd.trim()) throw new Error("命令不能为空");
+  if (!cmd.trim()) throw new Error(msg("errors.commandEmpty", "命令不能为空"));
   const args = sshCommonArgs(conn, opts);
   args.push(String(conn.host).trim(), cmd);
   return args;
@@ -144,11 +181,11 @@ function buildSshExecArgs(conn, command, opts = {}) {
 
 function buildSshTunnelArgs(conn, tunnel, opts = {}) {
   const t = tunnel || {};
-  const localPortError = validatePort(t.localPort, "本地端口");
+  const localPortError = validatePort(t.localPort, msg("fields.localPort", "本地端口"));
   if (localPortError) throw new Error(localPortError);
-  const dbHostError = validateHost(t.dbHost, "数据库主机");
+  const dbHostError = validateHost(t.dbHost, msg("fields.dbHost", "数据库主机"));
   if (dbHostError) throw new Error(dbHostError);
-  const dbPortError = validatePort(t.dbPort, "端口");
+  const dbPortError = validatePort(t.dbPort, msg("fields.port", "端口"));
   if (dbPortError) throw new Error(dbPortError);
 
   const args = sshCommonArgs(conn, opts);
@@ -262,24 +299,31 @@ function validateConnectionInput(input, existing = null) {
     kind !== "redis" &&
     kind !== "s3"
   ) {
-    errors.push("连接类型必须是 ssh、mysql、postgres、redis 或 s3");
+    errors.push(
+      msg(
+        "validation.kind.invalid",
+        "连接类型必须是 ssh、mysql、postgres、redis 或 s3"
+      )
+    );
     return { ok: false, errors };
   }
 
   const prev = existing || null;
 
   if (kind === "ssh") {
-    const hostError = validateHost(form.host, "主机");
+    const hostError = validateHost(form.host, msg("fields.host", "主机"));
     if (hostError) errors.push(hostError);
-    const userError = validateUser(form.username, "用户名");
+    const userError = validateUser(form.username, msg("fields.username", "用户名"));
     if (userError) errors.push(userError);
     const port = form.port === undefined || form.port === null || form.port === "" ? 22 : form.port;
-    const portError = validatePort(port, "端口");
+    const portError = validatePort(port, msg("fields.port", "端口"));
     if (portError) errors.push(portError);
 
     const auth = form.auth === "password" ? "password" : "key";
     if (form.auth !== undefined && form.auth !== "key" && form.auth !== "password") {
-      errors.push("认证方式必须是私钥或密码");
+      errors.push(
+        msg("validation.auth.invalid", "认证方式必须是私钥或密码")
+      );
     }
 
     if (auth === "key") {
@@ -287,14 +331,16 @@ function validateConnectionInput(input, existing = null) {
       const hasStoredKey =
         !!prev && prev.kind === "ssh" && prev.auth === "key" && Number(prev.sshKeyChunks) > 0;
       if (!providedKey && !hasStoredKey) {
-        errors.push("私钥内容必填");
+        errors.push(msg("validation.key.required", "私钥内容必填"));
       } else if (providedKey && !/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(providedKey)) {
-        errors.push("私钥格式无效：需要 PEM 私钥内容");
+        errors.push(
+          msg("validation.key.invalid", "私钥格式无效：需要 PEM 私钥内容")
+        );
       }
     } else {
       const hasStoredPassword = !!prev && prev.kind === "ssh" && prev.auth === "password";
       if (!hasStoredPassword && !String(form.sshPassword ?? "")) {
-        errors.push("SSH 密码必填");
+        errors.push(msg("validation.sshPassword.required", "SSH 密码必填"));
       }
     }
   } else if (kind === "s3") {
@@ -313,23 +359,25 @@ function validateConnectionInput(input, existing = null) {
     const secret = String(form.s3SecretAccessKey ?? "");
     const hasStoredSecret = !!prev && prev.kind === "s3";
     if (!hasStoredSecret && !secret.trim()) {
-      errors.push("Secret Access Key 必填");
+      errors.push(msg("validation.secret.required", "Secret Access Key 必填"));
     }
 
     if (
       form.s3VirtualHostedStyle !== undefined &&
       typeof form.s3VirtualHostedStyle !== "boolean"
     ) {
-      errors.push("Virtual Hosted Style 必须是布尔值");
+      errors.push(
+        msg("validation.vhs.boolean", "Virtual Hosted Style 必须是布尔值")
+      );
     }
   } else {
-    const hostError = validateHost(form.dbHost, "数据库主机");
+    const hostError = validateHost(form.dbHost, msg("fields.dbHost", "数据库主机"));
     if (hostError) errors.push(hostError);
     const port =
       form.dbPort === undefined || form.dbPort === null || form.dbPort === ""
         ? defaultPortFor(kind)
         : form.dbPort;
-    const portError = validatePort(port, "端口");
+    const portError = validatePort(port, msg("fields.port", "端口"));
     if (portError) errors.push(portError);
 
     if (kind === "redis") {
@@ -337,23 +385,30 @@ function validateConnectionInput(input, existing = null) {
       if (dbRaw) {
         const dbNumber = Number(dbRaw);
         if (!/^\d+$/.test(dbRaw) || !Number.isInteger(dbNumber) || dbNumber < 0 || dbNumber > 65535) {
-          errors.push("数据库编号必须是 0..65535 的整数");
+          errors.push(
+            msg(
+              "validation.dbIndex.integer",
+              "数据库编号必须是 0..65535 的整数"
+            )
+          );
         }
       }
       const dbUserRaw = String(form.dbUser ?? "").trim();
       if (dbUserRaw) {
-        const dbUserError = validateUser(form.dbUser, "用户名");
+        const dbUserError = validateUser(form.dbUser, msg("fields.username", "用户名"));
         if (dbUserError) errors.push(dbUserError);
       }
     } else {
-      const dbNameError = validateUser(form.dbName, "数据库名");
+      const dbNameError = validateUser(form.dbName, msg("fields.dbName", "数据库名"));
       if (dbNameError) errors.push(dbNameError);
-      const dbUserError = validateUser(form.dbUser, "数据库用户");
+      const dbUserError = validateUser(form.dbUser, msg("fields.dbUser", "数据库用户"));
       if (dbUserError) errors.push(dbUserError);
 
       const hasStoredPassword = !!prev && prev.kind === kind;
       if (!hasStoredPassword && !String(form.dbPassword ?? "")) {
-        errors.push("数据库密码必填");
+        errors.push(
+          msg("validation.dbPassword.required", "数据库密码必填")
+        );
       }
     }
   }

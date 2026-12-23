@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
+import { createI18nMock } from "../test-support/i18n.js";
 
 const require = createRequire(import.meta.url);
 
@@ -236,6 +237,12 @@ function createHost(options = {}) {
   }
 
   const services = {};
+  const i18n = createI18nMock(createSignal, options.locale || "zh");
+  host.i18n = i18n;
+  host.setLocale = (locale) => {
+    i18n.setLocale(locale);
+  };
+  services.I18n = i18n;
   services.Store = {
     Value(name, initial) {
       return makeStoreValue(name, initial);
@@ -3443,6 +3450,28 @@ test("S3 job type checks reject mismatched tools and connections without calling
       host.rpc.calls.some((c) => c.method === "dbRun" || c.method === "redisRun"),
       false
     );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("app half user-facing errors follow the OpenCode interface language", async () => {
+  const host = start({ locale: "zh" });
+  try {
+    await waitFor(() => host.latest);
+    host.setLocale("en");
+    host.latest.request("saveConnection", {});
+    await waitFor(() => host.latest.notice && /Invalid connection information/.test(host.latest.notice.text));
+    assert.match(host.latest.notice.text, /Name is required/);
+    assert.match(host.latest.notice.text, /Connection type must be/);
+    assert.doesNotMatch(host.latest.notice.text, /连接信息有误/);
+    const firstId = host.latest.notice.id;
+
+    host.setLocale("ja");
+    host.latest.request("saveConnection", {});
+    await waitFor(() => host.latest.notice && host.latest.notice.id > firstId);
+    assert.match(host.latest.notice.text, /接続情報に誤りがあります/);
+    assert.match(host.latest.notice.text, /名前は必須です/);
   } finally {
     cleanupHost(host);
   }

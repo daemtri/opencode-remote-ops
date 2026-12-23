@@ -9,6 +9,7 @@
 ## 機能
 
 - **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約し、プロトコル別ドロップダウン（接続数付き）で絞り込み。読み取り専用接続と自動接続に対応。
+- **多言語 UI**：OpenCode の言語設定に従い、簡体字中国語・English・日本語のカタログを提供。その他の言語は英語にフォールバックし、言語変更時はパネルとダイアログが即座に更新されます。
 - **AI ツール連携**：SSH コマンド実行、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 11 ツールを提供。
 - **サードパーティ実行時依存なし**：server 側は OpenCode Desktop 同梱 Bun ランタイムの `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` を使用。データベースクライアント、Redis CLI、AWS CLI の追加インストールは不要。
 - **認証情報の保護**：秘密鍵、パスワード、S3 Secret Access Key / Session Token は OS キーチェーンにのみ保存。Store、ログ、監査、ツール結果には書き込みません。
@@ -41,6 +42,27 @@
 
 ## インストール
 
+### 方法 1：npm からインストール（推奨）
+
+npm で公開しています：<https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` は OpenCode 起動時に更新を自動確認します。バージョン固定（例: `opencode-remote-ops@0.1.0`）や `opencode plugin update` での手動更新も可能です。
+
+`opencode.jsonc` に直接記載する方法：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### 方法 2：ローカルプラグインディレクトリ（リポジトリをクローン）
+
 このリポジトリを OpenCode のローカルプラグインディレクトリに `opencode-remote-ops` という名前で配置します。
 
 ```bash
@@ -58,13 +80,13 @@ git clone https://github.com/daemtri/opencode-remote-ops.git $dir
 
 インストールまたは更新後：
 
-1. OpenCode Desktop を再起動するか、ローカルプラグインを再検出させます。
+1. OpenCode Desktop を再起動するか、**設定 → 拡張 → プラグイン** で **再読み込み** をクリックします（ローカルプラグインを再検出）。
 2. 「プラグイン Remote Ops を有効にしますか？」という権限確認が表示されたら **有効にする** をクリックします。
 3. `opencode api plugin.list` でプラグインの読み込みを確認します（Windows デスクトップ版ではインストールディレクトリの `opencode-cli.exe api plugin.list` を利用できます）。
 
 出力に `id: "remote-ops"`、`features: { server: true, gui: true }`、`state.status: "active"` が含まれていれば正常です。
 
-> 更新時はプラグインディレクトリで `git pull` を実行し、プラグインを再起動または再検出させてください。Desktop 実行中に GUI ファイルを上書きしても GUI 側が再読み込みされない場合があります。
+> ローカルディレクトリ更新時はプラグインディレクトリで `git pull` を実行し、プラグインを再起動または再読み込みしてください。Desktop 実行中に GUI ファイルを上書きしても GUI 側が再読み込みされない場合があります。
 
 ## 使い方
 
@@ -150,8 +172,10 @@ gui/
   plugin.toml           GUI manifest（contract 1.22、capabilities: process/secrets/server-rpc）
   app.js                app 側：接続/トンネル/Askpass/認証情報/監査/RPC ポーリング/内蔵ドライバー
   init.js               window 側：パネル、接続管理、設定、確認ダイアログ
-  lib/                  GUI CJS ロジック（secrets/redact/audit/commands/schema/parse）
-test/                   単体テストとホストシミュレーションテスト（233 テスト、17 ファイル）
+  locales/              zh / en / ja の UI カタログ（OpenCode の言語設定に追従）
+  lib/                  GUI CJS ロジック（secrets/redact/audit/commands/schema/parse/messages）
+test/                   単体テストとホストシミュレーションテスト（237 テスト、18 ファイル）
+test-support/           テスト補助（I18n モック）
 docs/                   設計仕様と実装計画
 ```
 
@@ -163,7 +187,7 @@ npm test
 node --test
 ```
 
-テストは読み書き分類、内蔵ドライバー（実際の Bun を使った S3 環境分離の回帰テストを含む）、RPC 検証/マスク、GUI 接続モデルとフォーム、ホストシミュレーションによる実行/確認/キャンセル/監査をカバーしています。現在 `233/233` テスト成功。
+テストは読み書き分類、内蔵ドライバー（実際の Bun を使った S3 環境分離の回帰テストを含む）、RPC 検証/マスク、GUI 接続モデルとフォーム、多言語 UI とメッセージカタログ、ホストシミュレーションによる実行/確認/キャンセル/監査をカバーしています。現在 `237/237` テスト成功。
 
 ```bash
 node --check src/server.js
