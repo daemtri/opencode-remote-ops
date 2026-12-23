@@ -4,6 +4,7 @@ import {
   buildRedisUrl,
   buildRedisClientOptions,
   normalizeRedisValue,
+  redactRedisError,
   createRedisDriver,
 } from "../src/lib/redis-driver.js";
 
@@ -103,6 +104,7 @@ test("normalizeRedisValue converts values to JSON-safe structures", () => {
     "0x0102ff",
     { a: 1 },
   ]);
+  assert.equal(normalizeRedisValue(new TextEncoder().encode("alice")), "alice");
   assert.deepEqual(normalizeRedisValue({ d: new Date("2026-01-02T03:04:05.000Z"), s: new Set([1, 2]) }), {
     d: "2026-01-02T03:04:05.000Z",
     s: [1, 2],
@@ -110,6 +112,24 @@ test("normalizeRedisValue converts values to JSON-safe structures", () => {
   const circular = {};
   circular.self = circular;
   assert.doesNotThrow(() => JSON.stringify(normalizeRedisValue(circular)));
+});
+
+test("normalizeRedisValue preserves __proto__ keys", () => {
+  const map = new Map([["__proto__", "value"]]);
+  const normalizedMap = normalizeRedisValue(map);
+  assert.equal(Object.prototype.hasOwnProperty.call(normalizedMap, "__proto__"), true);
+  assert.equal(JSON.stringify(normalizedMap), '{"__proto__":"value"}');
+
+  const source = {};
+  Object.defineProperty(source, "__proto__", {
+    value: "own",
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  const normalized = normalizeRedisValue(source);
+  assert.equal(Object.prototype.hasOwnProperty.call(normalized, "__proto__"), true);
+  assert.equal(normalized["__proto__"], "own");
 });
 
 test("runCommand executes a Redis command, returns JSON result text and closes the client", async () => {
@@ -204,6 +224,104 @@ test("runCommand redacts passwords from errors and closes the client", async () 
   assert.equal(result.cancelled, false);
   assert.equal(result.timedOut, false);
   assert.equal(fake.closed, true);
+});
+
+test("redactRedisError removes password-only and percent-encoded URL credentials", () => {
+  const onlyPassword = redactRedisError("failed redis://:p%40ss@redis.local:6379/0", "p@ss");
+  assert.ok(!onlyPassword.includes("p%40ss"));
+  assert.ok(!onlyPassword.includes("p@ss"));
+  assert.match(onlyPassword, /redis:\/\/\[REDACTED\]@redis\.local/);
+
+  const withUser = redactRedisError("failed redis://acl:p%40ss@redis.local:6379/0 password=p@ss", "p@ss");
+  assert.ok(!withUser.includes("p%40ss"));
+  assert.ok(!withUser.includes("p@ss"));
+  assert.match(withUser, /redis:\/\/\[REDACTED\]@redis\.local/);
+  assert.match(withUser, /password=\[REDACTED\]/);
+});
+
+test("runCommand uses getBuffer for GET to preserve binary values", async () => {
+  let sent = 0;
+  let closed = false;
+  const client = {
+    async connect() {},
+    async getBuffer(key) {
+      assert.equal(key, "binary:key");
+      return new Uint8Array([0, 1, 255, 254]);
+    },
+    async send() {
+      sent += 1;
+      return "corrupted";
+    },
+    close() {
+      closed = true;
+    },
+  };
+  const driver = createRedisDriver({ clientFactory: () => client });
+  const result = await driver.runCommand({ ...VALID_INPUT, args: ["GET", "binary:key"] });
+  assert.equal(result.error, "");
+  assert.equal(result.resultText, '"0x0001fffe"');
+  assert.equal(sent, 0);
+  assert.equal(closed, true);
+
+  const textClient = {
+    async connect() {},
+    async getBuffer() {
+      return new TextEncoder().encode("alice");
+    },
+    async send() {
+      throw new Error("should not call send");
+    },
+    close() {},
+  };
+  const textDriver = createRedisDriver({ clientFactory: () => textClient });
+  const textResult = await textDriver.runCommand({ ...VALID_INPUT, args: ["GET", "text:key"] });
+  assert.equal(textResult.resultText, '"alice"');
+});
+
+test("runCommand closes client on synchronous connect failure and does not send after cancel during connect", async () => {
+  let closeCount = 0;
+  const syncFailClient = {
+    connect() {
+      throw new Error("connect boom");
+    },
+    send() {
+      throw new Error("should not call send");
+    },
+    close() {
+      closeCount += 1;
+    },
+  };
+  const syncDriver = createRedisDriver({ clientFactory: () => syncFailClient });
+  const syncResult = await syncDriver.runCommand({ ...VALID_INPUT, requestId: "sync-fail" });
+  assert.match(syncResult.error, /connect boom/);
+  assert.equal(closeCount, 1);
+
+  let resolveConnect;
+  let sent = false;
+  let closed = false;
+  const slowClient = {
+    connect() {
+      return new Promise((resolve) => {
+        resolveConnect = resolve;
+      });
+    },
+    send() {
+      sent = true;
+      return "late";
+    },
+    close() {
+      closed = true;
+    },
+  };
+  const slowDriver = createRedisDriver({ clientFactory: () => slowClient });
+  const pending = slowDriver.runCommand({ ...VALID_INPUT, requestId: "cancel-connect" });
+  assert.equal(slowDriver.cancelCommand("cancel-connect"), true);
+  resolveConnect();
+  await new Promise((resolve) => setImmediate(resolve));
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  assert.equal(sent, false);
+  assert.equal(closed, true);
 });
 
 test("runCommand times out, cancels and returns empty results when closed", async () => {

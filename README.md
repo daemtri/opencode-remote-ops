@@ -61,7 +61,7 @@ robocopy D:\Workspace\opencode-remote-ops `
 - 插件 server 半边由 OpenCode 本地服务（`opencode-cli.exe`，Bun 运行时）加载，数据库使用 `Bun.SQL` 直接连接 MySQL / PostgreSQL，Redis 使用 `Bun.RedisClient` 连接。用户不需要单独安装 Node、`mysql.exe`、`psql` 或 `redis-cli`；插件不探测、不启动也不安装任何数据库系统客户端。本机实测 OpenCode 2.6.7 的 `opencode-cli.exe` 为 Bun 1.4.4 打包；`Bun.SQL` 的 MySQL 协议经信汇 MySQL + SSH 隧道实测通过。SSH 隧道仍由 GUI app 半边用 `ssh.exe -N -L 127.0.0.1:<port>` 在本机建立，server 半边连接该本地端口。
 - 可用性检查：GUI 通过本地 RPC `driverStatus` 探测 `Bun.SQL`（MySQL/PostgreSQL）与 `Bun.RedisClient`（Redis）支持，并要求 `Servers.Endpoint().sameMachine === true`（无法确认或不同机时 fail-closed 视为不可用）。不可用时连接会明确报错「内置驱动不可用…」或「内置 Redis 驱动不可用…」，不会回退到系统客户端。
 - SQL 连接与结果边界：创建 `Bun.SQL` 客户端时显式传入 URL 及 host/port/user/password/database（避免 `MYSQL_DATABASE` / `PGDATABASE` 等环境变量覆盖所选数据库），连接超时取 `timeoutSec`。取消/超时调用 `query.cancel()` 并以 `client.close({ timeout: 0 })` 强制关闭连接。结果在驱动侧限制为 `maxRows + 1` 行（让 server 输出标出截断）、单元格 ≤64K 字符、整批 ≤256K 字符，并向工具输出传递 `truncated` 标记。
-- **Redis 驱动与安全策略**：每个探测/命令创建短连接，构造 `redis://[username[:password]@]host:port/database` 并设置 `connectionTimeout = timeoutSec * 1000`、`autoReconnect: false`、`enableOfflineQueue: false`、`enableAutoPipelining: false`；发送前显式 `connect()`，成功/失败/超时/取消后关闭客户端。返回的整数、字符串、nil、数组、对象、Binary/BigInt 会归一化为 JSON 安全文本并限制约 256K 字符（工具输出上限 64KB），`null` 显示 `(nil)`；错误会移除密码与 URL 密码片段。
+- **Redis 驱动与安全策略**：每个探测/命令创建短连接，构造 `redis://[username[:password]@]host:port/database` 并设置 `connectionTimeout = timeoutSec * 1000`、`autoReconnect: false`、`enableOfflineQueue: false`、`enableAutoPipelining: false`；发送前显式 `connect()`，成功/失败/超时/取消（含连接阶段取消）后关闭客户端。返回的整数、字符串、nil、数组、对象、Binary/BigInt 会归一化为 JSON 安全文本并限制约 256K 字符（工具输出上限 64KB），`null` 显示 `(nil)`；可解码 UTF-8 的字节转为文本，否则转为 `0x` 十六进制摘要。单键 `GET` 在 Bun 支持时走 `getBuffer` 保留二进制原文；Bun 1.4.x 的通用 `send()` 会把 bulk string 按 UTF-8 解码，其他命令读取原始二进制可能包含替换字符（建议用于文本/JSON 数据）。错误会移除原始密码、URL 编码后的密码以及整个 URL userinfo 片段（包括仅密码认证的 `redis://:password@host`）。
 - **Redis 只读白名单**：仅明确列入白名单的只读命令（`GET`/`MGET`/`SCAN`/`KEYS`/`TTL`/`TYPE`/`HGETALL`/`HRANDFIELD`/`LRANGE`/`SMEMBERS`/`ZRANGE`/`XLEN`/`INFO`/`PING` 等）免确认；其余命令（`SET`/`DEL`/`HSET`/`EVAL`/`FLUSHDB`/`CONFIG`/`ACL` 等）一律按写/敏感操作确认，只读连接直接拒绝。`CONFIG GET`、`MEMORY USAGE` 不列入白名单。`SUBSCRIBE`/`PSUBSCRIBE`/`MONITOR`/`BLPOP`/`BRPOP`/`MULTI`/`EXEC`/`WATCH`/`DISCARD` 等订阅、阻塞、事务命令直接拒绝；`XREAD BLOCK` 也拒绝，`XREAD` 无 `BLOCK` 需确认。Redis 命令仅支持单条请求-响应，每次探测/命令使用独立短连接，数据库编号由 URL 指定。
 - **MySQL 8 认证策略**：经 SSH 隧道或本机连接时目标为 loopback（`127.0.0.1` / `::1` / `localhost`），内置驱动启用 `allowPublicKeyRetrieval` 以支持 `caching_sha2_password` 冷缓存认证（传输由 SSH/本机保护）；直连远程 MySQL 明文连接不启用该选项，避免 RSA 公钥被中间人替换。此类默认 MySQL 8 账号可能认证失败，请使用 SSH 隧道或 `mysql_native_password` 账号；当前不提供 TLS CA UI。
 - 旧版本保存的 `connections` 里可能带有 `driver` 字段；读取和保存时会忽略并丢弃，不影响连接使用。
@@ -89,7 +89,7 @@ robocopy D:\Workspace\opencode-remote-ops `
 node --test        # 或 npm test
 ```
 
-当前共 165 个测试（16 个测试文件），覆盖：读写分类（含 Redis 只读白名单/写命令/拒绝命令）、结果格式化与截断、schema SQL、分片、脱敏、审计裁剪、SSH 参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理；Redis 驱动：URL 编码/可选认证/IPv6/db index、connect-before-send、结果归一化与截断、超时/取消关闭与脱敏、默认工厂）；GUI 侧纯逻辑（连接校验/重名检测/旧 `driver` 字段忽略、Redis 校验与目标显示、格式化）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、内置驱动可用性与同机关闭失败保护、`SELECT 1` 与 Redis `PING` 探测、SSH 隧道端口映射、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、Redis 命令读写确认/只读拒绝/取消/类型不匹配/断开清理、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接与断开、已移除客户端管理请求被忽略、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、Redis 可选认证与数据库编号字段、无驱动/客户端控件、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
+当前共 172 个测试（16 个测试文件），覆盖：读写分类（含 Redis 只读白名单/写命令/拒绝命令）、结果格式化与截断、schema SQL、分片、脱敏（含 Redis credential-bearing args 与仅密码 URL）、审计裁剪、SSH 参数构造与连接校验；server 插件（mock ctx 的工具注册/确认/取消/超时/未连接失败/清理）；内置驱动（`Bun.SQL` 适配器注入测试：URL 编码、Bun 数组元数据列名/affectedRows、显式连接选项覆盖环境变量、loopback 公钥检索策略、结果行列/字符上限与 truncated、超时/取消强制关闭调用 `close({timeout:0})` 与竞态、错误脱敏、`driverStatus`/`dbRun`/`dbCancel` RPC 校验、maxRows、截断标记、catch 脱敏与清理；Redis 驱动：URL 编码/可选认证/IPv6/db index、connect-before-send、getBuffer 二进制 GET、__proto__ 键保留、结果归一化与截断、超时/取消/同步失败关闭与连接阶段取消竞态、仅密码/编码 URL 脱敏、默认工厂）；GUI 侧纯逻辑（连接校验/重名检测/旧 `driver` 字段忽略、Redis 校验与目标显示、格式化）；app 半边引擎（模拟宿主：保存/编辑/删除连接、凭据分片、自动连接与并发共享探测、内置驱动可用性与同机关闭失败保护、`SELECT 1` 与 Redis `PING` 探测、SSH 隧道端口映射、探测中取消、内置查询/超时/取消/错误/审计/表格输出/maxRows 传递、Redis 命令读写确认/只读拒绝/取消/类型不匹配/断开清理、连接探测、Askpass、读写确认、只读拒绝、取消、隧道自动连接与断开、已移除客户端管理请求被忽略、断开清理）；window 半边（操作流控制台、状态摘要、连接管理弹窗列表/表单校验/编辑/删除、Redis 可选认证与数据库编号字段、无驱动/客户端控件、设置弹窗、写确认弹窗、筛选/展开/目录上报、编辑器 memo 焦点版本）。
 
 目录结构：
 
@@ -102,7 +102,7 @@ gui/app.js             app 半边：连接/隧道/Askpass/RPC 轮询/凭据/审�
 gui/init.js            window 半边：面板、连接表单弹窗（SSH / MySQL / PostgreSQL / Redis）、写确认、命令
 gui/lib/               GUI 侧 CJS 纯逻辑（secrets/redact/audit/commands/schema/parse）
 gui/package.json       {"type":"commonjs"}（仅供 Node 测试直接加载 GUI CJS 模块）
-test/                  单元与宿主模拟测试（16 个文件，165 个测试）
+test/                  单元与宿主模拟测试（16 个文件，172 个测试）
 docs/                  设计、实现计划与历史文档（系统客户端相关方案已废弃）
 ```
 

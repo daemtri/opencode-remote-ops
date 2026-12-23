@@ -2179,6 +2179,41 @@ test("Redis command errors, timeouts, cancellation, disconnect and type mismatch
   }
 });
 
+test("disconnecting a Redis connection cancels a hanging probe", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    let resolveProbe = null;
+    let probeRequestId = "";
+    host.rpc.redisRunHandler = (input) =>
+      new Promise((resolve) => {
+        probeRequestId = input.requestId;
+        resolveProbe = resolve;
+      });
+    host.rpc.redisCancelHandler = (input) => {
+      if (input.requestId === probeRequestId && resolveProbe) {
+        resolveProbe({ resultText: "", error: "", cancelled: true, timedOut: false });
+      }
+      return { ok: true };
+    };
+    host.latest.request("saveConnection", redisPayload({ name: "cache-probe" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => probeRequestId !== "" && typeof resolveProbe === "function");
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => host.rpc.redisCancelCalls.length === 1);
+    assert.equal(host.rpc.redisCancelCalls[0].input.requestId, probeRequestId);
+    await waitFor(() => host.latest.connections.find((c) => c.id === conn.id).status === "disconnected");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.latest.connections.find((c) => c.id === conn.id).status, "disconnected");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("Redis connect fails closed when the driver or same-machine endpoint is unavailable", async () => {
   const scenarios = [
     {

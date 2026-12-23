@@ -6,7 +6,7 @@ import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classi
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
 import { formatDbResult, formatExecResult, formatRedisResult } from "./lib/parse.js";
-import { createRedisDriver } from "./lib/redis-driver.js";
+import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const MAX_SSH_TIMEOUT_SEC = 3600;
@@ -668,9 +668,10 @@ export async function createRemoteOps(ctx, options = {}) {
       try {
         const result = await redisDriver.runCommand(validation.value);
         const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        const rawError = typeof r.error === "string" ? r.error : "";
         const output = {
           resultText: typeof r.resultText === "string" ? r.resultText : "",
-          error: typeof r.error === "string" ? r.error : "",
+          error: rawError ? redactRedisError(rawError, validation.value.password) : "",
           cancelled: r.cancelled === true,
           timedOut: r.timedOut === true,
         };
@@ -680,7 +681,7 @@ export async function createRemoteOps(ctx, options = {}) {
         const message = "Redis 命令执行失败：" + (e && e.message ? e.message : String(e));
         return {
           resultText: "",
-          error: redactError(message, validation.value.password),
+          error: redactRedisError(message, validation.value.password),
           cancelled: false,
           timedOut: false,
         };

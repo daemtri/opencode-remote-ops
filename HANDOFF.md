@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**数据库/Redis 统一由内置驱动（OpenCode server 的 Bun.SQL / Bun.RedisClient）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除。已新增 Redis 连接类型与 `redis_command` 工具（只读白名单、写确认、只读拒绝、SSH 隧道、自动连接、取消/超时、脱敏），共 165 个测试全绿（16 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
+> 当前阶段：**数据库/Redis 统一由内置驱动（OpenCode server 的 Bun.SQL / Bun.RedisClient）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除。已新增 Redis 连接类型与 `redis_command` 工具（只读白名单、写确认、只读拒绝、SSH 隧道、自动连接、取消/超时、脱敏），共 172 个测试全绿（16 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -79,7 +79,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单仅连接字段、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse
-├─ test/                     # 16 个测试文件，node --test 165/165 通过
+├─ test/                     # 16 个测试文件，node --test 172/172 通过
 ├─ docs/superpowers/         # 历史内置驱动设计/计划文档（系统客户端部分已废弃）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
@@ -290,7 +290,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - GUI 通过 `driverStatus.redis` + `sameMachine` 检查；不可用报「内置 Redis 驱动不可用」。连接探测/命令经本地 RPC `redisRun` 交给 `src/lib/redis-driver.js`，取消经 `redisCancel`；密码可选且只经 RPC 临时传递。
 - 每个探测/命令新建客户端并显式 `connect()`，设置 `connectionTimeout = timeoutSec * 1000`、`autoReconnect:false`、`enableOfflineQueue:false`、`enableAutoPipelining:false`；成功/错误/超时/取消后关闭。
 - `redis_command(connectionId, args, timeoutSec?)`：`args` 为命令+参数数组；`classifyRedisCommand` 只读白名单免确认，其余需确认，只读连接拒绝；订阅/阻塞/事务命令与 `XREAD BLOCK` 拒绝。
-- 结果归一化为 JSON 安全文本（nil→`(nil)`，BigInt/二进制/Map/Set 转换），驱动限制 256K 字符、工具输出 64KB；错误脱敏。
+- 结果归一化为 JSON 安全文本（nil→`(nil)`，BigInt/二进制/Map/Set 转换；可解码 UTF-8 字节转文本，否则 `0x` hex，`__proto__` 键安全保留）；单键 `GET` 使用 Bun `getBuffer` 保留二进制，Bun 1.4.x 通用 `send()` 对其它二进制 bulk string 可能产生替换字符（文档已说明）；驱动限制 256K 字符、工具输出 64KB；错误脱敏覆盖原始/编码密码及完整 URL userinfo。
 - 连接参数：`dbHost/dbPort`（默认 6379）、可选 `dbUser`、可选 `dbPassword`、`dbName` 保存数据库编号（默认 `"0"`）、`sshTunnel`；Bun 原生客户端要求 Redis 7.2+，不支持 Sentinel/Cluster/TLS 开关/发布订阅监听。
 - 验证：本机 Bun 1.4.5 + RESP mock 验证 URL/认证/`HELLO 3 AUTH`/`SELECT`/`PING`/`GET`/nil/超时关闭；运行中的 `opencode-cli.exe`（Bun 1.4.4）`driverStatus` 返回 `redis:true`，并通过 RPC `redisRun` 对 mock 返回 `PING → "PONG"`、`GET → "alice"`；真实 Desktop 界面确认类型下拉含 `Redis`。
 
@@ -395,10 +395,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact、audit、commands（SSH 参数与连接校验，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets、连接/隧道、内置驱动同机检查、driverStatus 探测、内置 `dbRun`/`redisRun` 查询/取消/超时、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（SSH/MySQL/PostgreSQL/Redis，仅连接字段，无驱动/客户端控件）、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证 |
-| `test/*.test.js` | 16 个文件 165 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 16 个文件 172 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 165 / pass 165 / fail 0`（2026-12-23）。
+**最近一次测试结果**：`tests 172 / pass 172 / fail 0`（2026-12-23）。
 
 **Git**：master 分支已合并 MVP 并推送到私有仓库；后续变更记录见 git log。
 

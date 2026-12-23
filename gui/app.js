@@ -524,6 +524,8 @@ module.exports = plugin.defineApp((ctx) => {
       tunnelKeyRel: "",
       tunnelPort: 0,
       tunnelStderr: "",
+      probeRequestId: "",
+      probeKind: "",
     };
   }
 
@@ -540,12 +542,24 @@ module.exports = plugin.defineApp((ctx) => {
     return !disposed && !!rt && rt.token === token && runtime.get(rt.id) === rt;
   }
 
+  function cancelRuntimeProbe(rt) {
+    if (!rt || !rt.probeRequestId) return;
+    const requestId = rt.probeRequestId;
+    const method = rt.probeKind === "redis" ? "redisCancel" : "dbCancel";
+    rt.probeRequestId = "";
+    rt.probeKind = "";
+    rpcCall(method, { requestId }, null).catch((e) => {
+      logWarn("[remote-ops] " + method + " probe failed: " + errorText(e));
+    });
+  }
+
   function stopRuntime(id, finalStatus, finalError) {
     const rt = runtime.get(id);
     if (!rt) return;
     rt.token = ++attemptSeq;
     rt.status = finalStatus || "disconnected";
     rt.error = finalError || "";
+    cancelRuntimeProbe(rt);
     killHandle(rt.connectProc);
     rt.connectProc = null;
     const tunnel = rt.tunnel;
@@ -1141,6 +1155,8 @@ module.exports = plugin.defineApp((ctx) => {
         ? Math.max(1, Math.min(DB_PROBE_TIMEOUT_SEC, Math.ceil(Math.max(remainingMs, 1000) / 1000)))
         : Math.min(DB_PROBE_TIMEOUT_SEC, 5);
       const requestId = "probe-" + safeRandomId().slice(0, 16);
+      rt.probeRequestId = requestId;
+      rt.probeKind = isRedis ? "redis" : "db";
       let res;
       try {
         res = await rpcCall(
@@ -1172,6 +1188,11 @@ module.exports = plugin.defineApp((ctx) => {
         );
       } catch (e) {
         throw new Error(errorText(e));
+      } finally {
+        if (rt.probeRequestId === requestId) {
+          rt.probeRequestId = "";
+          rt.probeKind = "";
+        }
       }
       if (!runtimeIsCurrent(rt, token)) return;
       if (!res || typeof res !== "object") {
@@ -2429,6 +2450,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     for (const rt of runtime.values()) {
       rt.token = ++attemptSeq;
+      cancelRuntimeProbe(rt);
       killHandle(rt.connectProc);
       rt.connectProc = null;
       const tunnel = rt.tunnel;

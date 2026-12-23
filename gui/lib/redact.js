@@ -14,10 +14,25 @@ const PATTERNS = [
     re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g,
     to: REDACTED,
   },
-  // Credentials embedded in URLs: scheme://user:password@host
+  // Credentials embedded in URLs: scheme://user:password@host or scheme://:password@host
   {
-    re: /([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]+):([^\s@/]+)@/gi,
+    re: /([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):([^\s@/]+)@/gi,
     to: `$1$2:${REDACTED}@`,
+  },
+  // Redis AUTH/AUTH2 command arguments: AUTH [user] <password>.
+  {
+    re: /\b(AUTH2?\s+(?:(?!\[REDACTED\])[^\s"']+\s+)?)(?!\[REDACTED\])("[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi,
+    to: `$1${REDACTED}`,
+  },
+  // Redis password clauses: CONFIG SET requirepass/masterauth <secret>.
+  {
+    re: /\b(requirepass|masterauth)(\s*[:=]\s*|\s+)(?!\[REDACTED\])("[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)/gi,
+    to: `$1$2${REDACTED}`,
+  },
+  // Redis ACL password arguments: ACL SETUSER <user> ><secret>.
+  {
+    re: /\b(ACL\s+SETUSER\b[^\n]*?)(>\S+)/gi,
+    to: `$1>${REDACTED}`,
   },
   // Authorization: Bearer/Basic/Token/Digest <secret>
   {

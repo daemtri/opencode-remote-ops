@@ -42,6 +42,17 @@ test("redacts private key blocks and SQL passwords", () => {
   );
 });
 
+test("redacts Redis credential-bearing command arguments", () => {
+  assert.equal(redactSecrets("redis: AUTH hunter2"), "redis: AUTH [REDACTED]");
+  assert.equal(redactSecrets("redis: HELLO 3 AUTH default hunter2"), "redis: HELLO 3 AUTH default [REDACTED]");
+  assert.equal(redactSecrets("redis: CONFIG SET requirepass hunter2"), "redis: CONFIG SET requirepass [REDACTED]");
+  assert.equal(redactSecrets("redis: CONFIG SET masterauth hunter2"), "redis: CONFIG SET masterauth [REDACTED]");
+  assert.equal(redactSecrets("redis: ACL SETUSER alice on >hunter2 ~key* +get"), "redis: ACL SETUSER alice on >[REDACTED] ~key* +get");
+  assert.equal(redactSecrets("redis: MIGRATE host 6379 key 0 5000 AUTH hunter2"), "redis: MIGRATE host 6379 key 0 5000 AUTH [REDACTED]");
+  assert.equal(redactSecrets("redis: MIGRATE host 6379 key 0 5000 AUTH2 alice hunter2"), "redis: MIGRATE host 6379 key 0 5000 AUTH2 alice [REDACTED]");
+  assert.equal(redactSecrets("redis: CONFIG SET requirepass \"my secret\""), "redis: CONFIG SET requirepass [REDACTED]");
+});
+
 test("leaves ordinary text untouched and tolerates empty input", () => {
   assert.equal(redactSecrets("ls -la /tmp"), "ls -la /tmp");
   assert.equal(redactSecrets("SELECT * FROM users WHERE id = 1"), "SELECT * FROM users WHERE id = 1");

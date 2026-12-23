@@ -15,9 +15,17 @@ function redactRedisError(message, password) {
   let text = message && typeof message.message === "string" ? message.message : String(message ?? "");
   const secret = password === undefined || password === null ? "" : String(password);
   if (secret) {
-    text = text.split(secret).join("[REDACTED]");
+    const candidates = new Set([secret]);
+    try {
+      candidates.add(encodeURIComponent(secret));
+    } catch {
+      // ignore encoding edge cases
+    }
+    for (const candidate of candidates) {
+      if (candidate) text = text.split(candidate).join("[REDACTED]");
+    }
   }
-  text = text.replace(/(\/\/[^:\s/?#]+:)[^/\s]*@/g, "$1[REDACTED]@");
+  text = text.replace(/(\/\/)[^/\s@]*@/g, "$1[REDACTED]@");
   text = text.replace(/(\bpassword\s*=\s*)[^\s,;]+/gi, "$1[REDACTED]");
   return text;
 }
@@ -67,6 +75,23 @@ function binaryHex(value) {
   return value.length > MAX_BINARY_BYTES ? hex + "…" : hex;
 }
 
+function normalizeBytes(value) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
+  } catch {
+    return binaryHex(value);
+  }
+}
+
+function setOwn(out, key, value) {
+  Object.defineProperty(out, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function normalizeRedisValue(value, depth = 0, seen = new WeakSet()) {
   if (value === null || value === undefined) return null;
   if (typeof value === "string" || typeof value === "boolean") return value;
@@ -75,8 +100,8 @@ function normalizeRedisValue(value, depth = 0, seen = new WeakSet()) {
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
   }
-  if (value instanceof Uint8Array) return binaryHex(value);
-  if (value instanceof ArrayBuffer) return binaryHex(new Uint8Array(value));
+  if (value instanceof Uint8Array) return normalizeBytes(value);
+  if (value instanceof ArrayBuffer) return normalizeBytes(new Uint8Array(value));
   if (typeof value !== "object") return String(value);
   if (depth >= 20) return "[MaxDepth]";
   if (seen.has(value)) return "[Circular]";
@@ -88,16 +113,15 @@ function normalizeRedisValue(value, depth = 0, seen = new WeakSet()) {
     if (value instanceof Set) {
       return Array.from(value, (item) => normalizeRedisValue(item, depth + 1, seen));
     }
+    const out = {};
     if (value instanceof Map) {
-      const out = {};
       for (const [k, v] of value.entries()) {
-        out[String(k)] = normalizeRedisValue(v, depth + 1, seen);
+        setOwn(out, String(k), normalizeRedisValue(v, depth + 1, seen));
       }
       return out;
     }
-    const out = {};
     for (const key of Object.keys(value)) {
-      out[key] = normalizeRedisValue(value[key], depth + 1, seen);
+      setOwn(out, key, normalizeRedisValue(value[key], depth + 1, seen));
     }
     return out;
   } finally {
@@ -243,11 +267,23 @@ function createRedisDriver(options = {}) {
       if (!client || typeof client.send !== "function") {
         throw new Error("Redis 驱动客户端无效");
       }
+      const invoke = () => {
+        if (settled) return undefined;
+        if (
+          command === "GET" &&
+          commandArgs.length === 1 &&
+          typeof client.getBuffer === "function"
+        ) {
+          return client.getBuffer(commandArgs[0]);
+        }
+        return client.send(command, commandArgs, { buffer: true });
+      };
       sendPromise =
         typeof client.connect === "function"
-          ? Promise.resolve(client.connect()).then(() => client.send(command, commandArgs))
-          : client.send(command, commandArgs);
+          ? Promise.resolve(client.connect()).then(invoke)
+          : invoke();
     } catch (e) {
+      closeClientQuietly();
       cleanup();
       return emptyResult({ error: redactRedisError(errorMessage(e), password) });
     }

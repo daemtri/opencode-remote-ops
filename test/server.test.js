@@ -795,11 +795,11 @@ test("redisRun delegates valid commands, defaults database and returns driver re
   await cleanup();
 });
 
-test("redisRun catch path redacts the Redis password", async () => {
+test("redisRun catch path redacts password-only encoded Redis URLs", async () => {
   const { ctx, rpc } = createMockCtx();
   const fakeRedis = {
     runCommand: async () => {
-      throw new Error("boom redis://u:secret-pw@redis.local:6379/0 password=secret-pw");
+      throw new Error("boom redis://:p%40ss@redis.local:6379/0 password=p@ss");
     },
     cancelCommand: () => false,
     cancelAll: () => 0,
@@ -810,8 +810,8 @@ test("redisRun catch path redacts the Redis password", async () => {
       requestId: "r1",
       host: "redis.local",
       port: 6379,
-      username: "u",
-      password: "secret-pw",
+      username: "",
+      password: "p@ss",
       database: "0",
       args: ["PING"],
       timeoutSec: 5,
@@ -819,8 +819,41 @@ test("redisRun catch path redacts the Redis password", async () => {
     {}
   );
   assert.match(result.error, /\[REDACTED\]/);
-  assert.ok(!result.error.includes("secret-pw"));
+  assert.ok(!result.error.includes("p@ss"));
+  assert.ok(!result.error.includes("p%40ss"));
   assert.equal(result.resultText, "");
+  await cleanup();
+});
+
+test("redisRun redacts driver-returned errors too", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const fakeRedis = {
+    runCommand: async () => ({
+      resultText: "",
+      error: "failed redis://:p%40ss@redis.local:6379/0 password=p@ss",
+      cancelled: false,
+      timedOut: false,
+    }),
+    cancelCommand: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { redisDriver: fakeRedis });
+  const result = await rpc.handlers.redisRun(
+    {
+      requestId: "r1",
+      host: "redis.local",
+      port: 6379,
+      username: "",
+      password: "p@ss",
+      database: "0",
+      args: ["PING"],
+      timeoutSec: 5,
+    },
+    {}
+  );
+  assert.match(result.error, /\[REDACTED\]/);
+  assert.ok(!result.error.includes("p@ss"));
+  assert.ok(!result.error.includes("p%40ss"));
   await cleanup();
 });
 
