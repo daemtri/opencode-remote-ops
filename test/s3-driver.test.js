@@ -1,11 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
 import {
   buildS3ClientOptions,
   normalizeS3Date,
   redactS3Error,
   createS3Driver,
 } from "../src/lib/s3-driver.js";
+
+const bunAvailable = (() => {
+  const probe = spawnSync("bun", ["--version"], { encoding: "utf8" });
+  return !probe.error && probe.status === 0;
+})();
+
+function spawnCollect(command, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, options);
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => child.kill(), 30000);
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ status: code, signal, stdout, stderr });
+    });
+  });
+}
 
 function deferred() {
   let resolve;
@@ -115,31 +145,32 @@ const S3_OPTIONS = {
   region: "us-east-1",
 };
 
-test("buildS3ClientOptions builds explicit client options and only attaches non-empty endpoint/sessionToken", () => {
+test("buildS3ClientOptions resolves explicit endpoints, including virtual-hosted custom endpoints", () => {
+  const base = {
+    accessKeyId: "AK",
+    secretAccessKey: "SK",
+    bucket: "bucket",
+    region: "us-east-1",
+  };
   assert.deepEqual(
-    buildS3ClientOptions({
-      accessKeyId: "AK",
-      secretAccessKey: "SK",
-      sessionToken: "",
-      endpoint: "",
-      region: "us-east-1",
-      bucket: "bucket",
-      virtualHostedStyle: false,
-    }),
+    buildS3ClientOptions({ ...base, sessionToken: "", endpoint: "", virtualHostedStyle: false }),
     {
       accessKeyId: "AK",
       secretAccessKey: "SK",
       bucket: "bucket",
       region: "us-east-1",
       virtualHostedStyle: false,
+      endpoint: "https://s3.us-east-1.amazonaws.com",
+      sessionToken: false,
     }
   );
+  assert.equal(buildS3ClientOptions({ ...base }).sessionToken, false);
   assert.deepEqual(
     buildS3ClientOptions({
       accessKeyId: "AK",
       secretAccessKey: "SK",
       sessionToken: "TOKEN",
-      endpoint: "https://s3.example.com/base",
+      endpoint: "https://s3.example.com/base/",
       region: "us-west-2",
       bucket: "bucket",
       virtualHostedStyle: true,
@@ -148,10 +179,10 @@ test("buildS3ClientOptions builds explicit client options and only attaches non-
       accessKeyId: "AK",
       secretAccessKey: "SK",
       sessionToken: "TOKEN",
-      endpoint: "https://s3.example.com/base",
-      region: "us-west-2",
       bucket: "bucket",
+      region: "us-west-2",
       virtualHostedStyle: true,
+      endpoint: "https://bucket.s3.example.com/base",
     }
   );
   assert.deepEqual(
@@ -160,23 +191,45 @@ test("buildS3ClientOptions builds explicit client options and only attaches non-
       secretAccessKey: "SK",
       region: "",
       bucket: "bucket",
+      virtualHostedStyle: true,
     }),
     {
       accessKeyId: "AK",
       secretAccessKey: "SK",
       bucket: "bucket",
       region: "us-east-1",
-      virtualHostedStyle: false,
+      virtualHostedStyle: true,
+      endpoint: "https://bucket.s3.us-east-1.amazonaws.com",
+      sessionToken: false,
     }
   );
   assert.equal(
-    buildS3ClientOptions({
-      accessKeyId: "AK",
-      secretAccessKey: "SK",
-      endpoint: "https://s3.example.com/base/",
-      bucket: "bucket",
-    }).endpoint,
+    buildS3ClientOptions({ ...base, endpoint: "https://s3.example.com/base/" }).endpoint,
     "https://s3.example.com/base"
+  );
+  assert.equal(
+    buildS3ClientOptions({
+      ...base,
+      endpoint: "http://localhost:9000/base/",
+      virtualHostedStyle: true,
+    }).endpoint,
+    "http://bucket.localhost:9000/base"
+  );
+  assert.equal(
+    buildS3ClientOptions({
+      ...base,
+      bucket: "MyBucket",
+      endpoint: "https://mybucket.s3.example.com/base",
+      virtualHostedStyle: true,
+    }).endpoint,
+    "https://mybucket.s3.example.com/base"
+  );
+  assert.equal(
+    buildS3ClientOptions({
+      ...base,
+      region: "eu-west-1",
+    }).endpoint,
+    "https://s3.eu-west-1.amazonaws.com"
   );
 });
 
@@ -297,7 +350,7 @@ test("default factory passes explicit options to Bun.S3Client", async () => {
       bucket: "bucket",
       region: "us-west-2",
       virtualHostedStyle: true,
-      endpoint: "https://s3.example.com/base",
+      endpoint: "https://bucket.s3.example.com/base",
       sessionToken: "TOKEN",
     });
     assert.deepEqual(listOptions, { maxKeys: 10 });
@@ -306,6 +359,209 @@ test("default factory passes explicit options to Bun.S3Client", async () => {
     else process.env.AWS_SECRET_ACCESS_KEY = prevEnv;
     if (prevBun !== undefined) globalThis.Bun = prevBun;
     else delete globalThis.Bun;
+  }
+});
+
+test("default factory passes sessionToken: false when Bun supports the sentinel without spawning", async () => {
+  const prevBun = globalThis.Bun;
+  const constructed = [];
+  let spawned = 0;
+  class FakeS3Client {
+    constructor(options) {
+      const copy = { ...options };
+      if ("sessionToken" in copy && typeof copy.sessionToken !== "string" && copy.sessionToken !== false) {
+        throw new TypeError("sessionToken must be string or false");
+      }
+      this.options = copy;
+      constructed.push(copy);
+    }
+    presign(key) {
+      const token =
+        this.options.sessionToken === false
+          ? ""
+          : this.options.sessionToken || "ambient-env-token";
+      const query = token ? `?X-Amz-Security-Token=${encodeURIComponent(token)}` : "";
+      return `${this.options.endpoint}/bucket/${key}${query}`;
+    }
+    async list() {
+      return { contents: [], isTruncated: false };
+    }
+  }
+  globalThis.Bun = {
+    S3Client: FakeS3Client,
+    spawn() {
+      spawned += 1;
+      throw new Error("should not spawn");
+    },
+  };
+  try {
+    const driver = createS3Driver();
+    const result = await driver.runAction({ ...BASE, action: "list" });
+    assert.equal(result.error, "");
+    assert.equal(spawned, 0);
+    const last = constructed[constructed.length - 1];
+    assert.equal(last.endpoint, "https://s3.us-east-1.amazonaws.com");
+    assert.equal(last.sessionToken, false);
+  } finally {
+    if (prevBun !== undefined) globalThis.Bun = prevBun;
+    else delete globalThis.Bun;
+  }
+});
+
+test("real Bun ignores ambient S3_/AWS_ env vars and resolves custom virtual-hosted endpoints", {
+  skip: !bunAvailable,
+}, async () => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({
+      method: req.method,
+      url: req.url,
+      host: req.headers.host,
+      securityToken: req.headers["x-amz-security-token"],
+    });
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' +
+      "<Name>bucket</Name><Prefix></Prefix><KeyCount>0</KeyCount><MaxKeys>200</MaxKeys>" +
+      "<IsTruncated>false</IsTruncated></ListBucketResult>";
+    res.writeHead(200, {
+      "content-type": "application/xml",
+      "content-length": Buffer.byteLength(xml),
+    });
+    res.end(xml);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  try {
+    const moduleUrl = new URL("../src/lib/s3-driver.js", import.meta.url).href;
+    const script = `
+import { createS3Driver } from ${JSON.stringify(moduleUrl)};
+const driver = createS3Driver();
+const base = {
+  action: "presign",
+  key: "dir/k.txt",
+  region: "us-east-1",
+  bucket: "bucket",
+  accessKeyId: "AKIAEXAMPLE",
+  secretAccessKey: "SECRETEXAMPLE",
+  timeoutSec: 10,
+};
+const port = Number(${JSON.stringify(port)});
+const results = {};
+results.blankPresign = await driver.runAction({
+  ...base,
+  requestId: "blank-presign",
+  endpoint: "",
+  sessionToken: "",
+  virtualHostedStyle: false,
+});
+results.blankVhsPresign = await driver.runAction({
+  ...base,
+  requestId: "blank-vhs-presign",
+  endpoint: "",
+  sessionToken: "",
+  virtualHostedStyle: true,
+});
+results.explicitToken = await driver.runAction({
+  ...base,
+  requestId: "explicit-token",
+  endpoint: "https://s3.us-east-1.amazonaws.com",
+  sessionToken: "EXPLICIT-TOKEN",
+  virtualHostedStyle: false,
+});
+results.customPathList = await driver.runAction({
+  ...base,
+  action: "list",
+  maxKeys: 1,
+  requestId: "custom-path-list",
+  endpoint: "http://localhost:" + port + "/base/",
+  sessionToken: "",
+  virtualHostedStyle: false,
+});
+results.customVhsList = await driver.runAction({
+  ...base,
+  action: "list",
+  maxKeys: 1,
+  requestId: "custom-vhs-list",
+  endpoint: "http://localhost:" + port + "/base",
+  sessionToken: "",
+  virtualHostedStyle: true,
+});
+results.customVhsPresign = await driver.runAction({
+  ...base,
+  requestId: "custom-vhs-presign",
+  endpoint: "http://localhost:" + port + "/base",
+  sessionToken: "",
+  virtualHostedStyle: true,
+});
+results.explicitAwsVhsPresign = await driver.runAction({
+  ...base,
+  requestId: "aws-vhs-presign",
+  endpoint: "https://s3.us-east-1.amazonaws.com",
+  sessionToken: "",
+  virtualHostedStyle: true,
+});
+process.stdout.write(JSON.stringify(results));
+`;
+    const child = await spawnCollect("bun", ["-e", script], {
+      env: {
+        ...process.env,
+        S3_ENDPOINT: "http://127.0.0.1:1/ambient-s3-endpoint",
+        AWS_ENDPOINT: "http://127.0.0.1:1/ambient-aws-endpoint",
+        S3_SESSION_TOKEN: "ambient-s3-session-token",
+        AWS_SESSION_TOKEN: "ambient-aws-session-token",
+        S3_ACCESS_KEY_ID: "AMBIENT-S3-AK",
+        AWS_ACCESS_KEY_ID: "AMBIENT-AWS-AK",
+        S3_SECRET_ACCESS_KEY: "AMBIENT-S3-SK",
+        AWS_SECRET_ACCESS_KEY: "AMBIENT-AWS-SK",
+        S3_REGION: "eu-west-1",
+        AWS_REGION: "eu-west-1",
+        S3_BUCKET: "ambient-bucket",
+        AWS_BUCKET: "ambient-bucket",
+      },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    const results = JSON.parse(child.stdout);
+
+    for (const key of Object.keys(results)) {
+      assert.equal(results[key].error, "", `${key} should succeed: ${results[key].error}`);
+    }
+
+    const blankUrl = new URL(results.blankPresign.result.url);
+    assert.equal(blankUrl.host, "s3.us-east-1.amazonaws.com");
+    assert.equal(blankUrl.pathname, "/bucket/dir/k.txt");
+    assert.equal(blankUrl.searchParams.has("X-Amz-Security-Token"), false);
+    assert.match(blankUrl.searchParams.get("X-Amz-Credential"), /^AKIAEXAMPLE\/\d{8}\/us-east-1\/s3\/aws4_request$/);
+
+    const blankVhsUrl = new URL(results.blankVhsPresign.result.url);
+    assert.equal(blankVhsUrl.host, "bucket.s3.us-east-1.amazonaws.com");
+    assert.equal(blankVhsUrl.pathname, "/dir/k.txt");
+    assert.equal(blankVhsUrl.searchParams.has("X-Amz-Security-Token"), false);
+
+    const explicitUrl = new URL(results.explicitToken.result.url);
+    assert.equal(explicitUrl.searchParams.get("X-Amz-Security-Token"), "EXPLICIT-TOKEN");
+    assert.notEqual(explicitUrl.searchParams.get("X-Amz-Security-Token"), "ambient-aws-session-token");
+
+    const customVhsUrl = new URL(results.customVhsPresign.result.url);
+    assert.equal(customVhsUrl.host, `bucket.localhost:${port}`);
+    assert.equal(customVhsUrl.pathname, "/base/dir/k.txt");
+    assert.equal(customVhsUrl.searchParams.has("X-Amz-Security-Token"), false);
+
+    const awsVhsUrl = new URL(results.explicitAwsVhsPresign.result.url);
+    assert.equal(awsVhsUrl.host, "bucket.s3.us-east-1.amazonaws.com");
+    assert.equal(awsVhsUrl.pathname, "/dir/k.txt");
+
+    const pathReq = requests.find((r) => r.host === `localhost:${port}`);
+    assert.ok(pathReq, "path-style custom endpoint request should reach the local mock");
+    assert.ok(pathReq.url.startsWith("/base/bucket/?list-type=2"), pathReq.url);
+    assert.equal(pathReq.securityToken, undefined);
+
+    const vhsReq = requests.find((r) => r.host === `bucket.localhost:${port}`);
+    assert.ok(vhsReq, "virtual-hosted custom endpoint request should include bucket in host");
+    assert.ok(vhsReq.url.startsWith("/base/?list-type=2"), vhsReq.url);
+    assert.equal(vhsReq.securityToken, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 
@@ -319,9 +575,13 @@ test("clientFactory receives explicit client options without endpoints or tokens
   });
   const result = await driver.runAction({ ...BASE, action: "list" });
   assert.equal(result.error, "");
-  assert.deepEqual(captured, { ...S3_OPTIONS, virtualHostedStyle: false });
-  assert.equal("endpoint" in captured, false);
-  assert.equal("sessionToken" in captured, false);
+  assert.deepEqual(captured, {
+    ...S3_OPTIONS,
+    virtualHostedStyle: false,
+    endpoint: "https://s3.us-east-1.amazonaws.com",
+    sessionToken: false,
+  });
+  assert.equal(captured.sessionToken, false);
 
   let full = null;
   const driver2 = createS3Driver({
@@ -344,7 +604,7 @@ test("clientFactory receives explicit client options without endpoints or tokens
     bucket: "bucket",
     region: "us-west-2",
     virtualHostedStyle: true,
-    endpoint: "https://s3.example.com/base",
+    endpoint: "https://bucket.s3.example.com/base",
     sessionToken: "TOKEN",
   });
 });

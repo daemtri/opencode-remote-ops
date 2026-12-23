@@ -48,6 +48,34 @@ function hasControlChars(value) {
   return /[\x00-\x1f\x7f]/.test(value);
 }
 
+function resolveS3Endpoint(endpoint, bucket, region, virtualHostedStyle) {
+  if (!endpoint) {
+    return virtualHostedStyle
+      ? `https://${bucket}.s3.${region}.amazonaws.com`
+      : `https://s3.${region}.amazonaws.com`;
+  }
+  if (!virtualHostedStyle) return endpoint;
+  const schemeIndex = endpoint.indexOf("://");
+  const scheme = endpoint.slice(0, schemeIndex);
+  const rest = endpoint.slice(schemeIndex + 3);
+  const slashIndex = rest.indexOf("/");
+  const authority = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  const path = slashIndex === -1 ? "" : rest.slice(slashIndex);
+  if (authority.startsWith("[")) {
+    throw new Error("Endpoint 为 IPv6 地址时不能启用 virtualHostedStyle");
+  }
+  if (authority.toLowerCase().startsWith(`${bucket.toLowerCase()}.`)) {
+    return endpoint;
+  }
+  const resolved = `${scheme}://${bucket}.${authority}${path}`;
+  try {
+    new URL(resolved);
+  } catch {
+    throw new Error("Endpoint 无法与 virtualHostedStyle 组合");
+  }
+  return resolved;
+}
+
 function buildS3ClientOptions(input) {
   const c = input && typeof input === "object" ? input : {};
   const accessKeyId = c.accessKeyId === undefined || c.accessKeyId === null ? "" : String(c.accessKeyId).trim();
@@ -118,9 +146,9 @@ function buildS3ClientOptions(input) {
     bucket,
     region,
     virtualHostedStyle,
+    endpoint: resolveS3Endpoint(endpoint, bucket, region, virtualHostedStyle),
+    sessionToken: sessionToken || false,
   };
-  if (endpoint) options.endpoint = endpoint;
-  if (sessionToken) options.sessionToken = sessionToken;
   return options;
 }
 
@@ -142,12 +170,201 @@ function normalizeS3Date(value) {
   return String(value);
 }
 
+const ISOLATED_S3_CHILD_SCRIPT = `
+let input = "";
+for await (const chunk of Bun.stdin.stream()) input += new TextDecoder().decode(chunk);
+const req = JSON.parse(input);
+try {
+  const client = new Bun.S3Client(req.options);
+  let result = null;
+  if (req.op === "list") {
+    result = await client.list(req.args.options);
+  } else if (req.op === "stat") {
+    const stat = await client.stat(req.args.key);
+    result = {
+      size: stat && stat.size,
+      etag: stat && (stat.etag ?? stat.eTag ?? ""),
+      type: stat && stat.type,
+      lastModified: stat && stat.lastModified,
+    };
+  } else if (req.op === "delete") {
+    await client.delete(req.args.key);
+  } else if (req.op === "presign") {
+    result = await client.presign(req.args.key, req.args.options);
+  } else if (req.op === "slice") {
+    const file = client.file(req.args.key);
+    const sliced = file.slice(req.args.start, req.args.end);
+    const bytes = await sliced.bytes();
+    result = { base64: Buffer.from(bytes).toString("base64") };
+  } else if (req.op === "write") {
+    const file = client.file(req.args.key);
+    const writeOptions = req.args.type ? { type: req.args.type } : undefined;
+    const written = await file.write(req.args.content, writeOptions);
+    if (typeof written === "number") result = written;
+    else if (written && typeof written === "object" && typeof written.bytesWritten === "number") {
+      result = { bytesWritten: written.bytesWritten };
+    } else result = null;
+  } else {
+    throw new Error("不支持的 S3 隔离操作");
+  }
+  process.stdout.write(JSON.stringify({ ok: true, result: result === undefined ? null : result }));
+} catch (error) {
+  process.stdout.write(JSON.stringify({
+    ok: false,
+    error: error && typeof error.message === "string" ? error.message : String(error),
+    code: error && error.code !== undefined ? String(error.code) : undefined,
+    name: error && error.name !== undefined ? String(error.name) : undefined,
+  }));
+}
+`;
+
+const bunSessionTokenBehavior = new WeakMap();
+
+function presignedUrlString(signed) {
+  if (typeof signed === "string") return signed;
+  if (signed && typeof signed === "object" && typeof signed.url === "string") return signed.url;
+  return "";
+}
+
+function inspectBunSessionTokenBehavior(bun) {
+  const cached = bunSessionTokenBehavior.get(bun.S3Client);
+  if (cached) return cached;
+  const probeOptions = {
+    accessKeyId: "probe-access-key",
+    secretAccessKey: "probe-secret-key",
+    bucket: "probe-bucket",
+    region: "us-east-1",
+    virtualHostedStyle: false,
+    endpoint: "https://s3.us-east-1.amazonaws.com",
+  };
+  let supportsFalse = false;
+  try {
+    const probe = new bun.S3Client({ ...probeOptions, sessionToken: false });
+    const signed = probe.presign("probe-key");
+    const url = presignedUrlString(signed);
+    supportsFalse = Boolean(url) && !/[?&]X-Amz-Security-Token=/.test(url);
+  } catch {
+    supportsFalse = false;
+  }
+  let leaksAmbientToken = false;
+  try {
+    const probe = new bun.S3Client(probeOptions);
+    const signed = probe.presign("probe-key");
+    const url = presignedUrlString(signed);
+    leaksAmbientToken = /[?&]X-Amz-Security-Token=/.test(url);
+  } catch {
+    leaksAmbientToken = false;
+  }
+  const behavior = { supportsFalse, leaksAmbientToken };
+  bunSessionTokenBehavior.set(bun.S3Client, behavior);
+  return behavior;
+}
+
+function createIsolatedChildEnv() {
+  const env = {};
+  const source = typeof process !== "undefined" && process.env ? process.env : {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (upper.startsWith("S3_") || upper.startsWith("AWS_")) continue;
+    env[key] = value;
+  }
+  env.BUN_BE_BUN = "1";
+  return env;
+}
+
+function runIsolatedS3Child(bun, op, args, clientOptions) {
+  const payload = JSON.stringify({ op, args, options: clientOptions });
+  const proc = bun.spawn([process.execPath, "-e", ISOLATED_S3_CHILD_SCRIPT], {
+    env: createIsolatedChildEnv(),
+    stdin: new TextEncoder().encode(payload),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return (async () => {
+    const [stdout, , exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    if (exitCode !== 0) throw new Error("内置 S3 驱动隔离进程执行失败");
+    let parsed;
+    try {
+      parsed = JSON.parse(stdout);
+    } catch {
+      throw new Error("内置 S3 驱动隔离进程返回无效结果");
+    }
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("内置 S3 驱动隔离进程返回无效结果");
+    }
+    if (!parsed.ok) {
+      const error = new Error(
+        typeof parsed.error === "string" && parsed.error ? parsed.error : "S3 操作失败"
+      );
+      if (parsed.code !== undefined) error.code = parsed.code;
+      if (parsed.name !== undefined) error.name = parsed.name;
+      throw error;
+    }
+    return parsed.result;
+  })();
+}
+
+function createIsolatedBunS3Client(bun, clientOptions) {
+  const call = (op, args) => runIsolatedS3Child(bun, op, args, clientOptions);
+  return {
+    list(options) {
+      return call("list", { options });
+    },
+    stat(key) {
+      return call("stat", { key });
+    },
+    delete(key) {
+      return call("delete", { key });
+    },
+    presign(key, options) {
+      return call("presign", { key, options });
+    },
+    file(key) {
+      return {
+        slice(start, end) {
+          return {
+            async bytes() {
+              const result = await call("slice", { key, start, end });
+              const buffer = Buffer.from(result.base64, "base64");
+              return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+            },
+          };
+        },
+        write(content, options) {
+          return call("write", { key, content, type: options && options.type });
+        },
+      };
+    },
+  };
+}
+
 function defaultS3ClientFactory(clientOptions) {
   const bun = globalThis.Bun;
   if (!bun || typeof bun.S3Client !== "function") {
     throw new Error("内置 S3 驱动不可用：当前运行时不支持 Bun.S3Client");
   }
-  return new bun.S3Client(clientOptions);
+  const options = clientOptions && typeof clientOptions === "object" ? { ...clientOptions } : {};
+  const suppressSessionToken = options.sessionToken === false;
+  if (suppressSessionToken) delete options.sessionToken;
+  const canInspect =
+    typeof bun.spawn === "function" &&
+    bun.S3Client.prototype &&
+    typeof bun.S3Client.prototype.presign === "function";
+  if (!options.sessionToken && canInspect) {
+    const behavior = inspectBunSessionTokenBehavior(bun);
+    if (behavior.supportsFalse) {
+      return new bun.S3Client({ ...options, sessionToken: false });
+    }
+    if (behavior.leaksAmbientToken) {
+      return createIsolatedBunS3Client(bun, options);
+    }
+  }
+  return new bun.S3Client(options);
 }
 
 function emptyResult(action, overrides) {
