@@ -6,11 +6,13 @@ function detectBuiltin(env = globalThis) {
   const bun = env && env.Bun;
   const builtin = !!(bun && typeof bun.SQL === "function");
   const redis = !!(bun && typeof bun.RedisClient === "function");
+  const s3 = !!(bun && typeof bun.S3Client === "function");
   return {
     builtin,
     mysql: builtin,
     postgres: builtin,
     redis,
+    s3,
     runtime: bun ? "bun" : "node",
     version: bun && bun.version !== undefined && bun.version !== null ? String(bun.version) : "",
   };

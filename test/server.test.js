@@ -82,6 +82,8 @@ test("setup registers five tools and the remoteops RPC", async () => {
     "poll",
     "redisCancel",
     "redisRun",
+    "s3Cancel",
+    "s3Run",
   ]);
   assert.ok(rpc.definition.events.changed);
   assert.equal(rpc.definition, rpcDefinition);
@@ -417,6 +419,7 @@ test("driverStatus returns the injected driver status", async () => {
     mysql: true,
     postgres: true,
     redis: true,
+    s3: true,
     runtime: "bun",
     version: "1.4.4",
   };
@@ -428,6 +431,9 @@ test("driverStatus returns the injected driver status", async () => {
   };
   const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
   assert.deepEqual(await rpc.handlers.driverStatus({}, {}), statusObj);
+  const definition = rpc.definition.methods.driverStatus;
+  assert.equal(definition.output.properties.s3.type, "boolean");
+  assert.ok(definition.output.required.includes("s3"));
   await cleanup();
 });
 
@@ -435,7 +441,7 @@ test("dbRun validates input without calling the driver", async () => {
   const { ctx, rpc } = createMockCtx();
   let calls = 0;
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async () => {
       calls += 1;
       return {};
@@ -525,7 +531,7 @@ test("dbRun delegates valid queries and returns driver results", async () => {
     timedOut: false,
   };
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async (input) => {
       lastInput = input;
       return fakeResult;
@@ -559,7 +565,7 @@ test("dbCancel reports whether a query was cancelled and cleanup cancels all", a
   const cancelledIds = [];
   let cancelAllCount = 0;
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async () => ({}),
     cancelQuery: (id) => {
       cancelledIds.push(id);
@@ -584,7 +590,7 @@ test("dbRun validates optional maxRows and forwards it to the driver", async () 
   const { ctx, rpc } = createMockCtx();
   const calls = [];
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async (input) => {
       calls.push(input);
       return { columns: [], rows: [], affectedRows: 0, error: "", cancelled: false, timedOut: false };
@@ -619,7 +625,7 @@ test("dbRun validates optional maxRows and forwards it to the driver", async () 
 test("dbRun forwards truncation metadata and tool output mentions it", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async () => ({
       columns: ["a"],
       rows: [["1"]],
@@ -668,7 +674,7 @@ test("dbRun forwards truncation metadata and tool output mentions it", async () 
 test("dbRun catch path redacts the database password", async () => {
   const { ctx, rpc } = createMockCtx();
   const fake = {
-    status: () => ({ builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" }),
+    status: () => ({ builtin: true, mysql: true, postgres: true, redis: true, s3: true, runtime: "bun", version: "1.4.4" }),
     runQuery: async () => {
       throw new Error("boom mysql://u:secret-pw@db.local/app password=secret-pw");
     },
@@ -978,4 +984,364 @@ test("redis_command classifies read-only commands, confirms writes and formats r
   const timeoutResult = await pendingTimeout;
   assert.match(timeoutResult.content, /timed out/i);
   await cleanup();
+});
+
+test("s3Run validates input without calling the S3 driver", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let calls = 0;
+  const fakeS3 = {
+    runAction: async () => {
+      calls += 1;
+      return {};
+    },
+    cancelAction: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { s3Driver: fakeS3 });
+  const base = {
+    requestId: "r1",
+    action: "list",
+    endpoint: "https://s3.example.com/",
+    region: "us-east-1",
+    bucket: "my-bucket",
+    accessKeyId: "AKIA123",
+    secretAccessKey: "secret-key",
+    sessionToken: "",
+    virtualHostedStyle: false,
+    timeoutSec: 10,
+  };
+  const invalids = [
+    {},
+    { ...base, requestId: "" },
+    { ...base, requestId: "x".repeat(129) },
+    { ...base, requestId: 123 },
+    { ...base, action: "" },
+    { ...base, action: "copy" },
+    { ...base, action: 1 },
+    { ...base, endpoint: 123 },
+    { ...base, endpoint: "ftp://s3.example.com" },
+    { ...base, endpoint: "https://user:pass@s3.example.com" },
+    { ...base, endpoint: "https://user@s3.example.com" },
+    { ...base, endpoint: "https://s3.example.com?x=1" },
+    { ...base, endpoint: "https://s3.example.com#frag" },
+    { ...base, endpoint: "not-a-url" },
+    { ...base, endpoint: "https://s3.exa\x00mple.com" },
+    { ...base, port: 9000 },
+    { ...base, region: 123 },
+    { ...base, region: "x".repeat(65) },
+    { ...base, region: "us east 1" },
+    { ...base, bucket: "" },
+    { ...base, bucket: "bad bucket" },
+    { ...base, bucket: "bad\x00bucket" },
+    { ...base, bucket: 123 },
+    { ...base, bucket: "x".repeat(256) },
+    { ...base, accessKeyId: "" },
+    { ...base, accessKeyId: "x".repeat(257) },
+    { ...base, accessKeyId: "AK IA" },
+    { ...base, accessKeyId: 123 },
+    { ...base, secretAccessKey: "" },
+    { ...base, secretAccessKey: "   " },
+    { ...base, secretAccessKey: 123 },
+    { ...base, sessionToken: 123 },
+    { ...base, virtualHostedStyle: "false" },
+    { ...base, timeoutSec: 0 },
+    { ...base, timeoutSec: 3601 },
+    { ...base, timeoutSec: 1.5 },
+    { ...base, timeoutSec: "5" },
+    { ...base, maxKeys: 0 },
+    { ...base, maxKeys: 201 },
+    { ...base, maxKeys: 1.5 },
+    { ...base, maxKeys: "10" },
+    { ...base, prefix: 123 },
+    { ...base, prefix: "p".repeat(1025) },
+    { ...base, prefix: "pre\x01fix" },
+    { ...base, startAfter: 123 },
+    { ...base, startAfter: "s".repeat(1025) },
+    { ...base, startAfter: "start\x7fafter" },
+    { ...base, action: "stat" },
+    { ...base, action: "stat", key: "" },
+    { ...base, action: "stat", key: "   " },
+    { ...base, action: "stat", key: "k".repeat(1025) },
+    { ...base, action: "stat", key: "bad\x00key" },
+    { ...base, action: "read", key: "k", offset: -1 },
+    { ...base, action: "read", key: "k", offset: 1.5 },
+    { ...base, action: "read", key: "k", offset: "0" },
+    { ...base, action: "read", key: "k", maxBytes: 0 },
+    { ...base, action: "read", key: "k", maxBytes: 65537 },
+    { ...base, action: "read", key: "k", maxBytes: 1.5 },
+    { ...base, action: "write", key: "k", content: undefined },
+    { ...base, action: "write", key: "k" },
+    { ...base, action: "write", key: "k", content: 123 },
+    { ...base, action: "write", key: "k", content: "x".repeat(256 * 1024 + 1) },
+    { ...base, action: "write", key: "k", content: "ok", contentType: 123 },
+    { ...base, action: "write", key: "k", content: "ok", contentType: "t".repeat(201) },
+    { ...base, action: "write", key: "k", content: "x", contentType: "text/\x00plain" },
+    { ...base, action: "presign", key: "k", method: "PUT" },
+    { ...base, action: "presign", key: "k", method: "DELETE" },
+    { ...base, action: "presign", key: "k", method: 123 },
+    { ...base, action: "presign", key: "k", expiresIn: 59 },
+    { ...base, action: "presign", key: "k", expiresIn: 604801 },
+    { ...base, action: "presign", key: "k", expiresIn: 1.5 },
+    { ...base, action: "delete" },
+  ];
+  for (const input of invalids) {
+    const result = await rpc.handlers.s3Run(input, {});
+    assert.match(result.error, /参数无效/, JSON.stringify(input));
+    assert.equal(result.resultText, "");
+    assert.equal(result.cancelled, false);
+    assert.equal(result.timedOut, false);
+  }
+  assert.equal(calls, 0);
+  const definition = rpc.definition.methods.s3Run;
+  assert.equal(definition.input.additionalProperties, false);
+  assert.equal(definition.output.additionalProperties, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(definition.input.properties, "port"), false);
+  const cancelDef = rpc.definition.methods.s3Cancel;
+  assert.equal(cancelDef.input.additionalProperties, false);
+  assert.equal(cancelDef.output.additionalProperties, false);
+  await cleanup();
+});
+
+test("s3Run delegates valid actions, normalizes input and formats results", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const fakeS3 = {
+    runAction: async (input) => {
+      calls.push(input);
+      if (input.action === "list") {
+        return {
+          action: "list",
+          result: {
+            objects: [{ key: "a.txt", size: 3, lastModified: "2026-01-02T03:04:05.000Z", etag: '"e"' }],
+            isTruncated: true,
+            nextStartAfter: "a.txt",
+          },
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.action === "read") {
+        return {
+          action: "read",
+          result: { key: "k", offset: 0, bytesRead: 3, binary: false, text: "abc", truncated: true },
+          error: "",
+          cancelled: false,
+          timedOut: false,
+          truncated: true,
+        };
+      }
+      if (input.action === "write") {
+        return {
+          action: "write",
+          result: { key: "w.txt", bytesWritten: 5, contentType: "text/plain" },
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.action === "presign") {
+        return {
+          action: "presign",
+          result: { key: "p.txt", method: input.method, url: "https://signed", expiresIn: input.expiresIn },
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      return { action: input.action, result: {}, error: "", cancelled: false, timedOut: false };
+    },
+    cancelAction: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { s3Driver: fakeS3 });
+  const base = {
+    requestId: "r1",
+    action: "list",
+    endpoint: "https://s3.example.com/storage/v1/s3///",
+    region: "",
+    bucket: "my-bucket",
+    accessKeyId: "AKIA123",
+    secretAccessKey: "secret-key",
+    sessionToken: "",
+    virtualHostedStyle: false,
+    timeoutSec: 10,
+  };
+
+  const listResult = await rpc.handlers.s3Run({ ...base, maxKeys: 5, prefix: "img/", startAfter: "a" }, {});
+  assert.equal(listResult.error, "");
+  assert.equal(listResult.cancelled, false);
+  assert.equal(listResult.timedOut, false);
+  assert.equal(listResult.truncated, true);
+  assert.match(listResult.resultText, /objects: 1/);
+  assert.match(listResult.resultText, /nextStartAfter: a\.txt/);
+  assert.equal(calls[0].endpoint, "https://s3.example.com/storage/v1/s3");
+  assert.equal(calls[0].region, "us-east-1");
+  assert.equal(calls[0].sessionToken, "");
+  assert.equal(calls[0].virtualHostedStyle, false);
+  assert.equal(calls[0].maxKeys, 5);
+  assert.equal(calls[0].prefix, "img/");
+  assert.equal(calls[0].startAfter, "a");
+
+  await rpc.handlers.s3Run(base, {});
+  assert.equal(calls[1].maxKeys, 200);
+  assert.equal(calls[1].requestId, "r1");
+
+  const readResult = await rpc.handlers.s3Run({ ...base, requestId: "r2", action: "read", key: "k" }, {});
+  assert.equal(readResult.error, "");
+  assert.equal(readResult.truncated, true);
+  assert.match(readResult.resultText, /abc/);
+  assert.equal(calls[2].offset, 0);
+  assert.equal(calls[2].maxBytes, 65536);
+
+  const writeResult = await rpc.handlers.s3Run(
+    {
+      ...base,
+      requestId: "r3",
+      action: "write",
+      key: "w.txt",
+      content: "hello",
+      contentType: " text/plain ",
+    },
+    {}
+  );
+  assert.equal(writeResult.error, "");
+  assert.match(writeResult.resultText, /bytesWritten: 5/);
+  assert.match(writeResult.resultText, /contentType: text\/plain/);
+  assert.equal(calls[3].content, "hello");
+  assert.equal(calls[3].contentType, "text/plain");
+
+  const presignResult = await rpc.handlers.s3Run(
+    { ...base, requestId: "r4", action: "presign", key: "p.txt", method: "head", expiresIn: 120 },
+    {}
+  );
+  assert.equal(presignResult.error, "");
+  assert.match(presignResult.resultText, /url: https:\/\/signed/);
+  assert.equal(calls[4].method, "HEAD");
+  assert.equal(calls[4].expiresIn, 120);
+
+  const defaultPresign = await rpc.handlers.s3Run(
+    { ...base, requestId: "r5", action: "presign", key: "p.txt" },
+    {}
+  );
+  assert.equal(defaultPresign.error, "");
+  assert.equal(calls[5].method, "GET");
+  assert.equal(calls[5].expiresIn, 3600);
+  assert.equal(defaultPresign.truncated, undefined);
+  await cleanup();
+});
+
+test("s3Run forwards cancelled and timedOut driver outcomes without formatting", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let outcome = {};
+  const fakeS3 = {
+    runAction: async () => outcome,
+    cancelAction: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { s3Driver: fakeS3 });
+  const input = {
+    requestId: "r1",
+    action: "list",
+    endpoint: "",
+    region: "us-east-1",
+    bucket: "b",
+    accessKeyId: "AKIA",
+    secretAccessKey: "secret-key",
+    sessionToken: "",
+    virtualHostedStyle: false,
+    timeoutSec: 5,
+  };
+  outcome = { action: "list", result: null, error: "", cancelled: true, timedOut: false };
+  assert.deepEqual(await rpc.handlers.s3Run(input, {}), {
+    resultText: "",
+    error: "",
+    cancelled: true,
+    timedOut: false,
+  });
+  outcome = { action: "list", result: null, error: "", cancelled: false, timedOut: true };
+  assert.deepEqual(await rpc.handlers.s3Run(input, {}), {
+    resultText: "",
+    error: "",
+    cancelled: false,
+    timedOut: true,
+  });
+  await cleanup();
+});
+
+test("s3Run redacts secrets, session tokens and endpoint userinfo from driver errors", async () => {
+  const { ctx, rpc } = createMockCtx();
+  let mode = "result";
+  const fakeS3 = {
+    runAction: async () => {
+      if (mode === "throw") {
+        throw new Error("boom secret-key token-1 https://user:pass@s3.example.com/x");
+      }
+      return {
+        action: "list",
+        result: null,
+        error:
+          "failed secretAccessKey=secret-key sessionToken=token-1 https://user:pass@s3.example.com/x?X-Amz-Signature=abc",
+        cancelled: false,
+        timedOut: false,
+      };
+    },
+    cancelAction: () => false,
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { s3Driver: fakeS3 });
+  const input = {
+    requestId: "r1",
+    action: "list",
+    endpoint: "https://s3.example.com",
+    region: "us-east-1",
+    bucket: "b",
+    accessKeyId: "AKIA",
+    secretAccessKey: "secret-key",
+    sessionToken: "token-1",
+    virtualHostedStyle: false,
+    timeoutSec: 5,
+  };
+  const returned = await rpc.handlers.s3Run(input, {});
+  assert.equal(returned.resultText, "");
+  assert.match(returned.error, /\[REDACTED\]/);
+  assert.ok(!returned.error.includes("secret-key"));
+  assert.ok(!returned.error.includes("token-1"));
+  assert.ok(!returned.error.includes("user:pass"));
+  assert.ok(!returned.error.includes("abc"));
+
+  mode = "throw";
+  const thrown = await rpc.handlers.s3Run(input, {});
+  assert.equal(thrown.resultText, "");
+  assert.match(thrown.error, /S3 操作失败/);
+  assert.match(thrown.error, /\[REDACTED\]/);
+  assert.ok(!thrown.error.includes("secret-key"));
+  assert.ok(!thrown.error.includes("token-1"));
+  assert.ok(!thrown.error.includes("user:pass"));
+  await cleanup();
+});
+
+test("s3Cancel reports whether a request was cancelled and cleanup cancels all S3 requests", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cancelledIds = [];
+  let cancelAllCount = 0;
+  const fakeS3 = {
+    runAction: async () => ({}),
+    cancelAction: (id) => {
+      cancelledIds.push(id);
+      return id === "r1";
+    },
+    cancelAll: () => {
+      cancelAllCount += 1;
+      return 0;
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { s3Driver: fakeS3 });
+  assert.deepEqual(await rpc.handlers.s3Cancel({ requestId: "r1" }, {}), { ok: true });
+  assert.deepEqual(await rpc.handlers.s3Cancel({ requestId: "missing" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.s3Cancel({ requestId: "" }, {}), { ok: false });
+  assert.deepEqual(await rpc.handlers.s3Cancel({}, {}), { ok: false });
+  assert.deepEqual(cancelledIds, ["r1", "missing"]);
+  await cleanup();
+  assert.equal(cancelAllCount, 1);
 });

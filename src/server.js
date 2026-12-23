@@ -5,8 +5,9 @@
 import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
-import { formatDbResult, formatExecResult, formatRedisResult } from "./lib/parse.js";
+import { formatDbResult, formatExecResult, formatRedisResult, formatS3Result } from "./lib/parse.js";
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
+import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const MAX_SSH_TIMEOUT_SEC = 3600;
@@ -20,6 +21,39 @@ const MAX_DB_IDENT_CHARS = 128;
 const MAX_DB_SQL_CHARS = 512 * 1024;
 const MAX_REDIS_ARGS = 256;
 const MAX_REDIS_ARGS_CHARS = 64 * 1024;
+const MAX_S3_REQUEST_ID_CHARS = 128;
+const MAX_S3_REGION_CHARS = 64;
+const MAX_S3_BUCKET_CHARS = 255;
+const MAX_S3_ACCESS_KEY_CHARS = 256;
+const MAX_S3_KEY_CHARS = 1024;
+const MAX_S3_CONTENT_CHARS = 256 * 1024;
+const MAX_S3_CONTENT_TYPE_CHARS = 200;
+const MAX_S3_LIST_KEYS = 200;
+const MAX_S3_READ_BYTES = 64 * 1024;
+const DEFAULT_S3_REGION = "us-east-1";
+const S3_ACTIONS = new Set(["list", "stat", "read", "write", "delete", "presign"]);
+const S3_RUN_INPUT_FIELDS = new Set([
+  "requestId",
+  "action",
+  "endpoint",
+  "region",
+  "bucket",
+  "accessKeyId",
+  "secretAccessKey",
+  "sessionToken",
+  "virtualHostedStyle",
+  "timeoutSec",
+  "key",
+  "prefix",
+  "maxKeys",
+  "startAfter",
+  "offset",
+  "maxBytes",
+  "content",
+  "contentType",
+  "method",
+  "expiresIn",
+]);
 
 export const rpcDefinition = {
   id: "remoteops",
@@ -93,10 +127,11 @@ export const rpcDefinition = {
           mysql: { type: "boolean" },
           postgres: { type: "boolean" },
           redis: { type: "boolean" },
+          s3: { type: "boolean" },
           runtime: { type: "string" },
           version: { type: "string" },
         },
-        required: ["builtin", "mysql", "postgres", "redis", "runtime", "version"],
+        required: ["builtin", "mysql", "postgres", "redis", "s3", "runtime", "version"],
         additionalProperties: false,
       },
     },
@@ -217,6 +252,65 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    s3Run: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          action: { type: "string" },
+          endpoint: { type: "string" },
+          region: { type: "string" },
+          bucket: { type: "string" },
+          accessKeyId: { type: "string" },
+          secretAccessKey: { type: "string" },
+          sessionToken: { type: "string" },
+          virtualHostedStyle: { type: "boolean" },
+          timeoutSec: { type: "integer" },
+          key: { type: "string" },
+          prefix: { type: "string" },
+          maxKeys: { type: "integer" },
+          startAfter: { type: "string" },
+          offset: { type: "integer" },
+          maxBytes: { type: "integer" },
+          content: { type: "string" },
+          contentType: { type: "string" },
+          method: { type: "string" },
+          expiresIn: { type: "integer" },
+        },
+        required: ["requestId", "action", "bucket", "accessKeyId", "secretAccessKey", "timeoutSec"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          resultText: { type: "string" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+          truncated: { type: "boolean" },
+        },
+        required: ["resultText", "error", "cancelled", "timedOut"],
+        additionalProperties: false,
+      },
+    },
+    s3Cancel: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+        },
+        required: ["requestId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {
     changed: {
@@ -244,6 +338,15 @@ function invalidDbResult(detail) {
 }
 
 function invalidRedisResult(detail) {
+  return {
+    resultText: "",
+    error: "参数无效：" + detail,
+    cancelled: false,
+    timedOut: false,
+  };
+}
+
+function invalidS3Result(detail) {
   return {
     resultText: "",
     error: "参数无效：" + detail,
@@ -375,6 +478,242 @@ function validateDbRunInput(input) {
   };
   if (maxRows !== undefined) value.maxRows = maxRows;
   return { ok: true, value };
+}
+
+function validateS3Endpoint(value) {
+  if (value === undefined || value === null) return { ok: true, value: "" };
+  if (typeof value !== "string") return { ok: false, error: "endpoint 必须是字符串" };
+  const raw = value.trim();
+  if (!raw) return { ok: true, value: "" };
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return { ok: false, error: "endpoint 不能包含控制字符" };
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, error: "endpoint 必须是合法的 http(s) URL" };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { ok: false, error: "endpoint 仅支持 http:// 或 https://" };
+  }
+  if (!url.hostname) return { ok: false, error: "endpoint 缺少主机名" };
+  const schemeIndex = raw.indexOf("://");
+  const authority = raw.slice(schemeIndex + 3).split(/[/?#]/)[0];
+  if (url.username || url.password || authority.includes("@")) {
+    return { ok: false, error: "endpoint 不能包含用户信息" };
+  }
+  if (url.search || url.hash || raw.includes("?") || raw.includes("#")) {
+    return { ok: false, error: "endpoint 不能包含查询参数或片段" };
+  }
+  return { ok: true, value: raw.replace(/\/+$/, "") };
+}
+
+function validateS3RunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  for (const field of Object.keys(data)) {
+    if (!S3_RUN_INPUT_FIELDS.has(field)) {
+      return { ok: false, error: `不支持的参数 ${field}` };
+    }
+  }
+  if (typeof data.requestId !== "string") {
+    return { ok: false, error: "requestId 必须是字符串" };
+  }
+  const requestId = data.requestId.trim();
+  if (!requestId || requestId.length > MAX_S3_REQUEST_ID_CHARS) {
+    return { ok: false, error: "requestId 不能为空且不能超过 128 个字符" };
+  }
+  if (typeof data.action !== "string") {
+    return { ok: false, error: "action 必须是字符串" };
+  }
+  const action = data.action.trim();
+  if (!S3_ACTIONS.has(action)) {
+    return { ok: false, error: "action 必须是 list/stat/read/write/delete/presign 之一" };
+  }
+  const endpointCheck = validateS3Endpoint(data.endpoint);
+  if (!endpointCheck.ok) return endpointCheck;
+  const endpoint = endpointCheck.value;
+
+  let region = DEFAULT_S3_REGION;
+  if (data.region !== undefined && data.region !== null) {
+    if (typeof data.region !== "string") {
+      return { ok: false, error: "region 必须是字符串" };
+    }
+    const trimmed = data.region.trim();
+    if (trimmed) {
+      if (trimmed.length > MAX_S3_REGION_CHARS) {
+        return { ok: false, error: "region 不能超过 64 个字符" };
+      }
+      if (/[\s\x00-\x1f\x7f]/.test(trimmed)) {
+        return { ok: false, error: "region 不能包含空白或控制字符" };
+      }
+      region = trimmed;
+    }
+  }
+
+  if (typeof data.bucket !== "string") {
+    return { ok: false, error: "bucket 必须是字符串" };
+  }
+  if (!data.bucket.trim()) return { ok: false, error: "bucket 不能为空" };
+  if (/[\s\x00-\x1f\x7f]/.test(data.bucket)) {
+    return { ok: false, error: "bucket 不能包含空白或控制字符" };
+  }
+  if (data.bucket.length > MAX_S3_BUCKET_CHARS) {
+    return { ok: false, error: "bucket 不能超过 255 个字符" };
+  }
+  const bucket = data.bucket.trim();
+
+  if (typeof data.accessKeyId !== "string") {
+    return { ok: false, error: "accessKeyId 必须是字符串" };
+  }
+  const accessKeyId = data.accessKeyId.trim();
+  if (!accessKeyId) return { ok: false, error: "accessKeyId 不能为空" };
+  if (accessKeyId.length > MAX_S3_ACCESS_KEY_CHARS) {
+    return { ok: false, error: "accessKeyId 不能超过 256 个字符" };
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(accessKeyId)) {
+    return { ok: false, error: "accessKeyId 不能包含空白或控制字符" };
+  }
+
+  if (typeof data.secretAccessKey !== "string" || !data.secretAccessKey.trim()) {
+    return { ok: false, error: "secretAccessKey 必须是非空字符串" };
+  }
+  const secretAccessKey = data.secretAccessKey;
+
+  let sessionToken = "";
+  if (data.sessionToken !== undefined && data.sessionToken !== null) {
+    if (typeof data.sessionToken !== "string") {
+      return { ok: false, error: "sessionToken 必须是字符串" };
+    }
+    sessionToken = data.sessionToken.trim();
+  }
+
+  let virtualHostedStyle = false;
+  if (data.virtualHostedStyle !== undefined && data.virtualHostedStyle !== null) {
+    if (typeof data.virtualHostedStyle !== "boolean") {
+      return { ok: false, error: "virtualHostedStyle 必须是布尔值" };
+    }
+    virtualHostedStyle = data.virtualHostedStyle;
+  }
+
+  const timeoutSec = data.timeoutSec;
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+    return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
+  }
+
+  const params = {};
+  if (action === "list") {
+    let maxKeys = MAX_S3_LIST_KEYS;
+    if (data.maxKeys !== undefined && data.maxKeys !== null) {
+      if (!Number.isInteger(data.maxKeys) || data.maxKeys < 1 || data.maxKeys > MAX_S3_LIST_KEYS) {
+        return { ok: false, error: "maxKeys 必须是 1..200 的整数" };
+      }
+      maxKeys = data.maxKeys;
+    }
+    params.maxKeys = maxKeys;
+    for (const field of ["prefix", "startAfter"]) {
+      const value = data[field];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== "string") {
+        return { ok: false, error: `${field} 必须是字符串` };
+      }
+      if (value.length > MAX_S3_KEY_CHARS) {
+        return { ok: false, error: `${field} 不能超过 1024 个字符` };
+      }
+      if (/[\x00-\x1f\x7f]/.test(value)) {
+        return { ok: false, error: `${field} 不能包含控制字符` };
+      }
+      if (value) params[field] = value;
+    }
+  } else {
+    if (typeof data.key !== "string" || !data.key.trim()) {
+      return { ok: false, error: "key 不能为空" };
+    }
+    if (data.key.length > MAX_S3_KEY_CHARS) {
+      return { ok: false, error: "key 不能超过 1024 个字符" };
+    }
+    if (/[\x00-\x1f\x7f]/.test(data.key)) {
+      return { ok: false, error: "key 不能包含控制字符" };
+    }
+    params.key = data.key;
+  }
+
+  if (action === "read") {
+    let offset = 0;
+    if (data.offset !== undefined && data.offset !== null) {
+      if (!Number.isSafeInteger(data.offset) || data.offset < 0) {
+        return { ok: false, error: "offset 必须是非负整数" };
+      }
+      offset = data.offset;
+    }
+    let maxBytes = MAX_S3_READ_BYTES;
+    if (data.maxBytes !== undefined && data.maxBytes !== null) {
+      if (!Number.isInteger(data.maxBytes) || data.maxBytes < 1 || data.maxBytes > MAX_S3_READ_BYTES) {
+        return { ok: false, error: "maxBytes 必须是 1..65536 的整数" };
+      }
+      maxBytes = data.maxBytes;
+    }
+    params.offset = offset;
+    params.maxBytes = maxBytes;
+  } else if (action === "write") {
+    if (typeof data.content !== "string") {
+      return { ok: false, error: "content 必须是字符串" };
+    }
+    if (data.content.length > MAX_S3_CONTENT_CHARS) {
+      return { ok: false, error: "content 不能超过 262144 个字符" };
+    }
+    params.content = data.content;
+    if (data.contentType !== undefined && data.contentType !== null) {
+      if (typeof data.contentType !== "string") {
+        return { ok: false, error: "contentType 必须是字符串" };
+      }
+      if (/[\x00-\x1f\x7f]/.test(data.contentType)) {
+        return { ok: false, error: "contentType 不能包含控制字符" };
+      }
+      const contentType = data.contentType.trim();
+      if (contentType.length > MAX_S3_CONTENT_TYPE_CHARS) {
+        return { ok: false, error: "contentType 不能超过 200 个字符" };
+      }
+      if (contentType) params.contentType = contentType;
+    }
+  } else if (action === "presign") {
+    let method = "GET";
+    if (data.method !== undefined && data.method !== null && data.method !== "") {
+      if (typeof data.method !== "string") {
+        return { ok: false, error: "method 仅支持 GET 或 HEAD" };
+      }
+      method = data.method.trim().toUpperCase();
+    }
+    if (method !== "GET" && method !== "HEAD") {
+      return { ok: false, error: "method 仅支持 GET 或 HEAD" };
+    }
+    let expiresIn = 3600;
+    if (data.expiresIn !== undefined && data.expiresIn !== null) {
+      if (!Number.isInteger(data.expiresIn) || data.expiresIn < 60 || data.expiresIn > 604800) {
+        return { ok: false, error: "expiresIn 必须是 60..604800 的整数" };
+      }
+      expiresIn = data.expiresIn;
+    }
+    params.method = method;
+    params.expiresIn = expiresIn;
+  }
+
+  return {
+    ok: true,
+    value: {
+      requestId,
+      action,
+      endpoint,
+      region,
+      bucket,
+      accessKeyId,
+      secretAccessKey,
+      sessionToken,
+      virtualHostedStyle,
+      timeoutSec,
+      ...params,
+    },
+  };
 }
 
 function safeProgress(progress, update) {
@@ -544,6 +883,7 @@ export async function createRemoteOps(ctx, options = {}) {
   const store = createJobStore();
   const dbDriver = options.dbDriver || createDbDriver();
   const redisDriver = options.redisDriver || createRedisDriver();
+  const s3Driver = options.s3Driver || createS3Driver();
   const jobProgress = new Map();
   let rpcRegistration = null;
   let toolRegistration = null;
@@ -693,6 +1033,65 @@ export async function createRemoteOps(ctx, options = {}) {
       if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) return { ok: false };
       try {
         return { ok: redisDriver.cancelCommand(requestId) === true };
+      } catch {
+        return { ok: false };
+      }
+    },
+    async s3Run(input) {
+      const validation = validateS3RunInput(input);
+      if (!validation.ok) return invalidS3Result(validation.error);
+      const value = validation.value;
+      const secrets = {
+        secretAccessKey: value.secretAccessKey,
+        sessionToken: value.sessionToken,
+      };
+      try {
+        const result = await s3Driver.runAction(value);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        const rawError = typeof r.error === "string" ? r.error : "";
+        if (rawError) {
+          return {
+            resultText: "",
+            error: redactS3Error(rawError, secrets),
+            cancelled: r.cancelled === true,
+            timedOut: r.timedOut === true,
+          };
+        }
+        const cancelled = r.cancelled === true;
+        const timedOut = r.timedOut === true;
+        if (cancelled || timedOut) {
+          return { resultText: "", error: "", cancelled, timedOut };
+        }
+        const formatted = formatS3Result({
+          action: value.action,
+          result: r.result,
+          truncated: r.truncated === true,
+          maxChars: MAX_OUTPUT_CHARS,
+        });
+        const output = {
+          resultText: formatted.text,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+        if (r.truncated === true || formatted.truncated) output.truncated = true;
+        return output;
+      } catch (e) {
+        const message = "S3 操作失败：" + (e && e.message ? e.message : String(e));
+        return {
+          resultText: "",
+          error: redactS3Error(message, secrets),
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+    },
+    async s3Cancel(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      if (!requestId || requestId.length > MAX_S3_REQUEST_ID_CHARS) return { ok: false };
+      try {
+        return { ok: s3Driver.cancelAction(requestId) === true };
       } catch {
         return { ok: false };
       }
@@ -967,6 +1366,11 @@ export async function createRemoteOps(ctx, options = {}) {
       redisDriver.cancelAll();
     } catch {
       // Best-effort cancellation of in-flight Redis commands.
+    }
+    try {
+      s3Driver.cancelAll();
+    } catch {
+      // Best-effort cancellation of in-flight S3 operations.
     }
     try {
       if (rpcRegistration && typeof rpcRegistration.dispose === "function") {

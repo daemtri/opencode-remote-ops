@@ -98,6 +98,7 @@ test("detectBuiltin reports Bun.SQL and Bun.RedisClient availability", () => {
     mysql: false,
     postgres: false,
     redis: false,
+    s3: false,
     runtime: "node",
     version: "",
   });
@@ -106,6 +107,7 @@ test("detectBuiltin reports Bun.SQL and Bun.RedisClient availability", () => {
     mysql: true,
     postgres: true,
     redis: true,
+    s3: false,
     runtime: "bun",
     version: "1.4.5",
   });
@@ -115,10 +117,23 @@ test("detectBuiltin reports Bun.SQL and Bun.RedisClient availability", () => {
     mysql: false,
     postgres: false,
     redis: false,
+    s3: false,
     runtime: "bun",
     version: "1.4.5",
   });
   assert.equal(detectBuiltin({ Bun: { RedisClient: function () {}, version: "1.4.5" } }).redis, true);
+});
+
+test("detectBuiltin reports Bun.S3Client availability", () => {
+  assert.equal(detectBuiltin({}).s3, false);
+  assert.equal(
+    detectBuiltin({
+      Bun: { SQL: function () {}, RedisClient: function () {}, S3Client: function () {}, version: "1.4.5" },
+    }).s3,
+    true
+  );
+  assert.equal(detectBuiltin({ Bun: { version: "1.4.5" } }).s3, false);
+  assert.equal(detectBuiltin({ Bun: { S3Client: function () {}, version: "1.4.5" } }).s3, true);
 });
 
 test("buildSqlUrl encodes credentials and IPv6 hosts", () => {

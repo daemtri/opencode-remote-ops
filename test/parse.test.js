@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { truncateText, formatDbResult, formatExecResult, formatRedisResult } from "../src/lib/parse.js";
+import {
+  truncateText,
+  formatDbResult,
+  formatExecResult,
+  formatRedisResult,
+  formatS3Result,
+} from "../src/lib/parse.js";
 
 test("truncateText caps text and marks truncation", () => {
   const short = truncateText("hello", 10);
@@ -81,4 +87,106 @@ test("formatRedisResult renders command, result and truncation", () => {
   const capped = formatRedisResult({ args: ["GET", "k"], resultText: "x".repeat(500), maxChars: 80 });
   assert.equal(capped.truncated, true);
   assert.ok(capped.text.length <= 80);
+});
+
+test("formatS3Result renders list, stat, read, write, delete and presign results", () => {
+  const listOut = formatS3Result({
+    action: "list",
+    result: {
+      objects: [{ key: "a.txt", size: 3, lastModified: "2026-01-02T03:04:05.000Z", etag: '"e"' }],
+      isTruncated: true,
+      nextStartAfter: "a.txt",
+    },
+  });
+  assert.equal(listOut.truncated, true);
+  assert.match(listOut.text, /objects: 1/);
+  assert.match(listOut.text, /a\.txt \| 3 \| 2026-01-02T03:04:05\.000Z \| "e"/);
+  assert.match(listOut.text, /truncated: true/);
+  assert.match(listOut.text, /nextStartAfter: a\.txt/);
+
+  const statOut = formatS3Result({
+    action: "stat",
+    result: {
+      key: "k",
+      size: 42,
+      type: "file",
+      etag: '"e"',
+      lastModified: "2026-01-02T03:04:05.000Z",
+    },
+  });
+  assert.equal(statOut.truncated, false);
+  assert.match(statOut.text, /key: k/);
+  assert.match(statOut.text, /size: 42/);
+  assert.match(statOut.text, /type: file/);
+  assert.match(statOut.text, /etag: "e"/);
+  assert.match(statOut.text, /lastModified: 2026-01-02T03:04:05\.000Z/);
+
+  const readOut = formatS3Result({
+    action: "read",
+    result: { key: "k", offset: 0, bytesRead: 3, binary: false, text: "abc", truncated: false },
+  });
+  assert.equal(readOut.truncated, false);
+  assert.match(readOut.text, /key: k/);
+  assert.match(readOut.text, /offset: 0/);
+  assert.match(readOut.text, /bytes: 3/);
+  assert.match(readOut.text, /binary: false/);
+  assert.match(readOut.text, /truncated: false/);
+  assert.match(readOut.text, /abc/);
+
+  const binaryOut = formatS3Result({
+    action: "read",
+    result: { key: "bin", offset: 0, bytesRead: 4, binary: true, hex: "0x0001fffe", truncated: true },
+  });
+  assert.equal(binaryOut.truncated, true);
+  assert.match(binaryOut.text, /binary: true/);
+  assert.match(binaryOut.text, /truncated: true/);
+  assert.match(binaryOut.text, /hex: 0x0001fffe/);
+
+  const writeOut = formatS3Result({
+    action: "write",
+    result: { key: "k", bytesWritten: 5, contentType: "text/plain" },
+  });
+  assert.match(writeOut.text, /key: k/);
+  assert.match(writeOut.text, /bytesWritten: 5/);
+  assert.match(writeOut.text, /contentType: text\/plain/);
+
+  const deleteOut = formatS3Result({ action: "delete", result: { key: "gone", deleted: true } });
+  assert.match(deleteOut.text, /deleted: gone/);
+
+  const presignOut = formatS3Result({
+    action: "presign",
+    result: { key: "k", method: "GET", url: "https://signed", expiresIn: 3600 },
+  });
+  assert.match(presignOut.text, /method: GET/);
+  assert.match(presignOut.text, /expiresIn: 3600/);
+  assert.match(presignOut.text, /url: https:\/\/signed/);
+});
+
+test("formatS3Result caps output at maxChars and merges truncation flags", () => {
+  const capped = formatS3Result({
+    action: "read",
+    result: {
+      key: "k",
+      offset: 0,
+      bytesRead: 500,
+      binary: false,
+      text: "x".repeat(500),
+      truncated: false,
+    },
+    maxChars: 80,
+  });
+  assert.equal(capped.truncated, true);
+  assert.ok(capped.text.length <= 80);
+
+  const merged = formatS3Result({
+    action: "write",
+    result: { key: "k", bytesWritten: 1 },
+    truncated: true,
+  });
+  assert.equal(merged.truncated, true);
+  assert.match(merged.text, /truncated/);
+
+  const emptyList = formatS3Result({ action: "list", result: { objects: [], isTruncated: false } });
+  assert.equal(emptyList.truncated, false);
+  assert.match(emptyList.text, /objects: 0/);
 });
