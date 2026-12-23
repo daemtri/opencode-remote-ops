@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**数据库/Redis/S3 统一由内置驱动（OpenCode server 的 Bun.SQL / Bun.RedisClient / Bun.S3Client）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除。已新增 Redis 连接类型与 `redis_command` 工具，以及 S3 连接类型与六个 S3 对象工具（`s3_list`/`s3_stat`/`s3_read`/`s3_write`/`s3_delete`/`s3_presign`：读/写/预签名规则、写确认、只读拒绝、自动连接探测、取消/超时、脱敏；S3 直连 Endpoint 不使用 SSH 隧道），共 227 个测试全绿（17 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
+> 当前阶段：**数据库/Redis/S3 统一由内置驱动（OpenCode server 的 Bun.SQL / Bun.RedisClient / Bun.S3Client）执行；系统客户端执行引擎、客户端探测/托管/下载安装及 `network` 能力已彻底移除。已新增 Redis 连接类型与 `redis_command` 工具，以及 S3 连接类型与六个 S3 对象工具（`s3_list`/`s3_stat`/`s3_read`/`s3_write`/`s3_delete`/`s3_presign`：读/写/预签名规则、写确认、只读拒绝、自动连接探测、取消/超时、脱敏；S3 直连 Endpoint 不使用 SSH 隧道），共 230 个测试全绿（17 个测试文件）。操作流筛选显示连接类型、同类型连接禁止重名；AI 工具调用自动连接（含 SSH 隧道依赖自动连接）；右侧面板为「操作流控制台 + 连接管理弹窗 + 设置弹窗」，连接表单仅包含连接字段，无驱动/客户端控件。**
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -84,7 +84,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（操作流面板、连接表单 SSH/MySQL/PostgreSQL/Redis/S3 仅连接字段、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse
-├─ test/                     # 17 个测试文件，node --test 227/227 通过
+├─ test/                     # 17 个测试文件，node --test 230/230 通过
 ├─ docs/superpowers/         # 历史内置驱动设计/计划文档（系统客户端部分已废弃）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
@@ -311,7 +311,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 **S3（内置 `Bun.S3Client`，唯一执行路径）**
 - GUI 通过 `driverStatus.s3` + `sameMachine` 检查；不可用报「内置 S3 驱动不可用：当前 OpenCode server 不支持 Bun.S3Client 或不是本机 server。」。连接探测经 `s3Run` 执行 `list`（`maxKeys: 1`、`timeoutSec: 5`），不使用 SSH 隧道；断开/删除/卸载取消挂起探测和活跃请求（`s3Cancel`）。
 - 连接参数：`s3Endpoint`（可选；非空必须合法 `http(s)` URL、含主机、无 userinfo/query/hash，保存去末尾斜杠，路径允许如 Supabase `/storage/v1/s3`）、`s3Region`（默认 `us-east-1`，≤64）、`s3Bucket`（非空无空白/控制字符）、`s3AccessKeyId`（非空 ≤256 无空白/控制字符）、`s3VirtualHostedStyle`（布尔默认 false）；Secret/Session Token 仅存 Secrets（`conn.<id>.s3SecretAccessKey` 必填、`conn.<id>.s3SessionToken` 可选），编辑留空保持原值，读取缺 Secret 报错并提示重编。
-- 驱动 `src/lib/s3-driver.js`：每次操作新建客户端并显式传 `accessKeyId`/`secretAccessKey`/`bucket`/`region`/`virtualHostedStyle` 及**始终解析后的显式 `endpoint`**（空 Endpoint：路径风格 `https://s3.<region>.amazonaws.com`、VHS `https://<bucket>.s3.<region>.amazonaws.com`；自定义 Endpoint + VHS：主机名未以 `<bucket>.` 开头时补前缀，保留原协议/端口/路径），未配置 `sessionToken` 时选项携带 `sessionToken: false` 哨兵（真正传入 Bun 前按运行时能力转换/隔离），非空时传字符串；不把 `S3_*`/`AWS_*` 环境变量作为配置。Bun 1.4.5 无法用选项关闭环境 sessionToken 回退（`false` 抛 `TypeError`，`null`/`""` 仍回退）：驱动先用显式 Endpoint 做一次本地 `presign` 探测，若环境令牌会进入签名，则把操作交给清理全部 `S3_*`/`AWS_*` 环境变量的隔离子进程（经 stdin 传显式参数；编译后的 opencode-cli 用 `BUN_BE_BUN=1` 作为 Bun 运行时执行），若 Bun 支持 `sessionToken: false` 哨兵则直接使用。`Bun.S3Client` 无 `close()`。活跃表按 `requestId` 跟踪，重复 requestId 拒绝；超时/取消立即返回 `cancelled`/`timedOut` 并忽略迟到结果（底层 HTTP 可能仍在服务端完成）。
+- 驱动 `src/lib/s3-driver.js`：每次操作新建客户端并显式传 `accessKeyId`/`secretAccessKey`/`bucket`/`region`/`virtualHostedStyle` 及**始终解析后的显式 `endpoint`**（空 Endpoint：路径风格 `https://s3.<region>.amazonaws.com`、VHS `https://<bucket>.s3.<region>.amazonaws.com`；自定义 Endpoint + VHS：主机名未以 `<bucket>.` 开头时补前缀，保留原协议/端口/路径），未配置 `sessionToken` 时选项携带 `sessionToken: false` 哨兵（真正传入 Bun 前按运行时能力转换/隔离），非空时传字符串；不把 `S3_*`/`AWS_*` 环境变量作为配置。Bun 1.4.5 无法用选项关闭环境 sessionToken 回退（`false` 抛 `TypeError`，`null`/`""` 仍回退）：驱动先用显式 Endpoint 做一次本地 `presign` 探测，若环境令牌会进入签名，则把操作交给清理全部 `S3_*`/`AWS_*` 环境变量、并以 `--no-env-file` 禁用 cwd `.env` 自动加载的隔离子进程（经 stdin 传显式参数并一次性按 UTF-8 解码，避免大内容跨块 U+FFFD；编译后的 opencode-cli 用 `BUN_BE_BUN=1` 作为 Bun 运行时执行），若 Bun 支持 `sessionToken: false` 哨兵则直接使用；若未来 Bun 的 `presign` 返回 Promise 则同步探测无法完成，驱动 fail-closed 报错。`Bun.S3Client` 无 `close()`。活跃表按 `requestId` 跟踪，重复 requestId 拒绝；超时/取消立即返回 `cancelled`/`timedOut` 并忽略迟到结果（底层 HTTP 可能仍在服务端完成）。
 - 六操作结果：`list` → `{ objects:[{key,size,lastModified,etag}], isTruncated, nextStartAfter? }`；`stat` → `{ key,size,etag,type,lastModified }`；`read` → `{ key,offset,bytesRead,binary,text?/hex?,truncated }`；`write` → `{ key,bytesWritten,contentType? }`；`delete` → `{ key,deleted:true }`；`presign` → `{ key,method,url,expiresIn }`。`formatS3Result` 输出紧凑文本（`list` 首行 `objects: N`），整体约 64KB。
 - 读取边界：`file.slice(offset, offset+maxBytes+1).bytes()`（Range 多读 1 字节判截断）；有效 UTF-8 返回文本，截断边界未完整 UTF-8 尾部裁掉并按完整字符计 `bytesRead`；非 UTF-8 返回 `binary:true` 与最多 256 字节 `0x` 十六进制预览（超 256 字节末尾 `…` 并 `truncated:true`）；空对象/offset 到达或超过 EOF 时真实 Bun 会因 416 抛 S3Error，驱动用 `stat` 确认大小后返回 `bytesRead:0` 空文本（其他错误原样上报）。
 - 工具/RPC：`s3Run` 入参使用 `action`（不是 `op`）与扁平参数：`requestId`、`action`、`endpoint`、`region`、`bucket`、`accessKeyId`、`secretAccessKey`、`sessionToken`、`virtualHostedStyle`、`timeoutSec`、`key`/`prefix`/`maxKeys`/`startAfter`/`offset`/`maxBytes`/`content`/`contentType`/`method`/`expiresIn`；schema `additionalProperties:false` 并严格校验上限（key/prefix/startAfter ≤1024 无控制字符、content ≤256K 字符、contentType ≤200、maxKeys 1..200、maxBytes 1..65536、offset ≥0、expiresIn 60..604800、method GET/HEAD、timeoutSec 1..3600）。输出 `{ resultText,error,cancelled,timedOut,truncated? }`；`s3Cancel` 输入 `{ requestId }` 输出 `{ ok }`。
@@ -424,10 +424,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact（含 AWS/S3 凭据与预签名查询参数）、audit、commands（SSH/DB/Redis/S3 校验与目标显示，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Askpass、Secrets（含 S3 Secret/Session Token）、连接/隧道、内置驱动同机检查、driverStatus 探测（含 s3）、内置 `dbRun`/`redisRun`/`s3Run` 查询/命令/对象操作与取消/超时、S3 自动连接 `list` 探测、RPC 300ms 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（SSH/MySQL/PostgreSQL/Redis/S3，仅连接字段，无驱动/客户端控件）、S3 表单字段、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证（含 S3 类型选项/表单） |
-| `test/*.test.js` | 17 个文件 227 个测试 | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 17 个文件 230 个测试 | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动（DB/Redis/S3）/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 227 / pass 227 / fail 0`（2026-12-23，`node --test`）。
+**最近一次测试结果**：`tests 230 / pass 230 / fail 0`（2026-12-23，`node --test`）。
 
 **Git**：当前分支 `feat/s3-support`（Task 1-6 已完成，HEAD 在 Task 7 文档提交前为 `22a058d`；Task 7 修复了真实 Bun 空对象 Range 416 读取回退并补单测，随后提交 S3 文档）。历史 MVP 在 `feat/mvp`/master 并已推送私有仓库；本项目后续只做本地 commit，不 push。
 
@@ -443,7 +443,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 9. [x] 测试全绿 + 提交（在 `feat/mvp` 分支）。
 10. [x] 内置数据库驱动（Bun.SQL）：代码、真实信汇 MySQL + SSH 隧道联调完成；系统客户端执行引擎/客户端安装/`network` 能力已彻底移除。剩余：真实写操作确认/只读拒绝（模拟宿主测试覆盖，未对真实库写入）、PostgreSQL 真实服务联调（本机无 PG）。
 11. [x] Redis 支持：驱动/工具/RPC/GUI/自动连接/取消/审计脱敏 + 真实 Bun RESP mock + 运行中 RPC 验证 + Desktop UIA 类型选项验证（172 测试全绿，见 §7.1）。
-12. [x] S3 支持（`feat/s3-support`，Task 1-7）：`s3-driver.js`、server 六工具与 `s3Run`/`s3Cancel` RPC、GUI 连接模型/表单/Secrets/自动探测/执行/确认/只读拒绝/取消/审计脱敏、README/HANDOFF 文档；真实 Bun 1.4.5 + mock S3 HTTP 26 项、运行中 `opencode-cli`（Bun 1.4.4）RPC 13 项、真实 Desktop UIA S3 类型选项/表单验证全部通过；227 测试全绿（见 §7.1）。
+12. [x] S3 支持（`feat/s3-support`，Task 1-7）：`s3-driver.js`、server 六工具与 `s3Run`/`s3Cancel` RPC、GUI 连接模型/表单/Secrets/自动探测/执行/确认/只读拒绝/取消/审计脱敏、README/HANDOFF 文档；真实 Bun 1.4.5 + mock S3 HTTP 26 项、运行中 `opencode-cli`（Bun 1.4.4）RPC 13 项、真实 Desktop UIA S3 类型选项/表单验证全部通过；230 测试全绿（见 §7.1）。
 13. [ ] 可选后续：PostgreSQL 真实端到端验证、真实写操作人工确认验证、真实 AWS/S3 兼容服务（MinIO/R2/OSS 等）端到端验证。
 
 ---
@@ -520,7 +520,7 @@ node --test
 - **以下为历史记录（2026-12-22）：系统客户端执行引擎、客户端探测/托管/下载安装与 `network` 能力已按 2026-12-23 用户要求彻底移除；当前仅保留内置 Bun.SQL 驱动。**
 - **S3 支持实测（2026-12-23，`feat/s3-support`）**：
   - 真实 Bun 驱动：本机 Bun 1.4.5 + 临时 mock S3 HTTP（`s3-http-mock.mjs`：ListObjectsV2 XML/HEAD/GET Range/PUT/DELETE，`slow*` key 延迟 4s）通过 `src/lib/s3-driver.js` 默认工厂（真实 `Bun.S3Client`）验证 26 项全过：显式 Endpoint/Region/Bucket/AccessKey/Secret/SessionToken/VirtualHostedStyle 生效且不受 `AWS_*`/`S3_*` 环境变量影响；list（prefix/maxKeys/startAfter/truncated/nextStartAfter）、stat、read 文本/ASCII Range/二进制 hex/二进制 Range/Unicode 写入/截断 UTF-8 尾部裁剪/空对象/offset 到达及超过 EOF、write Unicode key（bytesWritten 正确）、presign GET/HEAD（签名、`X-Amz-Expires`、Region、Session Token）、delete、超时/取消/重复 requestId 不挂起（超时/取消 <2s 返回且不挂起）、连接失败返回脱敏错误。实测中修复真实缺陷：Bun `S3Client` 对空对象/越界 Range 的 416 使 `slice.bytes()` 抛 `S3Error`（"an unexpected error has occurred"），`src/lib/s3-driver.js` 现在在 `slice.bytes()` 失败时调用 `stat` 确认对象大小，若 `offset >= size` 返回 `bytesRead:0` 空文本，否则原样抛出；新增单测（`test/s3-driver.test.js`）并修复后 26/26 复测通过。
-  - Bun 原生行为记录与修复：Bun 1.4.5 在 AWS 默认 Endpoint（留空）+ `virtualHostedStyle:true` 生成 `<bucket>.s3.<region>.amazonaws.com`；自定义 Endpoint + `virtualHostedStyle:true` 原生请求 `/<key>`（不拼 bucket 到 host 或 path，list 请求 `/`），且省略 endpoint/sessionToken 会回退环境变量（`sessionToken:false` 在 1.4.5 抛 TypeError，无可用哨兵）。驱动现始终解析显式 Endpoint，并在 VHS 自定义 Endpoint 的主机名前补 `<bucket>.`（保留协议/端口/路径，已以 `<bucket>.` 开头不重复）；环境 sessionToken 通过本地 presign 探测 + 清理 `S3_*`/`AWS_*` 的隔离子进程规避；README/HANDOFF 已更新。
+  - Bun 原生行为记录与修复：Bun 1.4.5 在 AWS 默认 Endpoint（留空）+ `virtualHostedStyle:true` 生成 `<bucket>.s3.<region>.amazonaws.com`；自定义 Endpoint + `virtualHostedStyle:true` 原生请求 `/<key>`（不拼 bucket 到 host 或 path，list 请求 `/`），且省略 endpoint/sessionToken 会回退环境变量（`sessionToken:false` 在 1.4.5 抛 TypeError，无可用哨兵）。驱动现始终解析显式 Endpoint，并在 VHS 自定义 Endpoint 的主机名前补 `<bucket>.`（保留协议/端口/路径，已以 `<bucket>.` 开头不重复）；环境 sessionToken 通过本地 presign 探测 + 清理 `S3_*`/`AWS_*` 且禁用 `.env` 自动加载（`--no-env-file`）的隔离子进程规避（子进程 stdin 按字节累积后一次 UTF-8 解码，>64KB 多字节内容不损坏；异步 presign 未来版本 fail-closed）；README/HANDOFF 已更新。
   - 运行中 `opencode-cli.exe`（Bun 1.4.4）：`driverStatus` 返回 `s3:true`；通过 RPC `s3Run`/`s3Cancel` 对 mock 验证 13 项全过（list/stat/read 文本/二进制/空对象/write/readback/presign/delete/错误消息不含 secret 与 session token/1s 超时不挂起/s3Cancel 取消）。脚本 `s3-rpc-verify.mjs`（经 `execFile` 直接传 JSON 参数避免 PowerShell 剥引号）。
   - 本机插件同步与 Desktop UIA：平铺 robocopy `gui/`、`src/` 并复制 `package.json`/`README.md`；出现 `plugin-trust-card` 时通过 UIA invoke `plugin-trust-enable`；打开「连接管理 → 新建连接」，类型下拉实际包含 `SSH`/`MySQL`/`PostgreSQL`/`Redis`/`S3`；选择 `S3` 后表单实际出现 Endpoint、Region（默认 `us-east-1`）、Bucket、Access Key ID、Secret Access Key、Session Token、Virtual Hosted Style 开关，且无端口/SSH 隧道/驱动/客户端控件。未保存任何 S3 连接（连接列表仍为原 2 条：SSH 与 MySQL，名称/目标未变），检查后通过 `form-close`/`manager-close` 关闭弹窗。S3 列表类型标签与筛选 `名称 · S3` 由 `gui-init.test.js` 与 `connectionTarget`/`KIND_LABEL` 源码确认（未为筛选标签创建真实 S3 连接）。
   - 未做：真实 AWS/MinIO/R2/OSS 端到端（无账号/服务）；真实写/删除确认与只读拒绝仅宿主模拟测试覆盖；S3 表单未在真实 UI 中填值保存假连接（避免污染用户连接）。

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import {
   buildS3ClientOptions,
@@ -408,6 +411,41 @@ test("default factory passes sessionToken: false when Bun supports the sentinel 
   }
 });
 
+test("default factory fails closed when Bun presign returns a Promise", async () => {
+  const prevBun = globalThis.Bun;
+  let listCalls = 0;
+  class AsyncPresignS3Client {
+    constructor(options) {
+      this.options = options;
+    }
+    presign() {
+      return Promise.resolve(
+        "https://s3.us-east-1.amazonaws.com/bucket/k?X-Amz-Security-Token=ambient-token"
+      );
+    }
+    async list() {
+      listCalls += 1;
+      return { contents: [], isTruncated: false };
+    }
+  }
+  globalThis.Bun = {
+    S3Client: AsyncPresignS3Client,
+    spawn() {
+      return null;
+    },
+  };
+  try {
+    const driver = createS3Driver();
+    const result = await driver.runAction({ ...BASE, action: "list" });
+    assert.match(result.error, /内置 S3 驱动|无法验证/);
+    assert.equal(result.result, null);
+    assert.equal(listCalls, 0);
+  } finally {
+    if (prevBun !== undefined) globalThis.Bun = prevBun;
+    else delete globalThis.Bun;
+  }
+});
+
 test("real Bun ignores ambient S3_/AWS_ env vars and resolves custom virtual-hosted endpoints", {
   skip: !bunAvailable,
 }, async () => {
@@ -560,6 +598,145 @@ process.stdout.write(JSON.stringify(results));
     assert.ok(vhsReq, "virtual-hosted custom endpoint request should include bucket in host");
     assert.ok(vhsReq.url.startsWith("/base/?list-type=2"), vhsReq.url);
     assert.equal(vhsReq.securityToken, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("real Bun isolation ignores cwd .env S3_ENDPOINT/S3_SESSION_TOKEN in the child", {
+  skip: !bunAvailable,
+}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-s3-dotenv-"));
+  fs.writeFileSync(
+    path.join(dir, ".env"),
+    [
+      "S3_SESSION_TOKEN=dotenv-session-token",
+      "AWS_SESSION_TOKEN=dotenv-aws-session-token",
+      "S3_ENDPOINT=http://127.0.0.1:1/dotenv-s3-endpoint",
+      "AWS_ENDPOINT=http://127.0.0.1:1/dotenv-aws-endpoint",
+      "S3_REGION=eu-west-1",
+      "AWS_REGION=eu-west-1",
+      "",
+    ].join("\n")
+  );
+  try {
+    const moduleUrl = new URL("../src/lib/s3-driver.js", import.meta.url).href;
+    const script = `
+import { createS3Driver } from ${JSON.stringify(moduleUrl)};
+const driver = createS3Driver();
+const base = {
+  action: "presign",
+  key: "bucket-key.txt",
+  region: "us-east-1",
+  bucket: "bucket",
+  accessKeyId: "AKIAEXAMPLE",
+  secretAccessKey: "SECRETEXAMPLE",
+  timeoutSec: 10,
+};
+const result = await driver.runAction({
+  ...base,
+  requestId: "dotenv-presign",
+  endpoint: "",
+  sessionToken: "",
+  virtualHostedStyle: false,
+});
+process.stdout.write(JSON.stringify({
+  result,
+  parentEnvToken: process.env.S3_SESSION_TOKEN || "",
+  parentEnvEndpoint: process.env.S3_ENDPOINT || "",
+}));
+`;
+    const child = await spawnCollect("bun", ["-e", script], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        S3_ENDPOINT: "http://127.0.0.1:1/ambient-s3-endpoint",
+        AWS_ENDPOINT: "http://127.0.0.1:1/ambient-aws-endpoint",
+        S3_SESSION_TOKEN: "ambient-s3-session-token",
+        AWS_SESSION_TOKEN: "ambient-aws-session-token",
+      },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    const output = JSON.parse(child.stdout);
+    assert.equal(output.result.error, "");
+    assert.ok(output.parentEnvToken, "driver process should have loaded a session token from env/.env");
+    const url = new URL(output.result.result.url);
+    assert.equal(url.host, "s3.us-east-1.amazonaws.com");
+    assert.equal(url.pathname, "/bucket/bucket-key.txt");
+    assert.equal(url.searchParams.has("X-Amz-Security-Token"), false);
+    assert.doesNotMatch(output.result.result.url, /dotenv|ambient|127\.0\.0\.1:1/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("real Bun isolated child preserves large multibyte UTF-8 stdin payloads", {
+  skip: !bunAvailable,
+}, async () => {
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      bodies.push({
+        method: req.method,
+        url: req.url,
+        host: req.headers.host,
+        securityToken: req.headers["x-amz-security-token"],
+        body: Buffer.concat(chunks),
+      });
+      res.writeHead(200, { etag: '"written"' });
+      res.end();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const content = "汉".repeat(120000);
+  const expected = Buffer.from(content, "utf8");
+  try {
+    const moduleUrl = new URL("../src/lib/s3-driver.js", import.meta.url).href;
+    const script = `
+import { createS3Driver } from ${JSON.stringify(moduleUrl)};
+const driver = createS3Driver();
+const result = await driver.runAction({
+  requestId: "large-write",
+  action: "write",
+  endpoint: "http://localhost:${port}/base",
+  region: "us-east-1",
+  bucket: "bucket",
+  accessKeyId: "AKIAEXAMPLE",
+  secretAccessKey: "SECRETEXAMPLE",
+  sessionToken: "",
+  virtualHostedStyle: false,
+  timeoutSec: 30,
+  key: "big/汉字.txt",
+  content: "汉".repeat(120000),
+  contentType: "text/plain",
+});
+process.stdout.write(JSON.stringify(result));
+`;
+    const child = await spawnCollect("bun", ["-e", script], {
+      env: {
+        ...process.env,
+        S3_ENDPOINT: "http://127.0.0.1:1/ambient-s3-endpoint",
+        AWS_ENDPOINT: "http://127.0.0.1:1/ambient-aws-endpoint",
+        S3_SESSION_TOKEN: "ambient-s3-session-token",
+        AWS_SESSION_TOKEN: "ambient-aws-session-token",
+      },
+    });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    const result = JSON.parse(child.stdout);
+    assert.equal(result.error, "");
+    assert.equal(result.result.bytesWritten, expected.length);
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].method, "PUT");
+    assert.equal(bodies[0].host, `localhost:${port}`);
+    assert.ok(bodies[0].url.startsWith("/base/bucket/big/"), bodies[0].url);
+    assert.equal(bodies[0].securityToken, undefined);
+    assert.equal(bodies[0].body.length, expected.length);
+    assert.ok(bodies[0].body.equals(expected), "body must contain exact UTF-8 bytes without U+FFFD");
+    assert.equal(bodies[0].body.toString("utf8"), content);
+    assert.equal(bodies[0].body.toString("utf8").includes("\uFFFD"), false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

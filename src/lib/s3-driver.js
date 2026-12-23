@@ -171,8 +171,7 @@ function normalizeS3Date(value) {
 }
 
 const ISOLATED_S3_CHILD_SCRIPT = `
-let input = "";
-for await (const chunk of Bun.stdin.stream()) input += new TextDecoder().decode(chunk);
+const input = await Bun.stdin.text();
 const req = JSON.parse(input);
 try {
   const client = new Bun.S3Client(req.options);
@@ -238,24 +237,37 @@ function inspectBunSessionTokenBehavior(bun) {
     endpoint: "https://s3.us-east-1.amazonaws.com",
   };
   let supportsFalse = false;
+  let leaksAmbientToken = false;
+  let asyncPresign = false;
   try {
     const probe = new bun.S3Client({ ...probeOptions, sessionToken: false });
     const signed = probe.presign("probe-key");
-    const url = presignedUrlString(signed);
-    supportsFalse = Boolean(url) && !/[?&]X-Amz-Security-Token=/.test(url);
+    if (signed && typeof signed.then === "function") {
+      signed.then(() => {}, () => {});
+      asyncPresign = true;
+    } else {
+      const url = presignedUrlString(signed);
+      supportsFalse = Boolean(url) && !/[?&]X-Amz-Security-Token=/.test(url);
+    }
   } catch {
     supportsFalse = false;
   }
-  let leaksAmbientToken = false;
-  try {
-    const probe = new bun.S3Client(probeOptions);
-    const signed = probe.presign("probe-key");
-    const url = presignedUrlString(signed);
-    leaksAmbientToken = /[?&]X-Amz-Security-Token=/.test(url);
-  } catch {
-    leaksAmbientToken = false;
+  if (!asyncPresign) {
+    try {
+      const probe = new bun.S3Client(probeOptions);
+      const signed = probe.presign("probe-key");
+      if (signed && typeof signed.then === "function") {
+        signed.then(() => {}, () => {});
+        asyncPresign = true;
+      } else {
+        const url = presignedUrlString(signed);
+        leaksAmbientToken = /[?&]X-Amz-Security-Token=/.test(url);
+      }
+    } catch {
+      leaksAmbientToken = false;
+    }
   }
-  const behavior = { supportsFalse, leaksAmbientToken };
+  const behavior = { supportsFalse, leaksAmbientToken, asyncPresign };
   bunSessionTokenBehavior.set(bun.S3Client, behavior);
   return behavior;
 }
@@ -275,7 +287,7 @@ function createIsolatedChildEnv() {
 
 function runIsolatedS3Child(bun, op, args, clientOptions) {
   const payload = JSON.stringify({ op, args, options: clientOptions });
-  const proc = bun.spawn([process.execPath, "-e", ISOLATED_S3_CHILD_SCRIPT], {
+  const proc = bun.spawn([process.execPath, "--no-env-file", "-e", ISOLATED_S3_CHILD_SCRIPT], {
     env: createIsolatedChildEnv(),
     stdin: new TextEncoder().encode(payload),
     stdout: "pipe",
@@ -357,6 +369,9 @@ function defaultS3ClientFactory(clientOptions) {
     typeof bun.S3Client.prototype.presign === "function";
   if (!options.sessionToken && canInspect) {
     const behavior = inspectBunSessionTokenBehavior(bun);
+    if (behavior.asyncPresign) {
+      throw new Error("内置 S3 驱动无法验证会话令牌隔离");
+    }
     if (behavior.supportsFalse) {
       return new bun.S3Client({ ...options, sessionToken: false });
     }
