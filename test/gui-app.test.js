@@ -86,10 +86,13 @@ function createHost(options = {}) {
       dbCancelCalls: [],
       dbRunHandler: null,
       dbCancelHandler: null,
+      redisCancelCalls: [],
+      redisRunHandler: null,
+      redisCancelHandler: null,
     },
     driverStatusResponse: options.driverStatusResponse
       ? clone(options.driverStatusResponse)
-      : { builtin: false, mysql: false, postgres: false, runtime: "node", version: "" },
+      : { builtin: false, mysql: false, postgres: false, redis: false, runtime: "node", version: "" },
     serverEndpoint: options.serverEndpoint !== undefined ? clone(options.serverEndpoint) : { sameMachine: true },
     serverEndpointThrows: options.serverEndpointThrows === true,
     logs: { warn: [], error: [] },
@@ -392,6 +395,26 @@ function createHost(options = {}) {
         const output =
           typeof host.rpc.dbCancelHandler === "function"
             ? await host.rpc.dbCancelHandler(input, opts, host)
+            : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "redisRun") {
+        const output =
+          typeof host.rpc.redisRunHandler === "function"
+            ? await host.rpc.redisRunHandler(input, opts, host)
+            : {
+                resultText: "",
+                error: "unexpected redisRun",
+                cancelled: false,
+                timedOut: false,
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "redisCancel") {
+        host.rpc.redisCancelCalls.push({ input: clone(input), options: clone(opts) || null });
+        const output =
+          typeof host.rpc.redisCancelHandler === "function"
+            ? await host.rpc.redisCancelHandler(input, opts, host)
             : { ok: true };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
@@ -1777,5 +1800,431 @@ test("disconnect kills active processes and cleanup closes listeners and withdra
     assert.equal(host.withdrawn, true);
   } finally {
     cleanupHost(host);
+  }
+});
+
+function redisPayload(extra = {}) {
+  return {
+    name: "cache",
+    kind: "redis",
+    readOnly: false,
+    dbHost: "redis.local",
+    dbPort: "6379",
+    dbName: "0",
+    dbUser: "",
+    dbPassword: "",
+    sshTunnel: "",
+    ...extra,
+  };
+}
+
+test("builtin Redis connect probes with PING and supports optional credentials", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const calls = [];
+    host.rpc.redisRunHandler = (input) => {
+      calls.push(input);
+      return { resultText: '"PONG"', error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", redisPayload({ dbName: "" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.equal(conn.dbName, "0");
+    assert.equal(host.secrets.has("conn." + conn.id + ".dbPassword"), false);
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const first = calls.find((c) => c.args[0] === "PING");
+    assert.ok(first);
+    assert.match(first.requestId, /^probe-/);
+    assert.equal(first.host, "redis.local");
+    assert.equal(first.port, 6379);
+    assert.equal(first.username, "");
+    assert.equal(first.password, "");
+    assert.equal(first.database, "0");
+    assert.deepEqual(first.args, ["PING"]);
+    assert.equal(first.timeoutSec, 5);
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.rpc.calls.some((c) => c.method === "dbRun"), false);
+
+    host.latest.request(
+      "saveConnection",
+      redisPayload({ name: "cache-auth", dbName: "2", dbUser: "acl", dbPassword: "pw" })
+    );
+    await waitFor(() => host.latest.connections.length === 2);
+    const authConn = host.latest.connections.find((c) => c.name === "cache-auth");
+    assert.equal(host.secrets.get("conn." + authConn.id + ".dbPassword"), "pw");
+    host.latest.request("connect", { id: authConn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === authConn.id);
+      return c && c.status === "connected";
+    });
+    const authProbe = calls.filter((c) => c.args[0] === "PING").slice(-1)[0];
+    assert.equal(authProbe.username, "acl");
+    assert.equal(authProbe.password, "pw");
+    assert.equal(authProbe.database, "2");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("Redis connect tunnels through SSH and probes the mapped port", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const calls = [];
+    host.rpc.redisRunHandler = (input) => {
+      calls.push(input);
+      return { resultText: '"PONG"', error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const ssh = host.latest.connections[0];
+    host.latest.request(
+      "saveConnection",
+      redisPayload({
+        name: "cache-tunnel",
+        dbHost: "redis.internal",
+        sshTunnel: ssh.id,
+      })
+    );
+    await waitFor(() => host.latest.connections.length === 2);
+    const db = host.latest.connections.find((c) => c.name === "cache-tunnel");
+    host.latest.request("connect", { id: db.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === db.id);
+      return c && c.status === "connected";
+    });
+    const probe = calls.find((c) => c.args[0] === "PING");
+    assert.equal(probe.host, "127.0.0.1");
+    assert.equal(probe.port, 40001);
+    assert.equal(host.tunnels.length, 1);
+    assert.ok(host.tunnels[0].spec.args.includes("127.0.0.1:40001:redis.internal:6379"));
+    assert.equal(
+      host.processes.some((p) => /redis|mysql|psql/.test(p.spec.program)),
+      false
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("Redis commands run read-only, confirm writes and reject writes on read-only connections", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const calls = [];
+    host.rpc.redisRunHandler = (input) => {
+      calls.push(input);
+      if (input.args[0] === "PING") {
+        return { resultText: '"PONG"', error: "", cancelled: false, timedOut: false };
+      }
+      if (input.args[0] === "GET") {
+        return { resultText: '"alice"', error: "", cancelled: false, timedOut: false };
+      }
+      return { resultText: '"OK"', error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", redisPayload({ name: "cache" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-read",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["GET", "k"], timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-read"));
+    const readFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-read");
+    assert.deepEqual(readFinish.input.result.command, ["GET", "k"]);
+    assert.equal(readFinish.input.result.resultText, '"alice"');
+    assert.equal(readFinish.input.result.exitCode, 0);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-redis-read" && op.status === "ok"));
+    const op = host.latest.operations.find((o) => o.id === "job-redis-read");
+    assert.match(op.summary, /redis: GET k/);
+    assert.match(op.output, /"alice"/);
+    const readCall = calls.find((c) => c.args[0] === "GET");
+    assert.ok(readCall);
+    assert.equal(readCall.host, "redis.local");
+    assert.equal(readCall.port, 6379);
+    assert.equal(readCall.database, "0");
+    assert.equal(host.storeValues.audit.find((e) => e.id === "job-redis-read").tool, "redis_command");
+
+    const callsBeforeWrite = calls.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-w1",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["SET", "k", "v"], timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-redis-w1"));
+    assert.equal(calls.length, callsBeforeWrite);
+    host.latest.request("confirm", { jobId: "job-redis-w1", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-w1"));
+    const denied = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-w1");
+    assert.equal(denied.input.result.denied, true);
+    assert.equal(calls.length, callsBeforeWrite);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-w2",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["SET", "k", "v"], timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-redis-w2"));
+    host.latest.request("confirm", { jobId: "job-redis-w2", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-w2"));
+    const allowed = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-w2");
+    assert.equal(allowed.input.result.exitCode, 0);
+    assert.ok(calls.some((c) => c.args[0] === "SET" && c.args[1] === "k" && c.args[2] === "v"));
+
+    host.latest.request("saveConnection", redisPayload({ name: "cache-ro", readOnly: true }));
+    await waitFor(() => host.latest.connections.length === 2);
+    const ro = host.latest.connections.find((c) => c.name === "cache-ro");
+    const callsBeforeReadonly = calls.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-ro",
+        action: "redis_command",
+        connectionId: ro.id,
+        payload: { args: ["SET", "k", "v"], timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-ro"));
+    const roFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-ro");
+    assert.equal(roFinish.input.result.denied, true);
+    assert.match(roFinish.input.result.error, /只读/);
+    assert.equal(calls.length, callsBeforeReadonly);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("Redis command errors, timeouts, cancellation, disconnect and type mismatches", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    const pendingSlow = new Map();
+    host.rpc.redisRunHandler = (input) => {
+      if (input.args[0] === "PING") {
+        return { resultText: '"PONG"', error: "", cancelled: false, timedOut: false };
+      }
+      if (input.args[0] === "TIMEOUT") {
+        return { resultText: "", error: "", cancelled: false, timedOut: true };
+      }
+      if (input.args[0] === "BAD") {
+        return { resultText: "", error: "ERR bad command", cancelled: false, timedOut: false };
+      }
+      if (input.args[0] === "SLOW") {
+        return new Promise((resolve) => {
+          pendingSlow.set(input.requestId, resolve);
+        });
+      }
+      return { resultText: '"OK"', error: "", cancelled: false, timedOut: false };
+    };
+    host.rpc.redisCancelHandler = (input) => {
+      const resolve = pendingSlow.get(input.requestId);
+      if (resolve) {
+        pendingSlow.delete(input.requestId);
+        resolve({ resultText: "", error: "", cancelled: true, timedOut: false });
+      }
+      return { ok: true };
+    };
+    host.latest.request("saveConnection", redisPayload({ name: "cache" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-timeout",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["TIMEOUT"], timeoutSec: 1 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-timeout"));
+    const timed = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-timeout");
+    assert.equal(timed.input.result.timedOut, true);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-redis-timeout" && op.status === "timeout"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-error",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["BAD"], timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-error"));
+    const bad = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-error");
+    assert.match(bad.input.result.error, /ERR bad command/);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-redis-error" && op.status === "error"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-cancel",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["SLOW"], timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pendingSlow.size === 1);
+    const slowCall = host.rpc.calls.find((c) => c.method === "redisRun" && c.input.args[0] === "SLOW");
+    assert.ok(slowCall);
+    host.rpc.cancelSet.add("job-redis-cancel");
+    await waitFor(() => host.rpc.redisCancelCalls.length > 0);
+    assert.equal(host.rpc.redisCancelCalls[0].input.requestId, slowCall.input.requestId);
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-cancel"));
+    assert.equal(host.rpc.finishCalls.find((f) => f.input.id === "job-redis-cancel").input.result.cancelled, true);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-redis-disc",
+        action: "redis_command",
+        connectionId: conn.id,
+        payload: { args: ["SLOW"], timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pendingSlow.size === 1);
+    const cancelCount = host.rpc.redisCancelCalls.length;
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => host.rpc.redisCancelCalls.length > cancelCount);
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-redis-disc"));
+    const disc = host.rpc.finishCalls.find((f) => f.input.id === "job-redis-disc");
+    assert.equal(disc.input.result.cancelled, true);
+    assert.equal(host.latest.connections.find((c) => c.id === conn.id).status, "disconnected");
+
+    for (const [id, action, payload, meta] of [
+      ["job-type-db", "db_query", { sql: "SELECT 1", maxRows: 200, timeoutSec: 10 }, { readOnly: true }],
+      ["job-type-schema", "db_schema", { table: "", timeoutSec: 10 }, { readOnly: true }],
+      ["job-type-ssh", "ssh_exec", { command: "ls", timeoutSec: 10 }, { readOnly: true }],
+    ]) {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action,
+          connectionId: conn.id,
+          payload,
+          needsConfirm: false,
+          meta,
+        })
+      );
+      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+      const finish = host.rpc.finishCalls.find((f) => f.input.id === id);
+      assert.match(finish.input.result.error, /连接类型不匹配/, action);
+    }
+
+    host.latest.request("saveConnection", {
+      name: "mysql-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    const mysql = host.latest.connections.find((c) => c.name === "mysql-db");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-type-redis",
+        action: "redis_command",
+        connectionId: mysql.id,
+        payload: { args: ["PING"], timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-type-redis"));
+    const wrong = host.rpc.finishCalls.find((f) => f.input.id === "job-type-redis");
+    assert.match(wrong.input.result.error, /连接类型不匹配/);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("Redis connect fails closed when the driver or same-machine endpoint is unavailable", async () => {
+  const scenarios = [
+    {
+      name: "not same machine",
+      options: {
+        serverEndpoint: { sameMachine: false },
+        driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+      },
+    },
+    {
+      name: "missing Servers service",
+      options: {
+        noServers: true,
+        driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: true, runtime: "bun", version: "1.4.4" },
+      },
+    },
+    {
+      name: "missing Bun.RedisClient",
+      options: {
+        driverStatusResponse: { builtin: true, mysql: true, postgres: true, redis: false, runtime: "bun", version: "1.4.4" },
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const host = start({ platform: "windows", ...scenario.options });
+    try {
+      host.latest.request("saveConnection", redisPayload({ name: "cache-" + scenario.name }));
+      await waitFor(() => host.latest.connections.length === 1);
+      const conn = host.latest.connections[0];
+      host.latest.request("connect", { id: conn.id });
+      await waitFor(() => {
+        const c = host.latest.connections.find((x) => x.id === conn.id);
+        return c && c.status === "error";
+      });
+      assert.match(
+        host.latest.connections.find((x) => x.id === conn.id).error,
+        /内置 Redis 驱动不可用/,
+        scenario.name
+      );
+      assert.equal(
+        host.rpc.calls.some((c) => c.method === "redisRun"),
+        false,
+        scenario.name
+      );
+    } finally {
+      cleanupHost(host);
+    }
   }
 });

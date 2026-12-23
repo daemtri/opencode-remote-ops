@@ -55,6 +55,7 @@ module.exports = plugin.defineApp((ctx) => {
     builtin: false,
     mysql: false,
     postgres: false,
+    redis: false,
     runtime: "",
     version: "",
   };
@@ -205,6 +206,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.builtin = r.builtin === true && sameMachine;
       drivers.mysql = r.mysql === true && sameMachine;
       drivers.postgres = r.postgres === true && sameMachine;
+      drivers.redis = r.redis === true && sameMachine;
       drivers.runtime = typeof r.runtime === "string" ? r.runtime : "";
       drivers.version = typeof r.version === "string" ? r.version : "";
     } catch (e) {
@@ -213,6 +215,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.builtin = false;
       drivers.mysql = false;
       drivers.postgres = false;
+      drivers.redis = false;
       drivers.runtime = "";
       drivers.version = "";
       if (!driverStatusWarned) {
@@ -663,7 +666,7 @@ module.exports = plugin.defineApp((ctx) => {
       }
     } else {
       out.dbPassword = await readSecret(secretKey(conn.id, "dbPassword"));
-      if (!out.dbPassword) {
+      if (!out.dbPassword && conn.kind !== "redis") {
         throw new Error("系统凭据库中未找到该连接的数据库密码，请在面板中编辑连接并重新填写密码。");
       }
     }
@@ -689,11 +692,12 @@ module.exports = plugin.defineApp((ctx) => {
         sshKeyChunks: auth === "key" ? Math.max(0, Number(sshKeyChunks) || 0) : 0,
       };
     }
+    const defaultDbPort = kind === "postgres" ? 5432 : kind === "redis" ? 6379 : 3306;
     return {
       ...base,
       dbHost: String(payload.dbHost || "").trim(),
-      dbPort: Number(payload.dbPort || (kind === "postgres" ? 5432 : 3306)),
-      dbName: String(payload.dbName || "").trim(),
+      dbPort: Number(payload.dbPort || defaultDbPort),
+      dbName: String(payload.dbName || "").trim() || (kind === "redis" ? "0" : ""),
       dbUser: String(payload.dbUser || "").trim(),
       sshTunnel: String(payload.sshTunnel || "").trim(),
     };
@@ -1030,6 +1034,14 @@ module.exports = plugin.defineApp((ctx) => {
 
   async function ensureBuiltinDbReady(conn) {
     await ensureDriverStatus();
+    if (conn.kind === "redis") {
+      if (!(drivers.redis === true && isSameMachineServer())) {
+        throw new Error(
+          "内置 Redis 驱动不可用：当前 OpenCode server 不支持 Bun.RedisClient 或不是本机 server。"
+        );
+      }
+      return;
+    }
     const kindKey = conn.kind === "postgres" ? "postgres" : "mysql";
     if (!(drivers.builtin === true && drivers[kindKey] === true && isSameMachineServer())) {
       throw new Error(
@@ -1118,6 +1130,7 @@ module.exports = plugin.defineApp((ctx) => {
 
   async function probeBuiltinDb(conn, rt, token, secrets, host, port) {
     const deadline = System.Now() + (conn.sshTunnel ? TUNNEL_PROBE_DEADLINE_MS : 0);
+    const isRedis = conn.kind === "redis";
     let lastFailure = "";
     let firstProbe = true;
     while (runtimeIsCurrent(rt, token)) {
@@ -1131,18 +1144,29 @@ module.exports = plugin.defineApp((ctx) => {
       let res;
       try {
         res = await rpcCall(
-          "dbRun",
-          {
-            requestId,
-            kind: conn.kind,
-            host,
-            port: Number(port),
-            username: conn.dbUser,
-            password: secrets.dbPassword || "",
-            database: conn.dbName,
-            sql: "SELECT 1",
-            timeoutSec: probeTimeoutSec,
-          },
+          isRedis ? "redisRun" : "dbRun",
+          isRedis
+            ? {
+                requestId,
+                host,
+                port: Number(port),
+                username: conn.dbUser || "",
+                password: secrets.dbPassword || "",
+                database: conn.dbName || "0",
+                args: ["PING"],
+                timeoutSec: probeTimeoutSec,
+              }
+            : {
+                requestId,
+                kind: conn.kind,
+                host,
+                port: Number(port),
+                username: conn.dbUser,
+                password: secrets.dbPassword || "",
+                database: conn.dbName,
+                sql: "SELECT 1",
+                timeoutSec: probeTimeoutSec,
+              },
           null,
           probeTimeoutSec + 5
         );
@@ -1151,11 +1175,11 @@ module.exports = plugin.defineApp((ctx) => {
       }
       if (!runtimeIsCurrent(rt, token)) return;
       if (!res || typeof res !== "object") {
-        lastFailure = "数据库连接探测失败";
+        lastFailure = isRedis ? "Redis 连接探测失败" : "数据库连接探测失败";
       } else if (res.cancelled === true) {
-        throw new Error("数据库连接探测已取消");
+        throw new Error(isRedis ? "Redis 连接探测已取消" : "数据库连接探测已取消");
       } else if (res.timedOut === true) {
-        lastFailure = "数据库连接探测超时";
+        lastFailure = isRedis ? "Redis 连接探测超时" : "数据库连接探测超时";
       } else if (res.error) {
         lastFailure = String(res.error);
       } else {
@@ -1166,11 +1190,11 @@ module.exports = plugin.defineApp((ctx) => {
       await task.wait(0.5);
     }
     if (!runtimeIsCurrent(rt, token)) return;
-    throw new Error(lastFailure || "无法连接数据库");
+    throw new Error(lastFailure || (isRedis ? "无法连接 Redis" : "无法连接数据库"));
   }
 
   async function connectDb(conn, rt, token, secrets) {
-    const defaultPort = conn.kind === "postgres" ? 5432 : 3306;
+    const defaultPort = conn.kind === "postgres" ? 5432 : conn.kind === "redis" ? 6379 : 3306;
     await ensureBuiltinDbReady(conn);
     if (!runtimeIsCurrent(rt, token)) return;
     let host = conn.dbHost;
@@ -1204,6 +1228,10 @@ module.exports = plugin.defineApp((ctx) => {
     if (action === "db_query") return "sql: " + collapse(p.sql, 180);
     if (action === "db_schema") {
       return p.table ? "schema: " + collapse(p.table, 80) : "schema: 列出所有表";
+    }
+    if (action === "redis_command") {
+      const args = Array.isArray(p.args) ? p.args.map((item) => String(item)) : [];
+      return "redis: " + collapse(args.join(" "), 180);
     }
     return String(action || "操作");
   }
@@ -1325,6 +1353,13 @@ module.exports = plugin.defineApp((ctx) => {
           error: errorForResult,
         },
       });
+    } else if (job.action === "redis_command") {
+      await finalizeJob(job, {
+        status: "cancelled",
+        exitCode: null,
+        error: reason,
+        result: redisErrorResult(job, errorForResult, null, op, { cancelled: true }),
+      });
     } else {
       await finalizeJob(job, {
         status: "cancelled",
@@ -1350,6 +1385,21 @@ module.exports = plugin.defineApp((ctx) => {
       sql: ex.sql || job.sql || "",
       columns: [],
       rows: [],
+      exitCode: exitCode === undefined ? null : exitCode,
+      stderr: op ? op.stderr : "",
+      timedOut: ex.timedOut === true,
+      cancelled: ex.cancelled === true,
+      error: message || "",
+    };
+  }
+
+  function redisErrorResult(job, message, exitCode, op, extra) {
+    const ex = extra || {};
+    const payload = job && job.payload && typeof job.payload === "object" ? job.payload : {};
+    const args = Array.isArray(payload.args) ? payload.args.map((item) => String(item)) : [];
+    return {
+      command: args,
+      resultText: "",
       exitCode: exitCode === undefined ? null : exitCode,
       stderr: op ? op.stderr : "",
       timedOut: ex.timedOut === true,
@@ -1394,6 +1444,7 @@ module.exports = plugin.defineApp((ctx) => {
       finished: false,
       sql: "",
       builtinRequestId: "",
+      builtinKind: "",
       builtinCancelSent: false,
     };
     jobs.set(id, job);
@@ -1416,8 +1467,21 @@ module.exports = plugin.defineApp((ctx) => {
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
-    if ((job.action === "db_query" || job.action === "db_schema") && conn.kind === "ssh") {
-      const msg = "连接类型不匹配：该连接是 SSH 连接，不能执行 SQL 查询或查看表结构。";
+    if (
+      (job.action === "db_query" || job.action === "db_schema") &&
+      conn.kind !== "mysql" &&
+      conn.kind !== "postgres"
+    ) {
+      const msg =
+        "连接类型不匹配：该连接是 " + conn.kind + " 连接，不能执行 SQL 查询或查看表结构。";
+      op.status = "error";
+      op.error = msg;
+      finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
+      return;
+    }
+    if (job.action === "redis_command" && conn.kind !== "redis") {
+      const msg =
+        "连接类型不匹配：redis_command 只能用于 Redis 连接，该连接是 " + conn.kind + "。";
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
@@ -1479,6 +1543,7 @@ module.exports = plugin.defineApp((ctx) => {
     task.spawn(async () => {
       try {
         if (job.action === "ssh_exec") await executeSshJob(job);
+        else if (job.action === "redis_command") await executeRedisJob(job);
         else if (job.action === "db_query" || job.action === "db_schema") await executeDbJob(job);
         else {
           await finalizeJob(job, {
@@ -1503,7 +1568,9 @@ module.exports = plugin.defineApp((ctx) => {
                 cancelled,
                 error: msg,
               }
-            : dbErrorResult(job, msg, null, job.op, { cancelled });
+            : job.action === "redis_command"
+              ? redisErrorResult(job, msg, null, job.op, { cancelled })
+              : dbErrorResult(job, msg, null, job.op, { cancelled });
         await finalizeJob(job, {
           status: cancelled ? "cancelled" : "error",
           exitCode: null,
@@ -1768,6 +1835,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const requestId = "db-" + job.id + "-" + safeRandomId().slice(0, 8);
     job.builtinRequestId = requestId;
+    job.builtinKind = "db";
     let res;
     try {
       res = await rpcCall(
@@ -1806,7 +1874,10 @@ module.exports = plugin.defineApp((ctx) => {
       }
       return;
     } finally {
-      if (job.builtinRequestId === requestId) job.builtinRequestId = "";
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
     }
     if (job.cancelRequested || (res && res.cancelled === true)) {
       await finalizeCancelled(job, sql);
@@ -1873,6 +1944,189 @@ module.exports = plugin.defineApp((ctx) => {
     });
   }
 
+  async function executeRedisJob(job) {
+    const op = job.op;
+    const conn = readConnections().find((c) => c.id === job.connectionId);
+    if (!conn) {
+      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: redisErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    const args = Array.isArray(job.payload.args)
+      ? job.payload.args.map((item) => String(item))
+      : [];
+    if (!args.length) {
+      const msg = "Redis 命令不能为空";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: redisErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    if (job.cancelRequested) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (ready) {
+      const msg = ready;
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: redisErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    const rt = runtime.get(job.connectionId);
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
+      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: redisErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
+    let effective = conn;
+    if (conn.sshTunnel) {
+      if (!rt.tunnel || !rt.tunnelPort) {
+        const msg = "SSH 隧道未运行，请重新连接该数据库连接。";
+        op.status = "error";
+        op.error = msg;
+        await finalizeJob(job, {
+          status: "error",
+          exitCode: null,
+          error: msg,
+          result: redisErrorResult(job, msg, null, op),
+        });
+        return;
+      }
+      effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
+    }
+    const requestId = "redis-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinRequestId = requestId;
+    job.builtinKind = "redis";
+    let res;
+    try {
+      res = await rpcCall(
+        "redisRun",
+        {
+          requestId,
+          host: effective.dbHost,
+          port: Number(effective.dbPort || 6379),
+          username: conn.dbUser || "",
+          password: rt.secrets.dbPassword || "",
+          database: conn.dbName || "0",
+          args,
+          timeoutSec,
+        },
+        job.dir,
+        timeoutSec + 30
+      );
+    } catch (e) {
+      if (job.cancelRequested) {
+        await finalizeCancelled(job);
+      } else {
+        const msg = errorText(e);
+        op.status = "error";
+        op.error = msg;
+        await finalizeJob(job, {
+          status: "error",
+          exitCode: null,
+          error: msg,
+          result: redisErrorResult(job, msg, null, op),
+        });
+      }
+      return;
+    } finally {
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
+    }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const r = res && typeof res === "object" ? res : {};
+    if (r.timedOut === true) {
+      await finalizeJob(job, {
+        status: "timeout",
+        exitCode: null,
+        error: "",
+        result: {
+          command: args,
+          resultText: "",
+          exitCode: null,
+          stderr: "",
+          timedOut: true,
+          cancelled: false,
+          error: "",
+        },
+      });
+      return;
+    }
+    if (r.error) {
+      const msg = String(r.error);
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: {
+          command: args,
+          resultText: "",
+          exitCode: null,
+          stderr: "",
+          timedOut: false,
+          cancelled: false,
+          error: msg,
+        },
+      });
+      return;
+    }
+    const resultText = typeof r.resultText === "string" ? r.resultText : "";
+    op.stdout = appendCapped("", resultText);
+    await finalizeJob(job, {
+      status: "ok",
+      exitCode: 0,
+      error: "",
+      result: {
+        command: args,
+        resultText,
+        exitCode: 0,
+        stderr: "",
+        timedOut: false,
+        cancelled: false,
+        error: "",
+        ...(r.truncated === true ? { truncated: true } : {}),
+      },
+    });
+  }
+
   function cancelJob(id, reason) {
     const job = jobs.get(String(id));
     if (!job || job.finished) return;
@@ -1886,8 +2140,9 @@ module.exports = plugin.defineApp((ctx) => {
     if (job.builtinRequestId && job.phase === "running") {
       if (!job.builtinCancelSent) {
         job.builtinCancelSent = true;
-        rpcCall("dbCancel", { requestId: job.builtinRequestId }, job.dir).catch((e) => {
-          logWarn("[remote-ops] dbCancel failed (" + job.id + "): " + errorText(e));
+        const cancelMethod = job.builtinKind === "redis" ? "redisCancel" : "dbCancel";
+        rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch((e) => {
+          logWarn("[remote-ops] " + cancelMethod + " failed (" + job.id + "): " + errorText(e));
         });
       }
       return;
@@ -2166,6 +2421,10 @@ module.exports = plugin.defineApp((ctx) => {
       job.cancelRequested = true;
       job.cancelReason = "插件已卸载";
       pendingConfirms.delete(job.id);
+      if (job.builtinRequestId) {
+        const cancelMethod = job.builtinKind === "redis" ? "redisCancel" : "dbCancel";
+        rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch(() => {});
+      }
       if (job.handle) killHandle(job.handle);
     }
     for (const rt of runtime.values()) {
