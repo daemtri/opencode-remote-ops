@@ -1306,7 +1306,7 @@ test("SSH transfer confirmations use upload and download wording", async () => {
   }
 });
 
-test("operation list right-click menu copies command and result", async () => {
+test("operation list right-click menu copies command and output", async () => {
   const operations = [
     makeOperation({
       id: "job-menu-a",
@@ -1350,18 +1350,18 @@ test("operation list right-click menu copies command and result", async () => {
       host.menuOpens[0].items.map((item) => [item.id, item.title, item.enabled]),
       [
         ["copy-command", "复制命令", true],
-        ["copy-result", "复制结果", true],
+        ["copy-output", "复制输出", true],
       ]
     );
     assert.deepEqual(host.copied, ["ls -la"]);
 
-    host.menuQueue.push("copy-result");
+    host.menuQueue.push("copy-output");
     tree = host.panel.render(view, panelProps);
     findByKey(tree, "job-menu-a-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
     await flush();
     assert.deepEqual(host.copied, ["ls -la", "hello-output"]);
 
-    host.menuQueue.push("copy-result");
+    host.menuQueue.push("copy-output");
     tree = host.panel.render(view, panelProps);
     findByKey(tree, "job-menu-b-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
     await flush();
@@ -1372,7 +1372,7 @@ test("operation list right-click menu copies command and result", async () => {
     findByKey(tree, "job-menu-c-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
     await flush();
     const lastSpec = host.menuOpens[host.menuOpens.length - 1];
-    assert.equal(lastSpec.items.find((item) => item.id === "copy-result").enabled, false);
+    assert.equal(lastSpec.items.find((item) => item.id === "copy-output").enabled, false);
     assert.equal(host.copied.length, 3);
   } finally {
     cleanupWindow(host);

@@ -260,6 +260,6 @@
   "form.testSuccess": "연결에 성공했습니다",
   "errors.testSubmitFailed": "연결 테스트를 시작하지 못했습니다",
   "common.copyCommand": "명령 복사",
-  "common.copyResult": "결과 복사",
-  "op.menuLabel": "작업 메뉴"
+  "op.menuLabel": "작업 메뉴",
+  "common.copyOutput": "출력 복사"
 }

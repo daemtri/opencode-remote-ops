@@ -260,6 +260,6 @@
   "form.testSuccess": "Connection successful",
   "errors.testSubmitFailed": "Failed to start the connection test",
   "common.copyCommand": "Copy command",
-  "common.copyResult": "Copy result",
-  "op.menuLabel": "Operation menu"
+  "op.menuLabel": "Operation menu",
+  "common.copyOutput": "Copy output"
 }

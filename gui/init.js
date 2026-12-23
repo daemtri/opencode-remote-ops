@@ -1827,8 +1827,8 @@ module.exports = plugin.defineWindow((ctx) => {
               enabled: !!command,
             },
             {
-              id: "copy-result",
-              title: t("common.copyResult"),
+              id: "copy-output",
+              title: t("common.copyOutput"),
               icon: "copy",
               enabled: !!result,
             },
@@ -1841,7 +1841,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ? snap.operations.find((item) => item && item.id === op.id) || op
             : op;
         if (picked === "copy-command") copyText(operationCommandText(latest));
-        else if (picked === "copy-result") copyText(operationResultText(latest));
+        else if (picked === "copy-output") copyText(operationResultText(latest));
       } catch (e) {
         // ignore
       }

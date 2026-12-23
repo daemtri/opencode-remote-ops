@@ -260,6 +260,6 @@
   "form.testSuccess": "連線成功",
   "errors.testSubmitFailed": "無法提交連線測試",
   "common.copyCommand": "複製命令",
-  "common.copyResult": "複製結果",
-  "op.menuLabel": "操作選單"
+  "op.menuLabel": "操作選單",
+  "common.copyOutput": "複製輸出"
 }

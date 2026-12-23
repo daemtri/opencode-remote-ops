@@ -260,6 +260,6 @@
   "form.testSuccess": "Verbindung erfolgreich",
   "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden",
   "common.copyCommand": "Befehl kopieren",
-  "common.copyResult": "Ergebnis kopieren",
-  "op.menuLabel": "Vorgangsmenü"
+  "op.menuLabel": "Vorgangsmenü",
+  "common.copyOutput": "Ausgabe kopieren"
 }
