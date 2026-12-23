@@ -38,6 +38,9 @@
   "scripts": {
     "test": "node --test"
   },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
   "engines": {
     "node": ">=20"
   }
