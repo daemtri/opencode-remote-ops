@@ -1,11 +1,17 @@
-// Server-side plugin logic: registers the four remote tools and the RPC bridge
+// Server-side plugin logic: registers the remote tools and the RPC bridge
 // the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
 // be unit-tested with a mock context.
 
 import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
-import { formatDbResult, formatExecResult, formatRedisResult, formatS3Result } from "./lib/parse.js";
+import {
+  formatDbResult,
+  formatExecResult,
+  formatRedisResult,
+  formatS3Result,
+  truncateText,
+} from "./lib/parse.js";
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
 
@@ -716,6 +722,134 @@ function validateS3RunInput(input) {
   };
 }
 
+function validateS3ToolCommon(data, defaultTimeoutSec) {
+  const connectionId = typeof data.connectionId === "string" ? data.connectionId.trim() : "";
+  if (!connectionId) {
+    return {
+      ok: false,
+      error: "connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+    };
+  }
+  let timeoutSec = defaultTimeoutSec;
+  if (data.timeoutSec !== undefined) {
+    if (!Number.isInteger(data.timeoutSec) || data.timeoutSec < 1 || data.timeoutSec > 3600) {
+      return { ok: false, error: "timeoutSec 必须是 1..3600 的整数。" };
+    }
+    timeoutSec = data.timeoutSec;
+  }
+  return { ok: true, connectionId, timeoutSec: Number(timeoutSec) };
+}
+
+function validateS3ToolKey(data) {
+  if (typeof data.key !== "string" || !data.key.trim()) {
+    return { ok: false, error: "key 不能为空。" };
+  }
+  if (data.key.length > MAX_S3_KEY_CHARS) {
+    return { ok: false, error: "key 不能超过 1024 个字符。" };
+  }
+  if (/[\x00-\x1f\x7f]/.test(data.key)) {
+    return { ok: false, error: "key 不能包含控制字符。" };
+  }
+  return { ok: true, value: data.key };
+}
+
+function buildS3ListPayload(data) {
+  let maxKeys = MAX_S3_LIST_KEYS;
+  if (data.maxKeys !== undefined && data.maxKeys !== null) {
+    if (!Number.isInteger(data.maxKeys) || data.maxKeys < 1 || data.maxKeys > MAX_S3_LIST_KEYS) {
+      return { ok: false, error: `maxKeys 必须是 1..${MAX_S3_LIST_KEYS} 的整数。` };
+    }
+    maxKeys = data.maxKeys;
+  }
+  const payload = { maxKeys };
+  for (const field of ["prefix", "startAfter"]) {
+    const value = data[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") {
+      return { ok: false, error: `${field} 必须是字符串。` };
+    }
+    if (value.length > MAX_S3_KEY_CHARS) {
+      return { ok: false, error: `${field} 不能超过 1024 个字符。` };
+    }
+    if (/[\x00-\x1f\x7f]/.test(value)) {
+      return { ok: false, error: `${field} 不能包含控制字符。` };
+    }
+    if (value) payload[field] = value;
+  }
+  return { ok: true, payload };
+}
+
+function buildS3ReadPayload(data, key) {
+  let offset = 0;
+  if (data.offset !== undefined && data.offset !== null) {
+    if (!Number.isSafeInteger(data.offset) || data.offset < 0) {
+      return { ok: false, error: "offset 必须是非负整数。" };
+    }
+    offset = data.offset;
+  }
+  let maxBytes = MAX_S3_READ_BYTES;
+  if (data.maxBytes !== undefined && data.maxBytes !== null) {
+    if (
+      !Number.isInteger(data.maxBytes) ||
+      data.maxBytes < 1 ||
+      data.maxBytes > MAX_S3_READ_BYTES
+    ) {
+      return { ok: false, error: `maxBytes 必须是 1..${MAX_S3_READ_BYTES} 的整数。` };
+    }
+    maxBytes = data.maxBytes;
+  }
+  return { ok: true, payload: { key, offset, maxBytes } };
+}
+
+function buildS3WritePayload(data, key) {
+  if (typeof data.content !== "string") {
+    return { ok: false, error: "content 必须是字符串。" };
+  }
+  if (data.content.length > MAX_S3_CONTENT_CHARS) {
+    return { ok: false, error: "content 不能超过 262144 个字符。" };
+  }
+  const payload = { key, content: data.content };
+  if (data.contentType !== undefined && data.contentType !== null) {
+    if (typeof data.contentType !== "string") {
+      return { ok: false, error: "contentType 必须是字符串。" };
+    }
+    if (/[\x00-\x1f\x7f]/.test(data.contentType)) {
+      return { ok: false, error: "contentType 不能包含控制字符。" };
+    }
+    const contentType = data.contentType.trim();
+    if (contentType.length > MAX_S3_CONTENT_TYPE_CHARS) {
+      return { ok: false, error: `contentType 不能超过 ${MAX_S3_CONTENT_TYPE_CHARS} 个字符。` };
+    }
+    if (contentType) payload.contentType = contentType;
+  }
+  return { ok: true, payload };
+}
+
+function buildS3PresignPayload(data, key) {
+  let method = "GET";
+  if (data.method !== undefined && data.method !== null && data.method !== "") {
+    if (typeof data.method !== "string") {
+      return { ok: false, error: "method 仅支持 GET 或 HEAD。" };
+    }
+    method = data.method.trim().toUpperCase();
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    return { ok: false, error: "method 仅支持 GET 或 HEAD。" };
+  }
+  let expiresIn = 3600;
+  if (data.expiresIn !== undefined && data.expiresIn !== null) {
+    if (
+      !Number.isInteger(data.expiresIn) ||
+      data.expiresIn < 60 ||
+      data.expiresIn > 604800
+    ) {
+      return { ok: false, error: "expiresIn 必须是 60..604800 的整数。" };
+    }
+    expiresIn = data.expiresIn;
+  }
+  return { ok: true, payload: { key, method, expiresIn } };
+}
+
 function safeProgress(progress, update) {
   if (typeof progress !== "function") return;
   try {
@@ -784,6 +918,19 @@ function formatRedisOutcome(outcome, { args }) {
     maxChars: MAX_OUTPUT_CHARS,
   });
   return formatted.text;
+}
+
+function formatS3Outcome(outcome) {
+  const o = outcome || {};
+  if (o.error) return `error: ${o.error}`;
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  const r = o.result && typeof o.result === "object" ? o.result : {};
+  if (r.error) return `error: ${r.error}`;
+  if (r.cancelled) return "status: cancelled";
+  if (r.timedOut) return "status: timed out";
+  if (typeof r.resultText !== "string") return "error: GUI 返回了无效结果";
+  return truncateText(r.resultText, MAX_OUTPUT_CHARS).text;
 }
 
 function formatConnectionList(result) {
@@ -935,6 +1082,19 @@ export async function createRemoteOps(ctx, options = {}) {
       jobProgress.delete(job.id);
     }
     return { content: spec.format(outcome) };
+  }
+
+  function executeS3Job(action, common, payload, meta, context) {
+    return executeJob({
+      action,
+      connectionId: common.connectionId,
+      payload: { ...payload, timeoutSec: common.timeoutSec },
+      needsConfirm: meta.readOnly !== true,
+      meta,
+      context,
+      timeoutMs: common.timeoutSec * 1000 + toolTimeoutMarginMs,
+      format: (outcome) => formatS3Outcome(outcome),
+    });
   }
 
   const rpcHandlers = {
@@ -1104,7 +1264,7 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "remote_list_connections",
       description:
-        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis 连接（仅安全元数据，不含密码或私钥）。" +
+        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（仅安全元数据，不含密码、私钥或 S3 密钥）。" +
         "执行远程操作前先调用它获取 connectionId；调用操作工具时若连接未连接会自动连接，无需用户手动点连接。",
       input: {
         type: "object",
@@ -1350,6 +1510,254 @@ export async function createRemoteOps(ctx, options = {}) {
           timeoutMs: Number(timeoutSec) * 1000 + toolTimeoutMarginMs,
           format: (outcome) => formatRedisOutcome(outcome, { args }),
         });
+      },
+    });
+
+    editor.add({
+      name: "s3_list",
+      description:
+        "列出已保存的 S3 连接（Bucket）中的对象；未连接时会自动连接（直接连接 S3，不使用 SSH 隧道）。" +
+        "始终只读。maxKeys 为 1..200（默认 200），可选 prefix 前缀与 startAfter 游标；输出上限约 64KB。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          prefix: { type: "string", description: "可选：对象 key 前缀" },
+          maxKeys: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_S3_LIST_KEYS,
+            description: "最多返回的对象数（1..200）",
+          },
+          startAfter: { type: "string", description: "可选：从该 key 之后开始列出" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const built = buildS3ListPayload(data);
+        if (!built.ok) return { content: `error: ${built.error}` };
+        return executeS3Job(
+          "s3_list",
+          common,
+          built.payload,
+          { readOnly: true, reason: "list objects" },
+          context
+        );
+      },
+    });
+
+    editor.add({
+      name: "s3_stat",
+      description:
+        "查看已保存的 S3 连接中单个对象的元数据（大小、ETag、类型、最后修改时间）；始终只读。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          key: { type: "string", description: "对象 key" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId", "key"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const key = validateS3ToolKey(data);
+        if (!key.ok) return { content: `error: ${key.error}` };
+        return executeS3Job(
+          "s3_stat",
+          common,
+          { key: key.value },
+          { readOnly: true, reason: "stat object" },
+          context
+        );
+      },
+    });
+
+    editor.add({
+      name: "s3_read",
+      description:
+        "读取已保存的 S3 连接中的对象内容（文本优先，最多 64KB）；支持 offset/maxBytes 范围读取；" +
+        "非 UTF-8 内容返回最多 256 字节的十六进制预览并标记 binary。始终只读。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          key: { type: "string", description: "对象 key" },
+          offset: { type: "integer", minimum: 0, description: "起始字节偏移（默认 0）" },
+          maxBytes: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_S3_READ_BYTES,
+            description: "最多读取的字节数（1..65536，默认 65536）",
+          },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId", "key"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const key = validateS3ToolKey(data);
+        if (!key.ok) return { content: `error: ${key.error}` };
+        const built = buildS3ReadPayload(data, key.value);
+        if (!built.ok) return { content: `error: ${built.error}` };
+        return executeS3Job(
+          "s3_read",
+          common,
+          built.payload,
+          { readOnly: true, reason: "read object" },
+          context
+        );
+      },
+    });
+
+    editor.add({
+      name: "s3_write",
+      description:
+        "向已保存的 S3 连接写入 UTF-8 文本对象（最多 256K 字符）；" +
+        "写操作会弹窗请求用户确认，只读连接会直接拒绝写操作。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          key: { type: "string", description: "对象 key" },
+          content: { type: "string", description: "要写入的 UTF-8 文本内容" },
+          contentType: { type: "string", description: "可选：Content-Type，如 text/plain" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId", "key", "content"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const key = validateS3ToolKey(data);
+        if (!key.ok) return { content: `error: ${key.error}` };
+        const built = buildS3WritePayload(data, key.value);
+        if (!built.ok) return { content: `error: ${built.error}` };
+        return executeS3Job(
+          "s3_write",
+          common,
+          built.payload,
+          { readOnly: false, reason: "write object" },
+          context
+        );
+      },
+    });
+
+    editor.add({
+      name: "s3_delete",
+      description:
+        "删除已保存的 S3 连接中的单个对象；" +
+        "删除操作会弹窗请求用户确认，只读连接会直接拒绝写操作。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          key: { type: "string", description: "要删除的对象 key" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId", "key"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const key = validateS3ToolKey(data);
+        if (!key.ok) return { content: `error: ${key.error}` };
+        return executeS3Job(
+          "s3_delete",
+          common,
+          { key: key.value },
+          { readOnly: false, reason: "delete object" },
+          context
+        );
+      },
+    });
+
+    editor.add({
+      name: "s3_presign",
+      description:
+        "为已保存的 S3 连接中的对象生成预签名 URL；仅支持 GET / HEAD（默认 GET），" +
+        "有效期 60..604800 秒（默认 3600）。按只读操作处理，免确认。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的 S3 连接 ID" },
+          key: { type: "string", description: "对象 key" },
+          method: {
+            type: "string",
+            enum: ["GET", "HEAD"],
+            description: "HTTP 方法（仅 GET 或 HEAD，默认 GET）",
+          },
+          expiresIn: {
+            type: "integer",
+            minimum: 60,
+            maximum: 604800,
+            description: "有效期秒数（60..604800，默认 3600）",
+          },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 60）",
+          },
+        },
+        required: ["connectionId", "key"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const common = validateS3ToolCommon(data, defaultDbTimeoutSec);
+        if (!common.ok) return { content: `error: ${common.error}` };
+        const key = validateS3ToolKey(data);
+        if (!key.ok) return { content: `error: ${key.error}` };
+        const built = buildS3PresignPayload(data, key.value);
+        if (!built.ok) return { content: `error: ${built.error}` };
+        return executeS3Job(
+          "s3_presign",
+          common,
+          built.payload,
+          { readOnly: true, reason: `presign ${built.payload.method}` },
+          context
+        );
       },
     });
   });

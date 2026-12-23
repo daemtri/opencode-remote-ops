@@ -148,3 +148,39 @@ test("cancelling a job that was never claimed does not leave a stale cancellatio
   const res = store.poll("win-a", [job.id]);
   assert.deepEqual(res.cancelled, []);
 });
+
+test("all six S3 actions are connection-bound jobs polled by connection id", () => {
+  const store = createJobStore();
+  const actions = ["s3_list", "s3_stat", "s3_read", "s3_write", "s3_delete", "s3_presign"];
+  const jobs = actions.map((action) =>
+    store.add({
+      action,
+      connectionId: "s3c",
+      payload: { key: "k", timeoutSec: 5 },
+      needsConfirm: action === "s3_write" || action === "s3_delete",
+    })
+  );
+  const other = store.poll("win-a", [], ["other"]);
+  assert.deepEqual(other.requests, []);
+
+  const res = store.poll("win-a", [], ["s3c"]);
+  assert.deepEqual(res.requests.map((r) => r.action).sort(), actions.slice().sort());
+  for (const job of jobs) {
+    const req = res.requests.find((r) => r.id === job.id);
+    assert.ok(req, job.action);
+    assert.equal(req.connectionId, "s3c");
+    assert.equal(req.needsConfirm, job.action === "s3_write" || job.action === "s3_delete");
+  }
+});
+
+test("S3 write and delete jobs preserve needsConfirm while read actions stay read-only", () => {
+  const store = createJobStore();
+  for (const action of ["s3_list", "s3_stat", "s3_read", "s3_presign"]) {
+    const job = store.add({ action, connectionId: "s3c", payload: { key: "k" }, needsConfirm: false });
+    assert.equal(job.needsConfirm, false, action);
+  }
+  for (const action of ["s3_write", "s3_delete"]) {
+    const job = store.add({ action, connectionId: "s3c", payload: { key: "k" }, needsConfirm: true });
+    assert.equal(job.needsConfirm, true, action);
+  }
+});

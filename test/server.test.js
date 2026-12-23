@@ -63,7 +63,7 @@ function makeToolContext() {
   };
 }
 
-test("setup registers five tools and the remoteops RPC", async () => {
+test("setup registers eleven tools and the remoteops RPC", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
   assert.deepEqual([...tools.keys()].sort(), [
@@ -71,6 +71,12 @@ test("setup registers five tools and the remoteops RPC", async () => {
     "db_schema",
     "redis_command",
     "remote_list_connections",
+    "s3_delete",
+    "s3_list",
+    "s3_presign",
+    "s3_read",
+    "s3_stat",
+    "s3_write",
     "ssh_exec",
   ]);
   assert.equal(rpc.definition.id, "remoteops");
@@ -1318,6 +1324,210 @@ test("s3Run redacts secrets, session tokens and endpoint userinfo from driver er
   assert.ok(!thrown.error.includes("secret-key"));
   assert.ok(!thrown.error.includes("token-1"));
   assert.ok(!thrown.error.includes("user:pass"));
+  await cleanup();
+});
+
+test("S3 tools validate inputs and reject invalid requests before queueing", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const { context } = makeToolContext();
+  const bads = [
+    ["s3_list", { connectionId: "", maxKeys: 10 }],
+    ["s3_list", { connectionId: "s1", maxKeys: 0 }],
+    ["s3_list", { connectionId: "s1", maxKeys: 201 }],
+    ["s3_list", { connectionId: "s1", prefix: "p".repeat(1025) }],
+    ["s3_list", { connectionId: "s1", prefix: "pre\x01fix" }],
+    ["s3_list", { connectionId: "s1", startAfter: "s".repeat(1025) }],
+    ["s3_list", { connectionId: "s1", startAfter: "start\x7fafter" }],
+    ["s3_stat", { connectionId: "s1" }],
+    ["s3_stat", { connectionId: "s1", key: "   " }],
+    ["s3_stat", { connectionId: "s1", key: "k".repeat(1025) }],
+    ["s3_delete", { connectionId: "s1" }],
+    ["s3_read", { connectionId: "s1" }],
+    ["s3_read", { connectionId: "s1", key: "   " }],
+    ["s3_read", { connectionId: "s1", key: "k", offset: -1 }],
+    ["s3_read", { connectionId: "s1", key: "k", offset: 1.5 }],
+    ["s3_read", { connectionId: "s1", key: "k", maxBytes: 0 }],
+    ["s3_read", { connectionId: "s1", key: "k", maxBytes: 65537 }],
+    ["s3_read", { connectionId: "s1", key: "k", timeoutSec: 0 }],
+    ["s3_read", { connectionId: "s1", key: "k", timeoutSec: 3601 }],
+    ["s3_write", { connectionId: "s1", key: "k" }],
+    ["s3_write", { connectionId: "s1", key: "k", content: 123 }],
+    ["s3_write", { connectionId: "s1", key: "k", content: "x".repeat(256 * 1024 + 1) }],
+    ["s3_write", { connectionId: "s1", key: "k", content: "ok", contentType: "t".repeat(201) }],
+    ["s3_write", { connectionId: "s1", key: "k", content: "ok", contentType: "text/\x00plain" }],
+    ["s3_write", { connectionId: "s1", key: "k", content: "ok", timeoutSec: 0 }],
+    ["s3_write", { connectionId: "s1", key: "k", content: "ok", timeoutSec: 3601 }],
+    ["s3_presign", { connectionId: "s1", key: "k", method: "PUT" }],
+    ["s3_presign", { connectionId: "s1", key: "k", method: "DELETE" }],
+    ["s3_presign", { connectionId: "s1", key: "k", expiresIn: 59 }],
+    ["s3_presign", { connectionId: "s1", key: "k", expiresIn: 604801 }],
+    ["s3_presign", { connectionId: "s1" }],
+  ];
+  for (const [name, input] of bads) {
+    const result = await tools.get(name).execute(input, context);
+    assert.match(result.content, /^error:/, `${name} ${JSON.stringify(input)}`);
+  }
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+  assert.deepEqual(polled.requests, []);
+  await cleanup();
+});
+
+test("S3 read-only tools queue jobs with normalized payloads and stay read-only", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const { context } = makeToolContext();
+
+  async function run(toolName, input, expected, resultText) {
+    const pending = tools.get(toolName).execute(input, context);
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+    assert.equal(polled.requests.length, 1, toolName);
+    const req = polled.requests[0];
+    assert.equal(req.action, toolName);
+    assert.equal(req.connectionId, "s1");
+    assert.equal(req.needsConfirm, false);
+    assert.equal(req.meta.readOnly, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "op"), false);
+    assert.deepEqual(req.payload, expected);
+    await rpc.handlers.finish(
+      { id: req.id, result: { action: toolName.slice(3), resultText, exitCode: 0 } },
+      {}
+    );
+    const result = await pending;
+    assert.equal(result.content, resultText);
+  }
+
+  await run(
+    "s3_list",
+    { connectionId: "s1", prefix: "img/", maxKeys: 5, startAfter: "a" },
+    { prefix: "img/", maxKeys: 5, startAfter: "a", timeoutSec: 60 },
+    "objects: 1"
+  );
+  await run("s3_list", { connectionId: "s1" }, { maxKeys: 200, timeoutSec: 60 }, "objects: 0");
+  await run(
+    "s3_stat",
+    { connectionId: "s1", key: "dir/file name.txt" },
+    { key: "dir/file name.txt", timeoutSec: 60 },
+    "key: dir/file name.txt"
+  );
+  await run(
+    "s3_read",
+    { connectionId: "s1", key: "a.txt" },
+    { key: "a.txt", offset: 0, maxBytes: 65536, timeoutSec: 60 },
+    "key: a.txt"
+  );
+  await run(
+    "s3_read",
+    { connectionId: "s1", key: "a.txt", offset: 10, maxBytes: 100, timeoutSec: 5 },
+    { key: "a.txt", offset: 10, maxBytes: 100, timeoutSec: 5 },
+    "key: a.txt"
+  );
+  await run(
+    "s3_presign",
+    { connectionId: "s1", key: "p.txt" },
+    { key: "p.txt", method: "GET", expiresIn: 3600, timeoutSec: 60 },
+    "method: GET"
+  );
+  await run(
+    "s3_presign",
+    { connectionId: "s1", key: "p.txt", method: "head", expiresIn: 120, timeoutSec: 5 },
+    { key: "p.txt", method: "HEAD", expiresIn: 120, timeoutSec: 5 },
+    "method: HEAD"
+  );
+  await cleanup();
+});
+
+test("S3 write and delete tools require confirmation and forward payloads", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const { context, progressCalls } = makeToolContext();
+
+  const writePending = tools.get("s3_write").execute(
+    { connectionId: "s1", key: "w.txt", content: "hello", contentType: " text/plain " },
+    context
+  );
+  let polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+  let req = polled.requests[0];
+  assert.equal(req.action, "s3_write");
+  assert.equal(req.needsConfirm, true);
+  assert.equal(req.meta.readOnly, false);
+  assert.deepEqual(req.payload, {
+    key: "w.txt",
+    content: "hello",
+    contentType: "text/plain",
+    timeoutSec: 60,
+  });
+  assert.deepEqual(progressCalls[progressCalls.length - 1], {
+    status: "waiting_confirmation",
+    action: "s3_write",
+  });
+  await rpc.handlers.finish(
+    { id: req.id, result: { action: "write", resultText: "bytesWritten: 5", exitCode: 0 } },
+    {}
+  );
+  assert.equal((await writePending).content, "bytesWritten: 5");
+
+  const emptyPending = tools.get("s3_write").execute(
+    { connectionId: "s1", key: "empty.txt", content: "", timeoutSec: 15 },
+    context
+  );
+  polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+  req = polled.requests[0];
+  assert.equal(req.needsConfirm, true);
+  assert.deepEqual(req.payload, { key: "empty.txt", content: "", timeoutSec: 15 });
+  await rpc.handlers.finish(
+    { id: req.id, result: { action: "write", resultText: "bytesWritten: 0", exitCode: 0 } },
+    {}
+  );
+  await emptyPending;
+
+  const deletePending = tools.get("s3_delete").execute(
+    { connectionId: "s1", key: "gone.txt" },
+    context
+  );
+  polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+  req = polled.requests[0];
+  assert.equal(req.action, "s3_delete");
+  assert.equal(req.needsConfirm, true);
+  assert.equal(req.meta.readOnly, false);
+  assert.deepEqual(req.payload, { key: "gone.txt", timeoutSec: 60 });
+  await rpc.handlers.finish(
+    { id: req.id, result: { action: "delete", resultText: "deleted: gone.txt", exitCode: 0 } },
+    {}
+  );
+  assert.equal((await deletePending).content, "deleted: gone.txt");
+  await cleanup();
+});
+
+test("S3 tool results surface errors, cancellation and timeouts", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const { context } = makeToolContext();
+
+  async function finishJob(toolName, input, result) {
+    const pending = tools.get(toolName).execute(input, context);
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["s1"] }, {});
+    const req = polled.requests[0];
+    await rpc.handlers.finish({ id: req.id, result }, {});
+    return (await pending).content;
+  }
+
+  assert.equal(
+    await finishJob("s3_list", { connectionId: "s1" }, { action: "list", resultText: "objects: 0", exitCode: 0 }),
+    "objects: 0"
+  );
+  assert.equal(
+    await finishJob("s3_stat", { connectionId: "s1", key: "k" }, { denied: true, error: "用户拒绝执行" }),
+    "error: 用户拒绝执行"
+  );
+  assert.equal(
+    await finishJob("s3_read", { connectionId: "s1", key: "k" }, { cancelled: true }),
+    "status: cancelled"
+  );
+  assert.equal(
+    await finishJob("s3_presign", { connectionId: "s1", key: "k" }, { timedOut: true }),
+    "status: timed out"
+  );
   await cleanup();
 });
 
