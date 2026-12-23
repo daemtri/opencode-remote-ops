@@ -19,6 +19,16 @@ const PATTERNS = [
     re: /([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*):([^\s@/]+)@/gi,
     to: `$1$2:${REDACTED}@`,
   },
+  // Username-only URL userinfo: scheme://user@host
+  {
+    re: /([a-z][a-z0-9+.-]*:\/\/)([^\s:/@"'<>]+)@/gi,
+    to: `$1${REDACTED}@`,
+  },
+  // AWS/S3 presigned URL query signature parameters, keeping the key and separator.
+  {
+    re: /([?&](?:X-Amz-Credential|X-Amz-Signature|X-Amz-Security-Token)=)(?!\[REDACTED\])[^&\s"'<>#]+/gi,
+    to: `$1${REDACTED}`,
+  },
   // Redis AUTH/AUTH2 command arguments: AUTH [user] <password>.
   {
     re: /\b(AUTH2?\s+(?:(?!\[REDACTED\])[^\s"']+\s+)?)(?!\[REDACTED\])("[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi,
@@ -56,7 +66,7 @@ const PATTERNS = [
   },
   // key=value / key: value assignments, including JSON keys.
   {
-    re: /((?:["']?)(?:[A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key)|mysql_pwd|pgpassword)(?:["']?)\s*[:=]\s*)(?!(?:\[REDACTED\]|"\[REDACTED\]"|'\[REDACTED\]'))("[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)/gi,
+    re: /((?:["']?)(?:[A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|secret[_-]?access[_-]?key|session[_-]?token)|mysql_pwd|pgpassword)(?:["']?)\s*[:=]\s*)(?!(?:\[REDACTED\]|"\[REDACTED\]"|'\[REDACTED\]'))("[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)/gi,
     to: `$1${REDACTED}`,
   },
 ];

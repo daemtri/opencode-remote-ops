@@ -56,6 +56,7 @@ module.exports = plugin.defineApp((ctx) => {
     mysql: false,
     postgres: false,
     redis: false,
+    s3: false,
     runtime: "",
     version: "",
   };
@@ -207,6 +208,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.mysql = r.mysql === true && sameMachine;
       drivers.postgres = r.postgres === true && sameMachine;
       drivers.redis = r.redis === true && sameMachine;
+      drivers.s3 = r.s3 === true && sameMachine;
       drivers.runtime = typeof r.runtime === "string" ? r.runtime : "";
       drivers.version = typeof r.version === "string" ? r.version : "";
     } catch (e) {
@@ -216,6 +218,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.mysql = false;
       drivers.postgres = false;
       drivers.redis = false;
+      drivers.s3 = false;
       drivers.runtime = "";
       drivers.version = "";
       if (!driverStatusWarned) {
@@ -545,7 +548,8 @@ module.exports = plugin.defineApp((ctx) => {
   function cancelRuntimeProbe(rt) {
     if (!rt || !rt.probeRequestId) return;
     const requestId = rt.probeRequestId;
-    const method = rt.probeKind === "redis" ? "redisCancel" : "dbCancel";
+    const method =
+      rt.probeKind === "redis" ? "redisCancel" : rt.probeKind === "s3" ? "s3Cancel" : "dbCancel";
     rt.probeRequestId = "";
     rt.probeKind = "";
     rpcCall(method, { requestId }, null).catch((e) => {
@@ -643,6 +647,8 @@ module.exports = plugin.defineApp((ctx) => {
     await deleteSecretQuietly(secretKey(meta.id, "sshPassphrase"));
     await deleteSecretQuietly(secretKey(meta.id, "sshPassword"));
     await deleteSecretQuietly(secretKey(meta.id, "dbPassword"));
+    await deleteSecretQuietly(secretKey(meta.id, "s3SecretAccessKey"));
+    await deleteSecretQuietly(secretKey(meta.id, "s3SessionToken"));
   }
 
   async function readSecret(key) {
@@ -655,7 +661,14 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   async function loadSecrets(conn) {
-    const out = { sshKey: "", sshPassphrase: "", sshPassword: "", dbPassword: "" };
+    const out = {
+      sshKey: "",
+      sshPassphrase: "",
+      sshPassword: "",
+      dbPassword: "",
+      s3SecretAccessKey: "",
+      s3SessionToken: "",
+    };
     if (conn.kind === "ssh") {
       if (conn.auth === "password") {
         out.sshPassword = await readSecret(secretKey(conn.id, "sshPassword"));
@@ -678,6 +691,14 @@ module.exports = plugin.defineApp((ctx) => {
         out.sshKey = secretsLib.joinSecret(chunks);
         out.sshPassphrase = await readSecret(secretKey(conn.id, "sshPassphrase"));
       }
+    } else if (conn.kind === "s3") {
+      out.s3SecretAccessKey = await readSecret(secretKey(conn.id, "s3SecretAccessKey"));
+      if (!out.s3SecretAccessKey) {
+        throw new Error(
+          "系统凭据库中未找到该连接的 S3 Secret Access Key，请在面板中编辑连接并重新填写 Secret Access Key。"
+        );
+      }
+      out.s3SessionToken = await readSecret(secretKey(conn.id, "s3SessionToken"));
     } else {
       out.dbPassword = await readSecret(secretKey(conn.id, "dbPassword"));
       if (!out.dbPassword && conn.kind !== "redis") {
@@ -704,6 +725,16 @@ module.exports = plugin.defineApp((ctx) => {
         username: String(payload.username || "").trim(),
         auth,
         sshKeyChunks: auth === "key" ? Math.max(0, Number(sshKeyChunks) || 0) : 0,
+      };
+    }
+    if (kind === "s3") {
+      return {
+        ...base,
+        s3Endpoint: commands.normalizeS3Endpoint(payload.s3Endpoint),
+        s3Region: String(payload.s3Region || "").trim() || "us-east-1",
+        s3Bucket: String(payload.s3Bucket || "").trim(),
+        s3AccessKeyId: String(payload.s3AccessKeyId || "").trim(),
+        s3VirtualHostedStyle: payload.s3VirtualHostedStyle === true,
       };
     }
     const defaultDbPort = kind === "postgres" ? 5432 : kind === "redis" ? 6379 : 3306;
@@ -751,6 +782,8 @@ module.exports = plugin.defineApp((ctx) => {
     const passphraseKey = secretKey(id, "sshPassphrase");
     const sshPasswordKey = secretKey(id, "sshPassword");
     const dbPasswordKey = secretKey(id, "dbPassword");
+    const s3SecretKey = secretKey(id, "s3SecretAccessKey");
+    const s3SessionKey = secretKey(id, "s3SessionToken");
     const oldChunkCount =
       prev && prev.kind === "ssh" && prev.auth === "key" ? Math.max(0, Number(prev.sshKeyChunks) || 0) : 0;
     let chunkCount = oldChunkCount;
@@ -766,6 +799,8 @@ module.exports = plugin.defineApp((ctx) => {
     backup.set(passphraseKey, await readSecretRaw(passphraseKey));
     backup.set(sshPasswordKey, await readSecretRaw(sshPasswordKey));
     backup.set(dbPasswordKey, await readSecretRaw(dbPasswordKey));
+    backup.set(s3SecretKey, await readSecretRaw(s3SecretKey));
+    backup.set(s3SessionKey, await readSecretRaw(s3SessionKey));
 
     try {
       if (kind === "ssh") {
@@ -775,6 +810,8 @@ module.exports = plugin.defineApp((ctx) => {
           }
           if (prev && prev.kind !== "ssh") {
             await deleteSecretQuietly(dbPasswordKey);
+            await deleteSecretQuietly(s3SecretKey);
+            await deleteSecretQuietly(s3SessionKey);
           }
           if (newKeyChunks.length) {
             for (let i = 0; i < newKeyChunks.length; i++) {
@@ -798,8 +835,27 @@ module.exports = plugin.defineApp((ctx) => {
           }
           if (prev && prev.kind !== "ssh") {
             await deleteSecretQuietly(dbPasswordKey);
+            await deleteSecretQuietly(s3SecretKey);
+            await deleteSecretQuietly(s3SessionKey);
           }
           chunkCount = 0;
+        }
+      } else if (kind === "s3") {
+        const newS3Secret = String(payload.s3SecretAccessKey ?? "");
+        if (newS3Secret.trim()) {
+          await setSecretChecked(s3SecretKey, newS3Secret);
+        }
+        const newS3Session = String(payload.s3SessionToken ?? "");
+        if (newS3Session.trim()) {
+          await setSecretChecked(s3SessionKey, newS3Session);
+        }
+        if (prev && prev.kind === "ssh") {
+          await deleteKeyChunks(id, prev);
+          await deleteSecretQuietly(passphraseKey);
+          await deleteSecretQuietly(sshPasswordKey);
+        }
+        if (prev && prev.kind !== "s3") {
+          await deleteSecretQuietly(dbPasswordKey);
         }
       } else {
         if (payload.dbPassword) {
@@ -809,6 +865,10 @@ module.exports = plugin.defineApp((ctx) => {
           await deleteKeyChunks(id, prev);
           await deleteSecretQuietly(passphraseKey);
           await deleteSecretQuietly(sshPasswordKey);
+        }
+        if (prev && prev.kind === "s3") {
+          await deleteSecretQuietly(s3SecretKey);
+          await deleteSecretQuietly(s3SessionKey);
         }
       }
     } catch (e) {
@@ -827,6 +887,8 @@ module.exports = plugin.defineApp((ctx) => {
       await deleteSecretQuietly(passphraseKey);
       await deleteSecretQuietly(sshPasswordKey);
       await deleteSecretQuietly(dbPasswordKey);
+      await deleteSecretQuietly(s3SecretKey);
+      await deleteSecretQuietly(s3SessionKey);
       throw new Error("连接已被删除，保存已取消");
     }
     const nextList = index >= 0 ? list.map((c, i) => (i === index ? meta : c)) : list.concat([meta]);
@@ -868,6 +930,8 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = secrets;
     if (conn.kind === "ssh") {
       await connectSsh(conn, rt, token, secrets);
+    } else if (conn.kind === "s3") {
+      await connectS3(conn, rt, token, secrets);
     } else {
       await connectDb(conn, rt, token, secrets);
     }
@@ -1048,6 +1112,14 @@ module.exports = plugin.defineApp((ctx) => {
 
   async function ensureBuiltinDbReady(conn) {
     await ensureDriverStatus();
+    if (conn.kind === "s3") {
+      if (!(drivers.s3 === true && isSameMachineServer())) {
+        throw new Error(
+          "内置 S3 驱动不可用：当前 OpenCode server 不支持 Bun.S3Client 或不是本机 server。"
+        );
+      }
+      return;
+    }
     if (conn.kind === "redis") {
       if (!(drivers.redis === true && isSameMachineServer())) {
         throw new Error(
@@ -1235,6 +1307,64 @@ module.exports = plugin.defineApp((ctx) => {
       const suffix = detail ? "；SSH 隧道输出：" + detail.slice(-500) : "";
       throw new Error(errorText(e) + suffix);
     }
+    if (!runtimeIsCurrent(rt, token)) return;
+    rt.status = "connected";
+    rt.error = "";
+    bump(true);
+  }
+
+  async function probeS3(conn, rt, token, secrets) {
+    const probeTimeoutSec = DB_PROBE_TIMEOUT_SEC;
+    const requestId = "probe-" + safeRandomId().slice(0, 16);
+    rt.probeRequestId = requestId;
+    rt.probeKind = "s3";
+    let res;
+    try {
+      res = await rpcCall(
+        "s3Run",
+        {
+          requestId,
+          action: "list",
+          endpoint: conn.s3Endpoint || "",
+          region: conn.s3Region || "us-east-1",
+          bucket: conn.s3Bucket || "",
+          accessKeyId: conn.s3AccessKeyId || "",
+          secretAccessKey: secrets.s3SecretAccessKey || "",
+          sessionToken: secrets.s3SessionToken || "",
+          virtualHostedStyle: conn.s3VirtualHostedStyle === true,
+          maxKeys: 1,
+          timeoutSec: probeTimeoutSec,
+        },
+        null,
+        probeTimeoutSec + 5
+      );
+    } catch (e) {
+      throw new Error(errorText(e));
+    } finally {
+      if (rt.probeRequestId === requestId) {
+        rt.probeRequestId = "";
+        rt.probeKind = "";
+      }
+    }
+    if (!runtimeIsCurrent(rt, token)) return;
+    if (!res || typeof res !== "object") {
+      throw new Error("S3 连接探测失败");
+    }
+    if (res.cancelled === true) {
+      throw new Error("S3 连接探测已取消");
+    }
+    if (res.timedOut === true) {
+      throw new Error("S3 连接探测超时");
+    }
+    if (res.error) {
+      throw new Error(String(res.error));
+    }
+  }
+
+  async function connectS3(conn, rt, token, secrets) {
+    await ensureBuiltinDbReady(conn);
+    if (!runtimeIsCurrent(rt, token)) return;
+    await probeS3(conn, rt, token, secrets);
     if (!runtimeIsCurrent(rt, token)) return;
     rt.status = "connected";
     rt.error = "";
@@ -2246,7 +2376,7 @@ module.exports = plugin.defineApp((ctx) => {
       setNotice("error", "系统凭据库不可用，无法保存密码或私钥。请检查系统凭据库后重试。");
       return;
     }
-    if (p.kind !== "ssh") {
+    if (p.kind !== "ssh" && p.kind !== "s3") {
       const tunnelId = String(p.sshTunnel || "").trim();
       if (tunnelId) {
         const tunnelConn = readConnections().find((c) => c.id === tunnelId);

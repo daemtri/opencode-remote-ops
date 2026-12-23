@@ -53,6 +53,31 @@ test("redacts Redis credential-bearing command arguments", () => {
   assert.equal(redactSecrets("redis: CONFIG SET requirepass \"my secret\""), "redis: CONFIG SET requirepass [REDACTED]");
 });
 
+test("redacts AWS/S3 credential assignments and presigned URL query signatures", () => {
+  assert.equal(redactSecrets("AWS_SECRET_ACCESS_KEY=abc123"), "AWS_SECRET_ACCESS_KEY=[REDACTED]");
+  assert.equal(redactSecrets("secretAccessKey=abc sessionToken=xyz"), "secretAccessKey=[REDACTED] sessionToken=[REDACTED]");
+  assert.equal(
+    redactSecrets("https://bucket.s3.example.com/k?X-Amz-Credential=AK%2Fdate&X-Amz-Signature=sig&X-Amz-Security-Token=tok"),
+    "https://bucket.s3.example.com/k?X-Amz-Credential=[REDACTED]&X-Amz-Signature=[REDACTED]&X-Amz-Security-Token=[REDACTED]"
+  );
+  assert.equal(
+    redactSecrets("aws_session_token='tok' secret_access_key=key"),
+    "aws_session_token=[REDACTED] secret_access_key=[REDACTED]"
+  );
+  assert.equal(
+    redactSecrets('{"secretAccessKey":"abc","sessionToken":"xyz"}'),
+    '{"secretAccessKey":[REDACTED],"sessionToken":[REDACTED]}'
+  );
+  assert.equal(
+    redactSecrets("https://key:secret@bucket.s3.example.com/k"),
+    "https://key:[REDACTED]@bucket.s3.example.com/k"
+  );
+  assert.equal(
+    redactSecrets("https://AKIAUSER@bucket.s3.example.com/k"),
+    "https://[REDACTED]@bucket.s3.example.com/k"
+  );
+});
+
 test("leaves ordinary text untouched and tolerates empty input", () => {
   assert.equal(redactSecrets("ls -la /tmp"), "ls -la /tmp");
   assert.equal(redactSecrets("SELECT * FROM users WHERE id = 1"), "SELECT * FROM users WHERE id = 1");

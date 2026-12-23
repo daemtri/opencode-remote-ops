@@ -89,10 +89,13 @@ function createHost(options = {}) {
       redisCancelCalls: [],
       redisRunHandler: null,
       redisCancelHandler: null,
+      s3CancelCalls: [],
+      s3RunHandler: null,
+      s3CancelHandler: null,
     },
     driverStatusResponse: options.driverStatusResponse
       ? clone(options.driverStatusResponse)
-      : { builtin: false, mysql: false, postgres: false, redis: false, runtime: "node", version: "" },
+      : { builtin: false, mysql: false, postgres: false, redis: false, s3: false, runtime: "node", version: "" },
     serverEndpoint: options.serverEndpoint !== undefined ? clone(options.serverEndpoint) : { sameMachine: true },
     serverEndpointThrows: options.serverEndpointThrows === true,
     logs: { warn: [], error: [] },
@@ -415,6 +418,26 @@ function createHost(options = {}) {
         const output =
           typeof host.rpc.redisCancelHandler === "function"
             ? await host.rpc.redisCancelHandler(input, opts, host)
+            : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "s3Run") {
+        const output =
+          typeof host.rpc.s3RunHandler === "function"
+            ? await host.rpc.s3RunHandler(input, opts, host)
+            : {
+                resultText: "",
+                error: "unexpected s3Run",
+                cancelled: false,
+                timedOut: false,
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "s3Cancel") {
+        host.rpc.s3CancelCalls.push({ input: clone(input), options: clone(opts) || null });
+        const output =
+          typeof host.rpc.s3CancelHandler === "function"
+            ? await host.rpc.s3CancelHandler(input, opts, host)
             : { ok: true };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
@@ -2261,5 +2284,366 @@ test("Redis connect fails closed when the driver or same-machine endpoint is una
     } finally {
       cleanupHost(host);
     }
+  }
+});
+
+function s3Payload(extra = {}) {
+  return {
+    name: "objects",
+    kind: "s3",
+    readOnly: false,
+    s3Endpoint: "",
+    s3Region: "",
+    s3Bucket: "my-bucket",
+    s3AccessKeyId: "AKIAEXAMPLE",
+    s3SecretAccessKey: "s3-secret-key",
+    s3SessionToken: "",
+    s3VirtualHostedStyle: false,
+    ...extra,
+  };
+}
+
+test("saveConnection stores S3 metadata and keychain secrets only", async () => {
+  const host = start();
+  try {
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        s3Endpoint: "https://s3.example.com/",
+        s3Region: "",
+        s3VirtualHostedStyle: true,
+      })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.match(conn.id, /^c-/);
+    assert.equal(conn.kind, "s3");
+    assert.equal(conn.s3Endpoint, "https://s3.example.com");
+    assert.equal(conn.s3Region, "us-east-1");
+    assert.equal(conn.s3Bucket, "my-bucket");
+    assert.equal(conn.s3AccessKeyId, "AKIAEXAMPLE");
+    assert.equal(conn.s3VirtualHostedStyle, true);
+    assert.equal(conn.sshTunnel, "");
+    assert.equal(conn.dbHost, "");
+    assert.equal(conn.dbPort, 0);
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SecretAccessKey"), "s3-secret-key");
+    assert.equal(host.secrets.has("conn." + conn.id + ".s3SessionToken"), false);
+    assert.equal(
+      host.secretCalls.some((c) => c[0] === "set" && c[1] === "conn." + conn.id + ".s3SessionToken"),
+      false
+    );
+    assert.ok(!JSON.stringify(host.latest.connections).includes("s3-secret-key"));
+    assert.ok(!JSON.stringify(host.storeValues.connections).includes("s3-secret-key"));
+    assert.equal(Object.prototype.hasOwnProperty.call(host.storeValues.connections[0], "s3SecretAccessKey"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(host.storeValues.connections[0], "s3SessionToken"), false);
+
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        id: conn.id,
+        name: "objects-edited",
+        s3Region: "ap-east-1",
+        s3Endpoint: "https://s3.example.com/prefix",
+        s3SecretAccessKey: "",
+        s3SessionToken: "session-token-1",
+      })
+    );
+    await waitFor(() => host.latest.connections[0].name === "objects-edited");
+    assert.equal(host.latest.connections[0].s3Region, "ap-east-1");
+    assert.equal(host.latest.connections[0].s3Endpoint, "https://s3.example.com/prefix");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SecretAccessKey"), "s3-secret-key");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SessionToken"), "session-token-1");
+
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        id: conn.id,
+        name: "objects-edited",
+        s3Region: "ap-east-1",
+        s3Endpoint: "https://s3.example.com/prefix",
+        s3Bucket: "other-bucket",
+        s3SecretAccessKey: "",
+        s3SessionToken: "",
+      })
+    );
+    await waitFor(() => host.latest.connections[0].s3Bucket === "other-bucket");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SecretAccessKey"), "s3-secret-key");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SessionToken"), "session-token-1");
+
+    host.latest.request("deleteConnection", { id: conn.id });
+    await waitFor(() => host.latest.connections.length === 0);
+    await waitFor(() => host.secrets.size === 0);
+    assert.equal(host.secrets.has("conn." + conn.id + ".s3SecretAccessKey"), false);
+    assert.equal(host.secrets.has("conn." + conn.id + ".s3SessionToken"), false);
+    assert.ok(host.secretCalls.some((c) => c[0] === "del" && c[1] === "conn." + conn.id + ".s3SecretAccessKey"));
+    assert.ok(host.secretCalls.some((c) => c[0] === "del" && c[1] === "conn." + conn.id + ".s3SessionToken"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 connect probes with s3Run list and never starts a tunnel or CLI", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      redis: true,
+      s3: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    const calls = [];
+    host.rpc.s3RunHandler = (input) => {
+      calls.push(input);
+      return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        s3Endpoint: "https://s3.example.com/",
+        s3Region: "eu-west-1",
+        s3SecretAccessKey: "probe-secret",
+        s3SessionToken: "probe-token",
+        s3VirtualHostedStyle: true,
+      })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    assert.equal(calls.length, 1);
+    const probe = calls[0];
+    assert.match(probe.requestId, /^probe-/);
+    assert.equal(probe.action, "list");
+    assert.equal(probe.maxKeys, 1);
+    assert.equal(probe.timeoutSec, 5);
+    assert.equal(probe.endpoint, "https://s3.example.com");
+    assert.equal(probe.region, "eu-west-1");
+    assert.equal(probe.bucket, "my-bucket");
+    assert.equal(probe.accessKeyId, "AKIAEXAMPLE");
+    assert.equal(probe.secretAccessKey, "probe-secret");
+    assert.equal(probe.sessionToken, "probe-token");
+    assert.equal(probe.virtualHostedStyle, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(probe, "port"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(probe, "op"), false);
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.tunnels.length, 0);
+    assert.equal(host.rpc.calls.some((c) => c.method === "dbRun" || c.method === "redisRun"), false);
+
+    host.latest.request("saveConnection", s3Payload({ name: "aws-default", s3Region: "", s3SessionToken: "" }));
+    await waitFor(() => host.latest.connections.length === 2);
+    const aws = host.latest.connections.find((c) => c.name === "aws-default");
+    host.latest.request("connect", { id: aws.id });
+    await waitFor(() => host.latest.connections.find((c) => c.id === aws.id).status === "connected");
+    const awsProbe = calls[calls.length - 1];
+    assert.equal(awsProbe.endpoint, "");
+    assert.equal(awsProbe.region, "us-east-1");
+    assert.equal(awsProbe.sessionToken, "");
+    assert.equal(awsProbe.virtualHostedStyle, false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 save and connect are refused when the OS keychain is unavailable", async () => {
+  const host = start();
+  try {
+    host.secretsAvailable = false;
+    host.latest.request("saveConnection", s3Payload({ name: "s3-no-keychain" }));
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /系统凭据库/);
+    assert.equal(host.latest.connections.length, 0);
+
+    host.secretsAvailable = true;
+    host.latest.request("saveConnection", s3Payload({ name: "s3-connect-no-keychain" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.secretsAvailable = false;
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === conn.id);
+      return c && c.status === "error";
+    });
+    assert.match(host.latest.connections.find((x) => x.id === conn.id).error, /系统凭据库/);
+    assert.equal(host.rpc.calls.some((c) => c.method === "s3Run"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 connect reports a missing stored Secret Access Key", async () => {
+  const host = start({
+    driverStatusResponse: {
+      builtin: false,
+      mysql: false,
+      postgres: false,
+      redis: false,
+      s3: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    host.latest.request("saveConnection", s3Payload({ name: "s3-missing-secret" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.secrets.delete("conn." + conn.id + ".s3SecretAccessKey");
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === conn.id);
+      return c && c.status === "error";
+    });
+    const error = host.latest.connections.find((x) => x.id === conn.id).error;
+    assert.match(error, /系统凭据库/);
+    assert.match(error, /S3 Secret Access Key/);
+    assert.equal(host.rpc.calls.some((c) => c.method === "s3Run"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 connect fails closed when the driver or same-machine endpoint is unavailable", async () => {
+  const baseDriver = {
+    builtin: true,
+    mysql: true,
+    postgres: true,
+    redis: true,
+    s3: true,
+    runtime: "bun",
+    version: "1.4.4",
+  };
+  const scenarios = [
+    {
+      name: "not same machine",
+      options: {
+        serverEndpoint: { sameMachine: false },
+        driverStatusResponse: baseDriver,
+      },
+    },
+    {
+      name: "missing Servers service",
+      options: {
+        noServers: true,
+        driverStatusResponse: baseDriver,
+      },
+    },
+    {
+      name: "missing Bun.S3Client",
+      options: {
+        driverStatusResponse: { ...baseDriver, s3: false },
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const host = start({ platform: "windows", ...scenario.options });
+    try {
+      host.latest.request("saveConnection", s3Payload({ name: "s3-" + scenario.name }));
+      await waitFor(() => host.latest.connections.length === 1);
+      const conn = host.latest.connections[0];
+      host.latest.request("connect", { id: conn.id });
+      await waitFor(() => {
+        const c = host.latest.connections.find((x) => x.id === conn.id);
+        return c && c.status === "error";
+      });
+      assert.match(
+        host.latest.connections.find((x) => x.id === conn.id).error,
+        /内置 S3 驱动不可用/,
+        scenario.name
+      );
+      assert.equal(host.rpc.calls.some((c) => c.method === "s3Run"), false, scenario.name);
+    } finally {
+      cleanupHost(host);
+    }
+  }
+});
+
+test("disconnecting or unloading cancels a hanging S3 probe", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: false,
+      mysql: false,
+      postgres: false,
+      redis: false,
+      s3: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    const pending = new Map();
+    host.rpc.s3RunHandler = (input) =>
+      new Promise((resolve) => {
+        pending.set(input.requestId, resolve);
+      });
+    host.rpc.s3CancelHandler = (input) => {
+      const resolve = pending.get(input.requestId);
+      if (resolve) {
+        pending.delete(input.requestId);
+        resolve({ resultText: "", error: "", cancelled: true, timedOut: false });
+      }
+      return { ok: true };
+    };
+    host.latest.request("saveConnection", s3Payload({ name: "s3-probe" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => pending.size === 1);
+    const probeRequestId = Array.from(pending.keys())[0];
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => host.rpc.s3CancelCalls.length === 1);
+    assert.equal(host.rpc.s3CancelCalls[0].input.requestId, probeRequestId);
+    await waitFor(() => host.latest.connections.find((c) => c.id === conn.id).status === "disconnected");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.latest.connections.find((c) => c.id === conn.id).status, "disconnected");
+
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => pending.size === 1);
+    const secondRequestId = Array.from(pending.keys())[0];
+    host.dispose();
+    await waitFor(() => host.rpc.s3CancelCalls.length === 2);
+    assert.equal(host.rpc.s3CancelCalls[1].input.requestId, secondRequestId);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("a failed S3 secret write while editing restores both S3 secrets", async () => {
+  const host = start();
+  try {
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        name: "s3-rollback",
+        s3SecretAccessKey: "old-secret",
+        s3SessionToken: "old-session",
+        s3Region: "us-west-2",
+      })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.secretsShouldFail = (secretKey) => secretKey === "conn." + conn.id + ".s3SessionToken";
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        id: conn.id,
+        name: "s3-rollback-edited",
+        s3SecretAccessKey: "new-secret",
+        s3SessionToken: "new-session",
+        s3Region: "us-west-2",
+      })
+    );
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    const still = host.latest.connections[0];
+    assert.equal(still.name, "s3-rollback");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SecretAccessKey"), "old-secret");
+    assert.equal(host.secrets.get("conn." + conn.id + ".s3SessionToken"), "old-session");
+    assert.equal(host.secrets.has("conn." + conn.id + ".dbPassword"), false);
+  } finally {
+    cleanupHost(host);
   }
 });
