@@ -15,6 +15,7 @@ import {
 } from "./lib/parse.js";
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
+import { createSshDriver, redactSshError } from "./lib/ssh-driver.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const DEFAULT_SSH_TRANSFER_TIMEOUT_SEC = 300;
@@ -41,6 +42,21 @@ const MAX_S3_LIST_KEYS = 200;
 const MAX_S3_READ_BYTES = 64 * 1024;
 const DEFAULT_S3_REGION = "us-east-1";
 const S3_ACTIONS = new Set(["list", "stat", "read", "write", "delete", "presign"]);
+const MAX_SSH_SECRET_CHARS = 64 * 1024;
+const MAX_SSH_KNOWN_HOSTS_CHARS = 512 * 1024;
+const MAX_SSH_COMMAND_CHARS = 64 * 1024;
+const MAX_SSH_PATH_CHARS = 4096;
+const SSH_SESSION_PROPERTIES = {
+  requestId: { type: "string" },
+  host: { type: "string" },
+  port: { type: "integer" },
+  username: { type: "string" },
+  password: { type: "string" },
+  privateKey: { type: "string" },
+  passphrase: { type: "string" },
+  knownHosts: { type: "string" },
+  timeoutSec: { type: "integer" },
+};
 const S3_RUN_INPUT_FIELDS = new Set([
   "requestId",
   "action",
@@ -137,10 +153,11 @@ export const rpcDefinition = {
           postgres: { type: "boolean" },
           redis: { type: "boolean" },
           s3: { type: "boolean" },
+          ssh: { type: "boolean" },
           runtime: { type: "string" },
           version: { type: "string" },
         },
-        required: ["builtin", "mysql", "postgres", "redis", "s3", "runtime", "version"],
+        required: ["builtin", "mysql", "postgres", "redis", "s3", "ssh", "runtime", "version"],
         additionalProperties: false,
       },
     },
@@ -317,6 +334,171 @@ export const rpcDefinition = {
           ok: { type: "boolean" },
         },
         required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    sshProbe: {
+      input: {
+        type: "object",
+        properties: { ...SSH_SESSION_PROPERTIES },
+        required: ["requestId", "host", "port", "username", "timeoutSec"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+          hostKeyLine: { type: "string" },
+        },
+        required: ["ok", "error", "cancelled", "timedOut", "hostKeyLine"],
+        additionalProperties: false,
+      },
+    },
+    sshExec: {
+      input: {
+        type: "object",
+        properties: {
+          ...SSH_SESSION_PROPERTIES,
+          command: { type: "string" },
+        },
+        required: ["requestId", "host", "port", "username", "command", "timeoutSec"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          stdout: { type: "string" },
+          stderr: { type: "string" },
+          exitCode: { type: "integer" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+          hostKeyLine: { type: "string" },
+        },
+        required: ["stdout", "stderr", "error", "cancelled", "timedOut", "hostKeyLine"],
+        additionalProperties: false,
+      },
+    },
+    sshTransfer: {
+      input: {
+        type: "object",
+        properties: {
+          ...SSH_SESSION_PROPERTIES,
+          direction: { type: "string" },
+          localPath: { type: "string" },
+          remotePath: { type: "string" },
+        },
+        required: [
+          "requestId",
+          "host",
+          "port",
+          "username",
+          "direction",
+          "localPath",
+          "remotePath",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+          hostKeyLine: { type: "string" },
+        },
+        required: ["error", "cancelled", "timedOut", "hostKeyLine"],
+        additionalProperties: false,
+      },
+    },
+    sshCancel: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+        },
+        required: ["requestId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    sshTunnelStart: {
+      input: {
+        type: "object",
+        properties: {
+          ...SSH_SESSION_PROPERTIES,
+          targetHost: { type: "string" },
+          targetPort: { type: "integer" },
+        },
+        required: [
+          "requestId",
+          "host",
+          "port",
+          "username",
+          "targetHost",
+          "targetPort",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          tunnelId: { type: "string" },
+          port: { type: "integer" },
+          error: { type: "string" },
+          hostKeyLine: { type: "string" },
+        },
+        required: ["ok", "tunnelId", "port", "error", "hostKeyLine"],
+        additionalProperties: false,
+      },
+    },
+    sshTunnelStop: {
+      input: {
+        type: "object",
+        properties: {
+          tunnelId: { type: "string" },
+        },
+        required: ["tunnelId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    sshTunnelStatus: {
+      input: {
+        type: "object",
+        properties: {
+          tunnelId: { type: "string" },
+        },
+        required: ["tunnelId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          status: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["status", "error"],
         additionalProperties: false,
       },
     },
@@ -914,6 +1096,118 @@ function validateTransferTimeout(value, fallback) {
   return { ok: true, value };
 }
 
+function validateSshHostValue(value, field) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || text.length > 255) return `${field} 不能为空且不能超过 255 个字符`;
+  if (/[\s\x00-\x1f\x7f]/.test(text) || text.startsWith("-")) {
+    return `${field} 不能包含空白、控制字符或以 - 开头`;
+  }
+  return "";
+}
+
+function validateSshSessionInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+  if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
+    return { ok: false, error: "requestId 不能为空且不能超过 128 个字符" };
+  }
+  const hostError = validateSshHostValue(data.host, "host");
+  if (hostError) return { ok: false, error: hostError };
+  if (!Number.isInteger(data.port) || data.port < 1 || data.port > 65535) {
+    return { ok: false, error: "port 必须是 1..65535 的整数" };
+  }
+  const username = typeof data.username === "string" ? data.username.trim() : "";
+  if (!username || username.length > MAX_DB_IDENT_CHARS) {
+    return { ok: false, error: "username 不能为空且不能超过 128 个字符" };
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(username) || username.startsWith("-")) {
+    return { ok: false, error: "username 不能包含空白、控制字符或以 - 开头" };
+  }
+  const password = typeof data.password === "string" ? data.password : "";
+  const privateKey = typeof data.privateKey === "string" ? data.privateKey : "";
+  const passphrase = typeof data.passphrase === "string" ? data.passphrase : "";
+  const knownHosts = typeof data.knownHosts === "string" ? data.knownHosts : "";
+  if (password.length > MAX_SSH_SECRET_CHARS || privateKey.length > MAX_SSH_SECRET_CHARS || passphrase.length > MAX_SSH_SECRET_CHARS) {
+    return { ok: false, error: `SSH 凭据不能超过 ${MAX_SSH_SECRET_CHARS} 个字符` };
+  }
+  if (knownHosts.length > MAX_SSH_KNOWN_HOSTS_CHARS) {
+    return { ok: false, error: `knownHosts 不能超过 ${MAX_SSH_KNOWN_HOSTS_CHARS} 个字符` };
+  }
+  if (!password && !privateKey) {
+    return { ok: false, error: "password 或 privateKey 必须提供" };
+  }
+  if (!Number.isInteger(data.timeoutSec) || data.timeoutSec < 1 || data.timeoutSec > MAX_SSH_TIMEOUT_SEC) {
+    return { ok: false, error: `timeoutSec 必须是 1..${MAX_SSH_TIMEOUT_SEC} 的整数` };
+  }
+  return {
+    ok: true,
+    value: {
+      requestId,
+      host: data.host.trim(),
+      port: data.port,
+      username,
+      password,
+      privateKey,
+      passphrase,
+      knownHosts,
+      timeoutSec: data.timeoutSec,
+    },
+    secrets: { password, privateKey, passphrase },
+  };
+}
+
+function validateSshCommandInput(data, session) {
+  const command = typeof data.command === "string" ? data.command : "";
+  if (!command.trim()) return { ok: false, error: "command 不能为空" };
+  if (command.length > MAX_SSH_COMMAND_CHARS) {
+    return { ok: false, error: `command 不能超过 ${MAX_SSH_COMMAND_CHARS} 个字符` };
+  }
+  if (command.includes("\x00")) return { ok: false, error: "command 不能包含 NUL 字符" };
+  return { ok: true, value: { ...session.value, command } };
+}
+
+function validateSshTransferInput(data, session) {
+  const direction = typeof data.direction === "string" ? data.direction : "";
+  if (direction !== "upload" && direction !== "download") {
+    return { ok: false, error: "direction 必须是 upload 或 download" };
+  }
+  for (const field of ["localPath", "remotePath"]) {
+    const value = typeof data[field] === "string" ? data[field] : "";
+    if (!value.trim()) return { ok: false, error: `${field} 不能为空` };
+    if (value.length > MAX_SSH_PATH_CHARS) {
+      return { ok: false, error: `${field} 不能超过 ${MAX_SSH_PATH_CHARS} 个字符` };
+    }
+    if (/[\x00-\x1f\x7f]/.test(value)) {
+      return { ok: false, error: `${field} 不能包含控制字符` };
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      ...session.value,
+      direction,
+      localPath: data.localPath,
+      remotePath: data.remotePath,
+    },
+  };
+}
+
+function validateSshTunnelInput(data, session) {
+  const targetHostError = validateSshHostValue(data.targetHost, "targetHost");
+  if (targetHostError) return { ok: false, error: targetHostError };
+  if (!Number.isInteger(data.targetPort) || data.targetPort < 1 || data.targetPort > 65535) {
+    return { ok: false, error: "targetPort 必须是 1..65535 的整数" };
+  }
+  return {
+    ok: true,
+    value: {
+      ...session.value,
+      targetHost: data.targetHost.trim(),
+      targetPort: data.targetPort,
+    },
+  };
+}
+
 function formatDbOutcome(outcome, { sql, maxRows }) {
   const o = outcome || {};
   if (o.error) return `error: ${o.error}`;
@@ -1074,6 +1368,7 @@ export async function createRemoteOps(ctx, options = {}) {
   const dbDriver = options.dbDriver || createDbDriver();
   const redisDriver = options.redisDriver || createRedisDriver();
   const s3Driver = options.s3Driver || createS3Driver();
+  const sshDriver = options.sshDriver || createSshDriver();
   const jobProgress = new Map();
   let rpcRegistration = null;
   let toolRegistration = null;
@@ -1165,7 +1460,7 @@ export async function createRemoteOps(ctx, options = {}) {
       return { ok };
     },
     async driverStatus() {
-      return dbDriver.status();
+      return { ...dbDriver.status(), ssh: true };
     },
     async dbRun(input) {
       const validation = validateDbRunInput(input);
@@ -1297,6 +1592,214 @@ export async function createRemoteOps(ctx, options = {}) {
         return { ok: s3Driver.cancelAction(requestId) === true };
       } catch {
         return { ok: false };
+      }
+    },
+    async sshProbe(input) {
+      const session = validateSshSessionInput(input);
+      if (!session.ok) {
+        return {
+          ok: false,
+          error: "参数无效：" + session.error,
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+      try {
+        const r = await sshDriver.probe(session.value);
+        const rawError = r && typeof r.error === "string" ? r.error : "";
+        return {
+          ok: r && r.ok === true,
+          error: rawError ? redactSshError(rawError, session.secrets) : "",
+          cancelled: r && r.cancelled === true,
+          timedOut: r && r.timedOut === true,
+          hostKeyLine: r && typeof r.hostKeyLine === "string" ? r.hostKeyLine : "",
+        };
+      } catch (e) {
+        return {
+          ok: false,
+          error: redactSshError(
+            "SSH 连接探测失败：" + (e && e.message ? e.message : String(e)),
+            session.secrets
+          ),
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+    },
+    async sshExec(input) {
+      const session = validateSshSessionInput(input);
+      if (!session.ok) {
+        return {
+          stdout: "",
+          stderr: "",
+          error: "参数无效：" + session.error,
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+      const command = validateSshCommandInput(
+        input && typeof input === "object" ? input : {},
+        session
+      );
+      if (!command.ok) {
+        return {
+          stdout: "",
+          stderr: "",
+          error: "参数无效：" + command.error,
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+      try {
+        const r = await sshDriver.exec(command.value);
+        const output = {
+          stdout: r && typeof r.stdout === "string" ? r.stdout : "",
+          stderr: r && typeof r.stderr === "string" ? r.stderr : "",
+          error: redactSshError(r && r.error ? r.error : "", session.secrets),
+          cancelled: r && r.cancelled === true,
+          timedOut: r && r.timedOut === true,
+          hostKeyLine: r && typeof r.hostKeyLine === "string" ? r.hostKeyLine : "",
+        };
+        if (Number.isInteger(r && r.exitCode)) output.exitCode = r.exitCode;
+        return output;
+      } catch (e) {
+        return {
+          stdout: "",
+          stderr: "",
+          error: redactSshError(
+            "SSH 命令执行失败：" + (e && e.message ? e.message : String(e)),
+            session.secrets
+          ),
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+    },
+    async sshTransfer(input) {
+      const session = validateSshSessionInput(input);
+      if (!session.ok) {
+        return {
+          error: "参数无效：" + session.error,
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+      const transfer = validateSshTransferInput(
+        input && typeof input === "object" ? input : {},
+        session
+      );
+      if (!transfer.ok) {
+        return {
+          error: "参数无效：" + transfer.error,
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+      try {
+        const r = await sshDriver.transfer(transfer.value);
+        return {
+          error: redactSshError(r && r.error ? r.error : "", session.secrets),
+          cancelled: r && r.cancelled === true,
+          timedOut: r && r.timedOut === true,
+          hostKeyLine: r && typeof r.hostKeyLine === "string" ? r.hostKeyLine : "",
+        };
+      } catch (e) {
+        return {
+          error: redactSshError(
+            "SSH 文件传输失败：" + (e && e.message ? e.message : String(e)),
+            session.secrets
+          ),
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
+        };
+      }
+    },
+    async sshCancel(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) return { ok: false };
+      try {
+        return { ok: sshDriver.cancelAction(requestId) === true };
+      } catch {
+        return { ok: false };
+      }
+    },
+    async sshTunnelStart(input) {
+      const session = validateSshSessionInput(input);
+      if (!session.ok) {
+        return {
+          ok: false,
+          tunnelId: "",
+          port: 0,
+          error: "参数无效：" + session.error,
+          hostKeyLine: "",
+        };
+      }
+      const tunnel = validateSshTunnelInput(
+        input && typeof input === "object" ? input : {},
+        session
+      );
+      if (!tunnel.ok) {
+        return {
+          ok: false,
+          tunnelId: "",
+          port: 0,
+          error: "参数无效：" + tunnel.error,
+          hostKeyLine: "",
+        };
+      }
+      try {
+        const r = await sshDriver.tunnelStart(tunnel.value);
+        return {
+          ok: r && r.ok === true,
+          tunnelId: r && typeof r.tunnelId === "string" ? r.tunnelId : "",
+          port: r && Number.isInteger(r.port) ? r.port : 0,
+          error: redactSshError(r && r.error ? r.error : "", session.secrets),
+          hostKeyLine: r && typeof r.hostKeyLine === "string" ? r.hostKeyLine : "",
+        };
+      } catch (e) {
+        return {
+          ok: false,
+          tunnelId: "",
+          port: 0,
+          error: redactSshError(
+            "SSH 隧道启动失败：" + (e && e.message ? e.message : String(e)),
+            session.secrets
+          ),
+          hostKeyLine: "",
+        };
+      }
+    },
+    async sshTunnelStop(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const tunnelId = typeof data.tunnelId === "string" ? data.tunnelId.trim() : "";
+      if (!tunnelId) return { ok: false };
+      try {
+        return { ok: sshDriver.tunnelStop(tunnelId) === true };
+      } catch {
+        return { ok: false };
+      }
+    },
+    async sshTunnelStatus(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const tunnelId = typeof data.tunnelId === "string" ? data.tunnelId.trim() : "";
+      if (!tunnelId) return { status: "closed", error: "" };
+      try {
+        const r = sshDriver.tunnelStatus(tunnelId);
+        return {
+          status: r && typeof r.status === "string" ? r.status : "closed",
+          error: r && typeof r.error === "string" ? r.error : "",
+        };
+      } catch {
+        return { status: "closed", error: "" };
       }
     },
   };
@@ -1938,6 +2441,11 @@ export async function createRemoteOps(ctx, options = {}) {
       s3Driver.cancelAll();
     } catch {
       // Best-effort cancellation of in-flight S3 operations.
+    }
+    try {
+      sshDriver.cancelAll();
+    } catch {
+      // Best-effort cancellation of in-flight SSH operations and tunnels.
     }
     try {
       if (rpcRegistration && typeof rpcRegistration.dispose === "function") {

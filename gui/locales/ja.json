@@ -252,5 +252,7 @@
   "fields.remotePath": "リモートパス",
   "validation.path.control": "{{label}}に制御文字は使用できません",
   "validation.path.required": "{{label}}は必須です",
-  "validation.path.tooLong": "{{label}}は 4096 文字以内である必要があります"
+  "validation.path.tooLong": "{{label}}は 4096 文字以内である必要があります",
+  "errors.sshDriverUnavailable": "内蔵 SSH ドライバーが利用できません：この OpenCode server は ssh2 をサポートしていないか、ローカル server ではありません。",
+  "errors.sshProbeCancelled": "SSH 接続プローブがキャンセルされました"
 }

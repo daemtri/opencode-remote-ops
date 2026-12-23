@@ -252,5 +252,7 @@
   "fields.remotePath": "遠端路徑",
   "validation.path.control": "{{label}}不能包含控制字元",
   "validation.path.required": "{{label}}必填",
-  "validation.path.tooLong": "{{label}}不能超過 4096 個字元"
+  "validation.path.tooLong": "{{label}}不能超過 4096 個字元",
+  "errors.sshDriverUnavailable": "內建 SSH 驅動程式不可用：目前 OpenCode server 不支援 ssh2 或不是本機 server。",
+  "errors.sshProbeCancelled": "SSH 連線探測已取消"
 }

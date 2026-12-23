@@ -11,7 +11,7 @@
 - **통합 연결 관리**: SSH, MySQL, PostgreSQL, Redis, S3 연결을 연결 관리 대화상자에 모아 저장하고, 연결 수가 표시되는 프로토콜 드롭다운으로 필터링합니다. 읽기 전용 연결과 자동 연결을 지원합니다.
 - **다국어 인터페이스**: UI 문구는 OpenCode의 언어 설정을 따르며 중국어 간체, 중국어 번체, English, 日本語, 한국어, Deutsch, Español, Français를 기본 제공합니다. 그 외 언어는 영어로 대체되며, 언어를 변경하면 패널과 대화상자가 실시간으로 갱신됩니다.
 - **AI 도구 통합**: SSH 실행, SSH 파일 업로드/다운로드, SQL 쿼리, 스키마 조회, Redis 명령, S3 객체 작업을 아우르는 13개 도구를 제공합니다.
-- **타사 런타임 의존성 없음**: server 영역은 OpenCode Desktop에 내장된 Bun 런타임의 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`를 사용하므로 데이터베이스 클라이언트, Redis 클라이언트, AWS CLI를 설치할 필요가 없습니다.
+- **내장 드라이버**: server 영역은 OpenCode Desktop에 내장된 Bun 런타임의 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`를 사용하며 SSH / SFTP / SSH 터널에는 `ssh2`를 사용합니다(로컬 `ssh`/`scp` 미사용). 데이터베이스 클라이언트, Redis 클라이언트, AWS CLI, OpenSSH를 설치할 필요가 없습니다.
 - **자격 증명 보안**: 개인 키, 비밀번호, S3 Secret Access Key / Session Token은 OS 키체인에만 저장되며 Store, 로그, 감사 기록, 도구 결과에 기록되지 않습니다.
 - **쓰기 작업 확인**: 쓰기 명령, 쓰기 SQL, Redis 쓰기/민감 명령, S3 쓰기 및 삭제는 기본적으로 사람의 확인을 거칩니다. 읽기 전용 연결은 쓰기 작업을 즉시 거부합니다.
 - **실시간 작업 스트림 및 감사**: 오른쪽 패널에 작업 상태, 소요 시간, 출력이 표시됩니다. 연결별/쓰기만 필터링을 지원하며 감사 기록은 마스킹되어 최근 500개까지 보관됩니다.
@@ -23,8 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | 읽기 전용 | 저장된 연결의 안전한 메타데이터를 나열해 AI가 `connectionId`를 얻도록 합니다. |
 | `ssh_exec` | 읽기/쓰기 | SSH 연결에서 명령을 실행합니다. 쓰기 명령은 확인이 필요합니다. `timeoutSec` 1..3600. |
-| `ssh_upload` | 쓰기(확인 필요) | 로컬 단일 파일을 SSH 원격 경로로 업로드합니다(시스템 OpenSSH `scp`). 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서는 거부됩니다. `timeoutSec` 1..3600, 기본값 300. |
-| `ssh_download` | 읽기(로컬에 쓰기, 확인 필요) | SSH 원격 단일 파일을 로컬 경로로 다운로드합니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서도 허용되지만 여전히 확인이 필요합니다. `timeoutSec` 1..3600, 기본값 300. |
+| `ssh_upload` | 쓰기(확인 필요) | 내장 `ssh2` SFTP로 로컬 단일 파일을 SSH 원격 경로로 업로드합니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서는 거부됩니다. `timeoutSec` 1..3600, 기본값 300. |
+| `ssh_download` | 읽기(로컬에 쓰기, 확인 필요) | 내장 `ssh2` SFTP로 SSH 원격 단일 파일을 로컬 경로로 다운로드합니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서도 허용되지만 여전히 확인이 필요합니다. `timeoutSec` 1..3600, 기본값 300. |
 | `db_query` | 읽기/쓰기 | MySQL / PostgreSQL 연결에서 SQL을 실행합니다. 쓰기 SQL은 확인이 필요합니다. `maxRows` 1..200. |
 | `db_schema` | 읽기 전용 | MySQL / PostgreSQL의 테이블 목록 또는 테이블 컬럼을 조회합니다. |
 | `redis_command` | 읽기/쓰기 | 단일 Redis 명령을 실행하며 `args`는 명령 이름과 인수 배열입니다. 허용 목록의 읽기 전용 명령은 확인 없이 실행되고 나머지는 확인이 필요합니다. 구독/블로킹/트랜잭션 명령은 거부됩니다. |
@@ -38,7 +38,7 @@
 ## 환경 요구 사항
 
 - **OpenCode Desktop 2.6.x**(플러그인 계약 `1.22`, 2.6.7에서 검증됨).
-- **OpenSSH `ssh` / `scp`**: SSH 실행, 파일 업로드/다운로드 및 MySQL/PostgreSQL/Redis의 SSH 터널에 필요합니다. Windows에서는 시스템 내장 OpenSSH를 사용할 수 있습니다.
+- **SSH / SFTP / SSH 터널**: 내장 `ssh2` 드라이버가 처리하며 시스템 `ssh`/`scp`에 의존하지 않고 OpenSSH를 설치할 필요가 없습니다.
 - **MySQL / PostgreSQL / Redis / S3**: `mysql.exe`, `psql`, `redis-cli`, `aws`, `mc`를 설치할 필요가 없으며 OpenCode server에 내장된 Bun 런타임이 구동합니다.
 - 개발 및 테스트에만 **Node.js >= 20**이 필요합니다.
 
@@ -71,6 +71,8 @@ opencode plugin add opencode-remote-ops@latest
 # macOS / Linux / Git Bash
 mkdir -p ~/.config/opencode/plugins
 git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+cd ~/.config/opencode/plugins/opencode-remote-ops
+npm install --omit=dev
 ```
 
 ```powershell
@@ -78,9 +80,11 @@ git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/
 $dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
 New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
 git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+Set-Location $dir
+npm install --omit=dev
 ```
 
-설치 또는 업데이트 후:
+설치 또는 업데이트 후(로컬 클론은 업데이트 후 `npm install --omit=dev`를 다시 실행):
 
 1. OpenCode Desktop을 재시작하거나 **설정 → 확장 → 플러그인**에서 **다시 로드**를 클릭해 플러그인을 다시 탐색합니다.
 2. "플러그인 Remote Ops를 활성화할까요?" 권한 확인이 표시되면 **활성화**를 클릭합니다.
@@ -138,18 +142,19 @@ AI는 먼저 `remote_list_connections`를 호출해 `connectionId`를 얻은 다
 ## 보안 모델
 
 - **자격 증명은 OS 키체인에만 저장**됩니다(Windows Credential Manager / macOS Keychain / Linux Secret Service). Store에는 비민감 연결 메타데이터(id, 이름, 유형, 읽기 전용 표시, 대상, `sshTunnel`, Redis/S3 비민감 필드 등), 감사 기록, 설정만 저장됩니다.
-- **AI는 자격 증명에 접근하지 않습니다**: 내장 드라이버가 프로브/작업을 실행할 때 GUI는 로컬 RPC `dbRun` / `redisRun` / `s3Run`을 통해 이번 작업의 비밀번호나 S3 키를 일시적으로 전달합니다. 쿼리가 끝나거나 시간 초과/취소되면 해제되며 디스크, 로그, 감사 기록에 남지 않고 오류 메시지는 마스킹됩니다.
+- **AI는 자격 증명에 접근하지 않습니다**: 내장 드라이버가 프로브/작업을 실행할 때 GUI는 로컬 RPC `dbRun` / `redisRun` / `s3Run` / `ssh*`를 통해 이번 작업의 비밀번호, 개인 키 또는 S3 키를 일시적으로 전달합니다. 쿼리가 끝나거나 시간 초과/취소되면 해제되며 디스크, 로그, 감사 기록에 남지 않고 오류 메시지는 마스킹됩니다.
 - **같은 머신 검증**: 내장 드라이버는 `Servers.Endpoint().sameMachine === true`일 때만 활성화됩니다. 확인할 수 없거나 다른 머신이면 fail-closed 오류를 내고 시스템 클라이언트로 폴백하지 않습니다.
 - **자동 연결**: AI가 어떤 연결을 처음 사용할 때 자동으로 연결됩니다. 쓰기 작업은 여전히 먼저 확인이 필요합니다. 연결 실패 시 마스킹된 오류가 표시되고 다음 AI 작업에서 자동으로 재시도합니다.
 - **쓰기 확인 및 읽기 전용**: `classifyCommand` / `classifySql` / `classifyRedisCommand`는 알 수 없는 작업을 보수적으로 쓰기/민감 작업으로 간주합니다. `s3_write`/`s3_delete`는 항상 확인이 필요합니다. 읽기 전용 분류는 확인 정책일 뿐 샌드박스가 아니므로 최소 권한 계정을 사용하세요.
 - **Redis**: 허용 목록의 읽기 전용 명령은 확인 없이 실행되고 나머지는 확인이 필요합니다. 구독/블로킹/트랜잭션 제어 명령은 거부됩니다. 비밀번호는 비워 둘 수 있습니다.
 - **S3**: Secret Access Key / Session Token은 키체인에 저장할 수 있습니다. S3 자격 증명 패턴 및 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`은 요약/감사 기록에서 마스킹됩니다. `s3_presign`이 반환한 미리 서명된 URL은 요청한 그대로 표시되지만 감사 요약에서는 여전히 마스킹됩니다. S3 클라이언트는 연결 옵션을 명시적으로 전달하며 `S3_*` / `AWS_*` 환경 변수나 cwd `.env`를 읽지 않습니다.
-- **SSH**: `StrictHostKeyChecking=accept-new`와 플러그인 데이터 디렉터리의 `known_hosts`를 사용합니다. 임시 개인 키 파일은 사용 후 삭제하며 비밀번호/패스프레이즈는 Askpass 서비스가 응답합니다.
-- **SSH 파일 전송**: 시스템 OpenSSH `scp`를 사용합니다. 업로드는 원격에 쓰므로 확인이 필요하고 읽기 전용 연결에서는 거부됩니다. 다운로드는 원격을 읽고 로컬에 쓰므로 확인이 필요하지만 읽기 전용 연결에서도 허용됩니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 확인 대화상자에 전체 로컬/원격 경로가 표시됩니다. 단일 파일만 지원합니다.
+- **SSH**: 연결 정보와 이번 작업의 자격 증명은 로컬 RPC를 통해 server 측 내장 `ssh2` 드라이버로 일시 전달됩니다(같은 머신 server만). 호스트 키는 플러그인 데이터 디렉터리의 `known_hosts`로 검증하며, 알 수 없는 호스트는 accept-new로 기록합니다. 임시 개인 키 파일을 만들지 않고 시스템 OpenSSH를 호출하지 않습니다.
+- **SSH 파일 전송**: 내장 `ssh2` SFTP를 사용합니다(로컬 `scp` 미사용). 업로드는 원격에 쓰므로 확인이 필요하고 읽기 전용 연결에서는 거부됩니다. 다운로드는 원격을 읽고 로컬에 쓰므로 확인이 필요하지만 읽기 전용 연결에서도 허용됩니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 확인 대화상자에 전체 로컬/원격 경로가 표시됩니다. 단일 파일만 지원합니다.
 - **감사 마스킹**: 일반적인 비밀번호/토큰/URL 자격 증명, 개인 키 블록, SQL `IDENTIFIED BY`, Redis 인증 인수, AWS/S3 자격 증명 및 미리 서명된 URL 쿼리 서명을 포함합니다.
 
 ## 알려진 제한 사항
 
+- **SSH**: 내장 `ssh2` 드라이버는 `~/.ssh/config`를 읽지 않으며 ssh-agent, ProxyJump 또는 하드웨어 키를 지원하지 않습니다. 파일 전송은 단일 파일 SFTP만 지원합니다.
 - **Redis**: Bun 네이티브 `Bun.RedisClient`에 의존하며 Redis 7.2+가 필요합니다. Sentinel, Cluster, TLS 설정 항목, 게시/구독/블로킹 대기열 소비, 트랜잭션 조정을 지원하지 않으며 단일 명령만 지원합니다.
 - **S3**: Bucket 생성/삭제, 교차 Bucket 작업, 멀티파트 대용량 업로드, 바이너리 쓰기, 객체 복사/이동, 버전 관리/ACL/태그/SSE, 사용자 지정 TLS CA, SSH 터널을 제공하지 않습니다. `s3_read`는 기본 최대 64KB, `s3_write`는 최대 256K자, `s3_presign`은 GET/HEAD만 지원합니다. Bun `S3Client`에는 종료/중단 API가 없어 시간 초과/취소 후에도 기저 HTTP 요청이 서버 측에서 계속 완료될 수 있습니다.
 - **MySQL**: 원격 MySQL 8에 TLS 없이 직접 연결할 때 기본 `caching_sha2_password`를 사용하면 RSA 공개 키 대체 공격을 피하기 위해 `allowPublicKeyRetrieval`을 의도적으로 비활성화하므로 인증이 실패할 수 있습니다. SSH 터널이나 `mysql_native_password` 계정을 사용하세요. 현재 TLS CA UI는 제공되지 않습니다.
@@ -168,17 +173,18 @@ src/
     db-driver.js        Bun.SQL 내장 드라이버(MySQL/PostgreSQL)
     redis-driver.js     Bun.RedisClient 내장 드라이버
     s3-driver.js        Bun.S3Client 내장 드라이버
+    ssh-driver.js       ssh2 내장 드라이버(SSH 실행/SFTP/터널)
     parse.js            결과 포맷팅 및 잘라내기
     jobs.js             작업 큐
     schema-sql.js       스키마 SQL 구성
     secrets.js          개인 키 분할
 gui/
-  plugin.toml           GUI manifest(contract 1.22, capabilities: process/secrets/server-rpc)
-  app.js                app 영역: 연결/터널/Askpass/자격 증명/감사/RPC 폴링/내장 드라이버
+  plugin.toml           GUI manifest(contract 1.22, capabilities: secrets/server-rpc)
+  app.js                app 영역: 연결/터널/자격 증명/감사/RPC 폴링/내장 드라이버
   init.js               window 영역: 패널, 연결 관리, 설정, 확인 대화상자
   locales/              zh / zht / en / ja / ko / de / es / fr UI 문자열(OpenCode 언어 설정을 따름)
   lib/                  GUI CJS 순수 로직(secrets/redact/audit/commands/schema/parse/messages)
-test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 243개, 파일 18개)
+test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 252개, 파일 19개)
 test-support/           테스트 보조(I18n 모의)
 docs/                   설계 사양 및 구현 계획
 ```
@@ -191,11 +197,12 @@ npm test
 node --test
 ```
 
-테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. 현재 `243/243` 테스트가 통과합니다.
+테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 및 ssh2 호스트 키/실행/SFTP/터널 드라이버 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. 현재 `252/252` 테스트가 통과합니다.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
+node --check src/lib/ssh-driver.js
 node --check gui/app.js
 node --check gui/init.js
 ```
@@ -205,17 +212,19 @@ node --check gui/init.js
 GUI와 server 영역은 `remoteops` RPC로 통신합니다:
 
 - `poll` / `finish`: 작업 청구 및 결과 보고
-- `driverStatus`: 내장 드라이버 지원 여부 감지(`mysql`/`postgres`/`redis`/`s3`)
+- `driverStatus`: 내장 드라이버 지원 여부 감지(`mysql`/`postgres`/`redis`/`s3`/`ssh`)
 - `dbRun` / `dbCancel`: MySQL/PostgreSQL 쿼리
 - `redisRun` / `redisCancel`: Redis 명령
 - `s3Run` / `s3Cancel`: S3 객체 작업
+- `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`: SSH 프로브, 명령 실행 및 SFTP 전송
+- `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`: SSH 로컬 포트 포워딩 터널
 
 ## 기여
 
 Issue와 Pull Request를 환영합니다. 제출 전에:
 
 1. `node --test`를 실행하고 모든 테스트가 통과하는지 확인합니다.
-2. 타사 런타임 의존성을 0으로 유지하고 데이터베이스/Redis/S3 작업에 외부 CLI를 호출하지 않습니다.
+2. 타사 런타임 의존성은 `ssh2`(및 패키지 메타데이터의 `@opencode/plugin`)로 제한하며, 데이터베이스/Redis/S3/SSH 작업에 외부 CLI를 호출하지 않습니다.
 3. 자격 증명을 Store, 로그, 테스트 스냅샷 또는 문서에 기록하지 않습니다.
 4. UI 문구를 수정할 때는 간결하게 유지하고 기능적 레이블, 상태, 오류 메시지만 남깁니다.
 5. 주요 기능을 변경할 때 모든 언어의 README를 함께 업데이트합니다.

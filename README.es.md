@@ -11,7 +11,7 @@
 - **Gestión unificada de conexiones**: SSH, MySQL, PostgreSQL, Redis y S3 se guardan centralizadamente en el diálogo de gestión de conexiones, con filtro desplegable por protocolo (incluido el número de conexiones), y compatibilidad con conexiones de solo lectura y conexión automática.
 - **Interfaz multilingüe**: los textos de la interfaz siguen la configuración de idioma de OpenCode e incluyen chino simplificado, chino tradicional, inglés, japonés, coreano, alemán, español y francés; otros idiomas usan el inglés como respaldo y los paneles y diálogos abiertos se actualizan en tiempo real al cambiar el idioma.
 - **Integración de herramientas de IA**: 13 herramientas para ejecución SSH, carga/descarga de archivos SSH, consultas SQL, inspección de esquemas de tablas, comandos Redis y operaciones de objetos S3.
-- **Cero dependencias de ejecución de terceros**: la mitad servidor usa `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` del entorno de ejecución Bun incluido en OpenCode Desktop; no hace falta instalar clientes de base de datos, clientes de Redis ni AWS CLI.
+- **Controladores integrados**: la mitad servidor usa `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` del entorno de ejecución Bun incluido en OpenCode Desktop y `ssh2` para SSH/SFTP/túneles (sin `ssh`/`scp` locales). No hace falta instalar clientes de base de datos, Redis CLI, AWS CLI ni OpenSSH.
 - **Seguridad de credenciales**: las claves privadas, contraseñas y S3 Secret Access Key / Session Token solo se guardan en el llavero del sistema operativo; no se escriben en Stores, registros, auditoría ni resultados de herramientas.
 - **Confirmación de escrituras**: los comandos de escritura, SQL de escritura, comandos Redis de escritura/sensibles y las escrituras y eliminaciones S3 requieren confirmación manual de forma predeterminada; las conexiones de solo lectura rechazan directamente las operaciones de escritura.
 - **Flujo de operaciones en tiempo real y auditoría**: el panel lateral muestra el estado, la duración y la salida; filtros por conexión / solo escrituras; los registros de auditoría se guardan redactados con las últimas 500 entradas.
@@ -23,8 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | Solo lectura | Enumera metadatos seguros de las conexiones guardadas para que la IA obtenga `connectionId`. |
 | `ssh_exec` | Lectura/escritura | Ejecuta un comando en una conexión SSH; los comandos de escritura requieren confirmación. `timeoutSec` 1..3600. |
-| `ssh_upload` | Escritura (confirmar) | Sube un solo archivo local a una ruta remota SSH (scp de OpenSSH del sistema); las rutas locales relativas se resuelven bajo el espacio de trabajo actual; se rechaza en conexiones de solo lectura. `timeoutSec` 1..3600, predeterminado 300. |
-| `ssh_download` | Lectura (escribe local, confirmar) | Descarga un solo archivo SSH remoto a una ruta local; las rutas locales relativas se resuelven bajo el espacio de trabajo actual; permitido en conexiones de solo lectura pero aún requiere confirmación. `timeoutSec` 1..3600, predeterminado 300. |
+| `ssh_upload` | Escritura (confirmar) | Sube un solo archivo local a una ruta remota SSH mediante SFTP integrado de `ssh2`; las rutas locales relativas se resuelven bajo el espacio de trabajo actual; se rechaza en conexiones de solo lectura. `timeoutSec` 1..3600, predeterminado 300. |
+| `ssh_download` | Lectura (escribe local, confirmar) | Descarga un solo archivo SSH remoto a una ruta local mediante SFTP integrado de `ssh2`; las rutas locales relativas se resuelven bajo el espacio de trabajo actual; permitido en conexiones de solo lectura pero aún requiere confirmación. `timeoutSec` 1..3600, predeterminado 300. |
 | `db_query` | Lectura/escritura | Ejecuta SQL en conexiones MySQL / PostgreSQL; el SQL de escritura requiere confirmación. `maxRows` 1..200. |
 | `db_schema` | Solo lectura | Muestra la lista de tablas o las columnas de una tabla en MySQL / PostgreSQL. |
 | `redis_command` | Lectura/escritura | Ejecuta un único comando Redis; `args` es el arreglo con el nombre del comando y sus argumentos; los comandos de solo lectura en lista blanca no requieren confirmación y el resto sí; se rechazan comandos de suscripción/bloqueo/transacción. |
@@ -38,7 +38,7 @@
 ## Requisitos
 
 - **OpenCode Desktop 2.6.x** (contrato de complemento `1.22`, verificado en 2.6.7).
-- **OpenSSH `ssh` / `scp`**: necesario para la ejecución SSH, la carga/descarga de archivos y los túneles SSH de MySQL/PostgreSQL/Redis; en Windows se puede usar el OpenSSH integrado del sistema.
+- **SSH / SFTP / túneles SSH**: los gestiona el controlador integrado `ssh2`; no se necesita `ssh`/`scp` del sistema ni instalar OpenSSH.
 - **MySQL / PostgreSQL / Redis / S3**: no hace falta instalar `mysql.exe`, `psql`, `redis-cli`, `aws` ni `mc`; los controla el entorno de ejecución Bun incluido en el servidor de OpenCode.
 - **Node.js >= 20** solo es necesario para desarrollo y pruebas.
 
@@ -71,6 +71,8 @@ Coloca el repositorio en el directorio local de complementos de OpenCode manteni
 # macOS / Linux / Git Bash
 mkdir -p ~/.config/opencode/plugins
 git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+cd ~/.config/opencode/plugins/opencode-remote-ops
+npm install --omit=dev
 ```
 
 ```powershell
@@ -78,9 +80,11 @@ git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/
 $dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
 New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
 git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+Set-Location $dir
+npm install --omit=dev
 ```
 
-Tras instalar o actualizar:
+Tras instalar o actualizar (en clones locales, vuelve a ejecutar `npm install --omit=dev` después de `git pull`):
 
 1. Reinicia OpenCode Desktop o haz clic en **Recargar** en **Configuración → Extensiones → Complementos** (redescubre los complementos).
 2. Si aparece la confirmación de capacidad «¿Habilitar el complemento Remote Ops?», haz clic en **Habilitar**.
@@ -138,18 +142,19 @@ Las operaciones de escritura abren un cuadro de confirmación y solo se ejecutan
 ## Modelo de seguridad
 
 - **Credenciales solo en el llavero del SO** (Windows Credential Manager / macOS Keychain / Linux Secret Service). El Store solo guarda metadatos no sensibles de conexión (id, nombre, tipo, indicador de solo lectura, destino, `sshTunnel`, campos no sensibles de Redis/S3, etc.), auditoría y configuración.
-- **La IA no toca las credenciales**: cuando el controlador integrado realiza sondeos/operaciones, la GUI pasa temporalmente la contraseña actual o la clave S3 al servidor mediante RPC local `dbRun` / `redisRun` / `s3Run`; se liberan al finalizar, agotar el tiempo de espera o cancelar, no se escriben en disco ni en registros/auditoría, y los mensajes de error se redactan.
+- **La IA no toca las credenciales**: cuando el controlador integrado realiza sondeos/operaciones, la GUI pasa temporalmente la contraseña, la clave privada o el secreto S3 al proceso servidor mediante RPC local (`dbRun` / `redisRun` / `s3Run` / `ssh*`); se liberan al finalizar, agotar el tiempo de espera o cancelar, no se escriben en disco ni en registros/auditoría, y los mensajes de error se redactan.
 - **Verificación en la misma máquina**: los controladores integrados solo se habilitan cuando `Servers.Endpoint().sameMachine === true`; si no se puede confirmar o la máquina es distinta, falla de forma fail-closed en lugar de recurrir a clientes del sistema.
 - **Conexión automática**: la primera vez que la IA usa una conexión se conecta automáticamente; las escrituras siguen requiriendo confirmación previa. Si falla la conexión se muestra un error redactado y se reintenta automáticamente en la siguiente operación de la IA.
 - **Confirmación de escritura y solo lectura**: `classifyCommand` / `classifySql` / `classifyRedisCommand` tratan de forma conservadora las operaciones desconocidas como escritura/sensibles; `s3_write`/`s3_delete` siempre requieren confirmación. La clasificación de solo lectura es solo una política de confirmación, no un sandbox; usa cuentas con privilegios mínimos.
 - **Redis**: los comandos de solo lectura en lista blanca no requieren confirmación, el resto sí; los comandos de suscripción/bloqueo/control de transacciones se rechazan directamente; la contraseña puede estar vacía.
 - **S3**: Secret Access Key / Session Token se guardan en el llavero; los patrones de credenciales S3 y `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` se redactan en resúmenes/auditoría; la URL prefirmada que devuelve `s3_presign` se muestra tal cual se solicitó, pero el resumen de auditoría sigue redactado. El cliente S3 recibe explícitamente los parámetros de conexión y no lee las variables de entorno `S3_*` / `AWS_*` ni el archivo `.env` del directorio actual (cwd).
-- **SSH**: usa `StrictHostKeyChecking=accept-new` y un archivo `known_hosts` en el directorio de datos del complemento; los archivos temporales de clave privada se eliminan tras su uso; las contraseñas/frases de contraseña se responden mediante el servicio Askpass.
-- **Transferencia de archivos SSH**: usa `scp` de OpenSSH del sistema; las cargas escriben en remoto, requieren confirmación y se rechazan en conexiones de solo lectura; las descargas leen en remoto y escriben en local, requieren confirmación y se permiten en conexiones de solo lectura; las rutas locales relativas se resuelven bajo el espacio de trabajo actual y el diálogo de confirmación muestra las rutas locales/remotas completas; solo archivos individuales.
+- **SSH**: los datos de conexión y las credenciales de cada operación se pasan temporalmente al controlador integrado `ssh2` del servidor mediante RPC local (solo servidor en la misma máquina); las claves de host se verifican contra `known_hosts` del directorio de datos del complemento, con accept-new para hosts desconocidos escrito de vuelta; sin archivos temporales de clave privada y sin OpenSSH del sistema.
+- **Transferencia de archivos SSH**: usa SFTP integrado de `ssh2` (sin `scp` local); las cargas escriben en remoto, requieren confirmación y se rechazan en conexiones de solo lectura; las descargas leen en remoto y escriben en local, requieren confirmación y se permiten en conexiones de solo lectura; las rutas locales relativas se resuelven bajo el espacio de trabajo actual y el diálogo de confirmación muestra las rutas locales/remotas completas; solo archivos individuales.
 - **Redacción de auditoría**: cubre credenciales comunes de contraseñas/tokens/URL, bloques de claves privadas, SQL `IDENTIFIED BY`, argumentos de autenticación de Redis, credenciales de AWS/S3 y firmas de consulta de URL prefirmadas.
 
 ## Limitaciones conocidas
 
+- **SSH**: el controlador integrado `ssh2` no lee `~/.ssh/config`, no usa ssh-agent, ProxyJump ni claves de hardware; la transferencia de archivos solo admite SFTP de un solo archivo.
 - **Redis**: depende del `Bun.RedisClient` nativo y requiere Redis 7.2+; no admite Sentinel, Cluster, opciones TLS, consumo de pub/sub/colas bloqueantes ni orquestación de transacciones; solo comandos individuales.
 - **S3**: no ofrece creación/eliminación de buckets, operaciones entre buckets, carga multiparte de archivos grandes, escritura binaria, copia/movimiento de objetos, versionado/ACL/etiquetas/SSE, CA TLS personalizada ni túnel SSH; `s3_read` devuelve como máximo 64KB por defecto, `s3_write` admite hasta 256K caracteres y `s3_presign` solo admite GET/HEAD. `Bun.S3Client` no tiene interfaz de cierre/aborto, por lo que tras un tiempo de espera/cancelación la solicitud HTTP subyacente podría completarse en el servidor.
 - **MySQL**: en conexiones directas a MySQL 8 remoto con `caching_sha2_password` sin TLS, la autenticación puede fallar porque `allowPublicKeyRetrieval` está deshabilitado deliberadamente para evitar la sustitución de la clave pública RSA; usa un túnel SSH o una cuenta `mysql_native_password`. Actualmente no hay interfaz para CA TLS.
@@ -168,17 +173,18 @@ src/
     db-driver.js        controlador integrado Bun.SQL (MySQL/PostgreSQL)
     redis-driver.js     controlador integrado Bun.RedisClient
     s3-driver.js        controlador integrado Bun.S3Client
+    ssh-driver.js       controlador integrado ssh2 (ejecución SSH/SFTP/túneles)
     parse.js            formato y truncado de resultados
     jobs.js             cola de tareas
     schema-sql.js       generación de SQL de esquema de tablas
     secrets.js          división de claves privadas
 gui/
-  plugin.toml           manifiesto GUI (contract 1.22, capabilities: process/secrets/server-rpc)
-  app.js                mitad app: conexiones/túneles/Askpass/credenciales/auditoría/sondeo RPC/controladores integrados
+  plugin.toml           manifiesto GUI (contract 1.22, capabilities: secrets/server-rpc)
+  app.js                mitad app: conexiones/túneles/credenciales/auditoría/sondeo RPC/controladores integrados
   init.js               mitad window: panel, gestión de conexiones, configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (243 pruebas, 18 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (252 pruebas, 19 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -191,11 +197,12 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `243/243` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `252/252` pruebas.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
+node --check src/lib/ssh-driver.js
 node --check gui/app.js
 node --check gui/init.js
 ```
@@ -205,17 +212,19 @@ node --check gui/init.js
 Las mitades GUI y servidor se comunican mediante el RPC `remoteops`:
 
 - `poll` / `finish`: reclamo de tareas y devolución de resultados
-- `driverStatus`: detecta la disponibilidad de los controladores integrados (`mysql`/`postgres`/`redis`/`s3`)
+- `driverStatus`: detecta la disponibilidad de los controladores integrados (`mysql`/`postgres`/`redis`/`s3`/`ssh`)
 - `dbRun` / `dbCancel`: consultas MySQL/PostgreSQL
 - `redisRun` / `redisCancel`: comandos Redis
 - `s3Run` / `s3Cancel`: operaciones de objetos S3
+- `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`: sondeo SSH, ejecución de comandos y transferencias SFTP
+- `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`: túneles SSH de reenvío de puertos locales
 
 ## Contribución
 
 Se aceptan Issues y Pull Requests. Antes de enviar:
 
 1. Ejecuta `node --test` y asegúrate de que todas las pruebas pasen.
-2. Mantén cero dependencias de ejecución de terceros; no invoques CLI externas para operaciones de base de datos/Redis/S3.
+2. Limita las dependencias de ejecución de terceros a `ssh2` (y `@opencode/plugin` para los metadatos del paquete); no invoques CLI externas para operaciones de base de datos/Redis/S3/SSH.
 3. No escribas credenciales en Stores, registros, instantáneas de pruebas ni documentación.
 4. Mantén los textos de la interfaz concisos: solo etiquetas funcionales, estados y mensajes de error.
 5. Actualiza conjuntamente los README de todos los idiomas al cambiar funciones principales.

@@ -11,7 +11,7 @@
 - **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供 SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 13 个工具。
-- **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
+- **内置驱动**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 隧道使用 `ssh2` 库（不调用本机 `ssh`/`scp`）；不需要安装数据库客户端、Redis 客户端、AWS CLI 或 OpenSSH。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
 - **写操作确认**：写命令、写 SQL、Redis 写/敏感命令、S3 写入和删除默认弹出人工确认；只读连接直接拒绝写操作。
 - **实时操作流与审计**：右侧面板显示操作状态、耗时和输出；支持按连接/只看写筛选；审计记录脱敏保存最近 500 条。
@@ -23,8 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | 只读 | 列出已保存连接的安全元数据，供 AI 获取 `connectionId`。 |
 | `ssh_exec` | 读/写 | 在 SSH 连接执行命令；写命令需确认。`timeoutSec` 1..3600。 |
-| `ssh_upload` | 写（需确认） | 将本地单文件上传到 SSH 远端路径（系统 OpenSSH `scp`）；相对本地路径基于当前工作区；只读连接拒绝。`timeoutSec` 1..3600，默认 300。 |
-| `ssh_download` | 读（写本地，需确认） | 将 SSH 远端单文件下载到本地路径；相对本地路径基于当前工作区；只读连接允许但仍需确认。`timeoutSec` 1..3600，默认 300。 |
+| `ssh_upload` | 写（需确认） | 通过内置 `ssh2` SFTP 将本地单文件上传到 SSH 远端路径；相对本地路径基于当前工作区；只读连接拒绝。`timeoutSec` 1..3600，默认 300。 |
+| `ssh_download` | 读（写本地，需确认） | 通过内置 `ssh2` SFTP 将 SSH 远端单文件下载到本地路径；相对本地路径基于当前工作区；只读连接允许但仍需确认。`timeoutSec` 1..3600，默认 300。 |
 | `db_query` | 读/写 | 在 MySQL / PostgreSQL 连接执行 SQL；写 SQL 需确认。`maxRows` 1..200。 |
 | `db_schema` | 只读 | 查看 MySQL / PostgreSQL 表列表或表字段。 |
 | `redis_command` | 读/写 | 执行单条 Redis 命令，`args` 为命令名与参数数组；白名单只读命令免确认，其余需确认；拒绝订阅/阻塞/事务命令。 |
@@ -38,7 +38,7 @@
 ## 环境要求
 
 - **OpenCode Desktop 2.6.x**（插件契约 `1.22`，已在 2.6.7 上验证）。
-- **OpenSSH `ssh` / `scp`**：SSH 执行、文件上传/下载以及 MySQL/PostgreSQL/Redis 的 SSH 隧道需要；Windows 可使用系统自带 OpenSSH。
+- **SSH / SFTP / SSH 隧道**：由内置 `ssh2` 驱动提供，不依赖系统 `ssh`/`scp`，不需要安装 OpenSSH。
 - **MySQL / PostgreSQL / Redis / S3**：无需安装 `mysql.exe`、`psql`、`redis-cli`、`aws` 或 `mc`；由 OpenCode server 自带的 Bun 运行时驱动。
 - 仅开发和测试需要 **Node.js >= 20**。
 
@@ -71,6 +71,8 @@ opencode plugin add opencode-remote-ops@latest
 # macOS / Linux / Git Bash
 mkdir -p ~/.config/opencode/plugins
 git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+cd ~/.config/opencode/plugins/opencode-remote-ops
+npm install --omit=dev
 ```
 
 ```powershell
@@ -78,9 +80,11 @@ git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/
 $dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
 New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
 git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+Set-Location $dir
+npm install --omit=dev
 ```
 
-安装或更新后：
+安装或更新后（本地克隆更新后需再次执行 `npm install --omit=dev`）：
 
 1. 重启 OpenCode Desktop，或在 **设置 → 扩展 → 插件** 中点击 **重新加载**（重新发现插件）。
 2. 如弹出「启用插件 Remote Ops？」能力确认，请点击 **启用**。
@@ -138,18 +142,19 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 ## 安全模型
 
 - **凭据只存 OS keychain**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只保存非敏感连接元数据（id、名称、类型、只读标记、目标、`sshTunnel`、Redis/S3 非敏感字段等）、审计和设置。
-- **AI 不接触凭据**：内置驱动执行探测/操作时，GUI 通过本地 RPC `dbRun` / `redisRun` / `s3Run` 临时传递本次密码或 S3 密钥；查询结束或超时/取消后释放，不落盘、不写日志/审计，错误消息脱敏。
+- **AI 不接触凭据**：内置驱动执行探测/操作时，GUI 通过本地 RPC `dbRun` / `redisRun` / `s3Run` / `ssh*` 临时传递本次密码、私钥或 S3 密钥；查询结束或超时/取消后释放，不落盘、不写日志/审计，错误消息脱敏。
 - **同机校验**：内置驱动仅在 `Servers.Endpoint().sameMachine === true` 时启用；无法确认或非同机时 fail-closed 报错，不回退到系统客户端。
 - **自动连接**：AI 首次使用某个连接时自动连接；写操作仍需先确认。连接失败会显示脱敏错误，下次 AI 操作自动重试。
 - **写确认与只读**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地把未知操作视为写/敏感操作；`s3_write`/`s3_delete` 固定需确认。只读分类只是确认策略，不是沙箱，请使用最小权限账号。
 - **Redis**：白名单只读命令免确认，其余命令确认；订阅/阻塞/事务控制命令直接拒绝；密码可为空。
 - **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
-- **SSH**：使用 `StrictHostKeyChecking=accept-new` 和插件数据目录下的 `known_hosts`；临时私钥文件用后即删；密码/私钥口令通过 Askpass 服务回答。
-- **SSH 文件传输**：使用系统 OpenSSH `scp`；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
+- **SSH**：连接地址与本次凭据通过本地 RPC 临时传给 server 端内置 `ssh2` 驱动（仅同机 server）；主机密钥按插件数据目录 `known_hosts` 校验，未知主机按 accept-new 写回；不生成临时私钥文件、不调用系统 OpenSSH。
+- **SSH 文件传输**：使用内置 `ssh2` SFTP（不调用本机 `scp`）；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
 - **审计脱敏**：覆盖常见密码/Token/URL 凭据、私钥块、SQL `IDENTIFIED BY`、Redis 认证参数、AWS/S3 凭据与预签名查询签名。
 
 ## 已知限制
 
+- **SSH**：内置 `ssh2` 驱动不读取 `~/.ssh/config`，不支持 ssh-agent、ProxyJump 或硬件密钥；文件传输仅支持单文件 SFTP。
 - **Redis**：依赖 Bun 原生 `Bun.RedisClient`，要求 Redis 7.2+；不支持 Sentinel、Cluster、TLS 配置项、发布订阅/阻塞队列消费或事务编排；仅支持单条命令。
 - **S3**：不提供 Bucket 创建/删除、跨 Bucket 操作、多段大文件上传、二进制写入、对象复制/移动、版本控制/ACL/标签/SSE、自定义 TLS CA 或 SSH 隧道；`s3_read` 默认最多 64KB，`s3_write` 最多 256K 字符，`s3_presign` 仅支持 GET/HEAD。Bun `S3Client` 无关闭/中止接口，超时/取消后底层 HTTP 请求可能仍在服务端完成。
 - **MySQL**：直连远程 MySQL 8 默认 `caching_sha2_password` 且未启用 TLS 时，为避免 RSA 公钥替换不启用 `allowPublicKeyRetrieval`，可能认证失败；请使用 SSH 隧道或 `mysql_native_password` 账号。当前不提供 TLS CA UI。
@@ -168,17 +173,18 @@ src/
     db-driver.js        Bun.SQL 内置驱动（MySQL/PostgreSQL）
     redis-driver.js     Bun.RedisClient 内置驱动
     s3-driver.js        Bun.S3Client 内置驱动
+    ssh-driver.js       ssh2 内置驱动（SSH 执行/SFTP/隧道）
     parse.js            结果格式化与截断
     jobs.js             任务队列
     schema-sql.js       表结构 SQL 构造
     secrets.js          私钥分片
 gui/
-  plugin.toml           GUI manifest（contract 1.22，capabilities: process/secrets/server-rpc）
-  app.js                app 半边：连接/隧道/Askpass/凭据/审计/RPC 轮询/内置驱动
+  plugin.toml           GUI manifest（contract 1.22，capabilities: secrets/server-rpc）
+  app.js                app 半边：连接/隧道/凭据/审计/RPC 轮询/内置驱动
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（243 个测试，18 个文件）
+test/                   单元测试与宿主模拟测试（252 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -191,11 +197,12 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `243/243` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `252/252` 测试通过。
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
+node --check src/lib/ssh-driver.js
 node --check gui/app.js
 node --check gui/init.js
 ```
@@ -205,17 +212,19 @@ node --check gui/init.js
 GUI 与 server 半边通过 `remoteops` RPC 通信：
 
 - `poll` / `finish`：任务认领与结果回传
-- `driverStatus`：检测内置驱动能力（`mysql`/`postgres`/`redis`/`s3`）
+- `driverStatus`：检测内置驱动能力（`mysql`/`postgres`/`redis`/`s3`/`ssh`）
 - `dbRun` / `dbCancel`：MySQL/PostgreSQL 查询
 - `redisRun` / `redisCancel`：Redis 命令
 - `s3Run` / `s3Cancel`：S3 对象操作
+- `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`：SSH 探测、命令执行与 SFTP 传输
+- `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`：SSH 本地端口转发隧道
 
 ## 贡献
 
 欢迎提交 Issue 和 Pull Request。提交前请：
 
 1. 运行 `node --test` 并确保全部通过。
-2. 保持零第三方运行时依赖，不调用外部 CLI 执行数据库/Redis/S3 操作。
+2. 第三方运行时依赖仅限于 `ssh2`（以及包元数据中的 `@opencode/plugin`），不调用外部 CLI 执行数据库/Redis/S3/SSH 操作。
 3. 不将凭据写入 Store、日志、测试快照或文档。
 4. 修改界面文案时保持简洁，仅保留功能性标签、状态和错误信息。
 5. 更新主要功能时同步更新各语言 README。

@@ -252,5 +252,7 @@
   "fields.remotePath": "원격 경로",
   "validation.path.control": "{{label}}에는 제어 문자를 사용할 수 없습니다",
   "validation.path.required": "{{label}}은(는) 필수입니다",
-  "validation.path.tooLong": "{{label}}은(는) 4096자 이하여야 합니다"
+  "validation.path.tooLong": "{{label}}은(는) 4096자 이하여야 합니다",
+  "errors.sshDriverUnavailable": "내장 SSH 드라이버를 사용할 수 없습니다: 이 OpenCode server가 ssh2를 지원하지 않거나 로컬 server가 아닙니다.",
+  "errors.sshProbeCancelled": "SSH 연결 프로브가 취소되었습니다"
 }

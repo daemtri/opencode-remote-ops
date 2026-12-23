@@ -11,7 +11,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 - **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 13 tools covering SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations.
-- **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
+- **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
 - **Write confirmation**: write commands, write SQL, Redis write/sensitive commands, S3 writes, and S3 deletes require explicit confirmation. Read-only connections reject writes outright.
 - **Live operation stream and audit**: the side panel shows operation status, duration, and output; filter by connection or writes only; audit records are redacted and capped at the latest 500 entries.
@@ -23,8 +23,8 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 |---|---|---|
 | `remote_list_connections` | Read-only | List safe metadata for saved connections so AI can obtain a `connectionId`. |
 | `ssh_exec` | Read/write | Run a command on an SSH connection; writes require confirmation. `timeoutSec` 1..3600. |
-| `ssh_upload` | Write (confirm) | Upload one local file to a remote SSH path (system OpenSSH `scp`); relative local paths resolve under the current workspace; rejected on read-only connections. `timeoutSec` 1..3600, default 300. |
-| `ssh_download` | Read (writes local, confirm) | Download one remote SSH file to a local path; relative local paths resolve under the current workspace; allowed on read-only connections but still requires confirmation. `timeoutSec` 1..3600, default 300. |
+| `ssh_upload` | Write (confirm) | Upload one local file via built-in `ssh2` SFTP to a remote SSH path; relative local paths resolve under the current workspace; rejected on read-only connections. `timeoutSec` 1..3600, default 300. |
+| `ssh_download` | Read (writes local, confirm) | Download one remote SSH file via built-in `ssh2` SFTP to a local path; relative local paths resolve under the current workspace; allowed on read-only connections but still requires confirmation. `timeoutSec` 1..3600, default 300. |
 | `db_query` | Read/write | Run SQL on MySQL / PostgreSQL connections; write SQL requires confirmation. `maxRows` 1..200. |
 | `db_schema` | Read-only | List tables or inspect columns for MySQL / PostgreSQL. |
 | `redis_command` | Read/write | Run one Redis command with `args` as `[command, ...args]`; whitelisted read-only commands skip confirmation, others require it; subscription/blocking/transaction commands are rejected. |
@@ -38,7 +38,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 ## Requirements
 
 - **OpenCode Desktop 2.6.x** (plugin contract `1.22`; verified on 2.6.7).
-- **OpenSSH `ssh` / `scp`**: required for SSH commands, file upload/download, and SSH tunnels for MySQL/PostgreSQL/Redis. Windows can use the built-in OpenSSH client.
+- **SSH / SFTP / SSH tunnels**: handled by the built-in `ssh2` driver; no system `ssh`/`scp` or OpenSSH installation is required.
 - **MySQL / PostgreSQL / Redis / S3**: no `mysql.exe`, `psql`, `redis-cli`, `aws`, or `mc` installation is required; they run on the Bun runtime bundled with OpenCode server.
 - **Node.js >= 20** is required only for development and tests.
 
@@ -71,6 +71,8 @@ Place this repository in OpenCode's local plugin directory with the directory na
 # macOS / Linux / Git Bash
 mkdir -p ~/.config/opencode/plugins
 git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+cd ~/.config/opencode/plugins/opencode-remote-ops
+npm install --omit=dev
 ```
 
 ```powershell
@@ -78,9 +80,11 @@ git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/
 $dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
 New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
 git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+Set-Location $dir
+npm install --omit=dev
 ```
 
-After installing or updating:
+After installing or updating (for local checkouts, run `npm install --omit=dev` again after `git pull`):
 
 1. Restart OpenCode Desktop, or click **Reload** in **Settings → Extensions → Plugins** (re-discover local plugins).
 2. If the **"Enable plugin Remote Ops?"** capability prompt appears, click **Enable**.
@@ -138,18 +142,19 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 ## Security model
 
 - **Credentials live only in the OS keychain** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Stores contain only non-sensitive connection metadata (id, name, type, read-only flag, target, `sshTunnel`, non-sensitive Redis/S3 fields, etc.), audit entries, and settings.
-- **AI never sees credentials**: for built-in driver probes/operations, the GUI passes the password or S3 secret transiently to the server process over local RPC (`dbRun` / `redisRun` / `s3Run`); secrets are released after completion/timeout/cancel, never written to disk, logs, or audit, and error messages are redacted.
+- **AI never sees credentials**: for built-in driver probes/operations, the GUI passes the password, private key, or S3 secret transiently to the server process over local RPC (`dbRun` / `redisRun` / `s3Run` / `ssh*`); secrets are released after completion/timeout/cancel, never written to disk, logs, or audit, and error messages are redacted.
 - **Same-machine check**: built-in drivers are enabled only when `Servers.Endpoint().sameMachine === true`; if it cannot be confirmed or the server is remote, connections fail closed instead of falling back to system clients.
 - **Automatic connection**: the first AI use of a saved connection connects automatically; writes still require confirmation first. Connection failures show a redacted error and retry on the next AI operation.
 - **Write confirmation and read-only**: `classifyCommand` / `classifySql` / `classifyRedisCommand` conservatively treat unknown operations as writes/sensitive; `s3_write` / `s3_delete` always require confirmation. Read-only classification is a confirmation policy, not a sandbox; use least-privilege accounts.
 - **Redis**: whitelisted read-only commands skip confirmation; subscription/blocking/transaction-control commands are rejected; password may be empty.
 - **S3**: Secret Access Key / Session Token are stored in the keychain; S3 credential patterns and `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` are redacted in summaries/audit; the presigned URL returned by `s3_presign` is shown as requested, while audit summaries still redact it. S3 clients receive explicit options and do not read `S3_*` / `AWS_*` environment variables or `cwd .env`.
-- **SSH**: uses `StrictHostKeyChecking=accept-new` and a `known_hosts` file in the plugin data directory; temporary private key files are deleted after use; passwords/passphrases are answered through the Askpass service.
-- **SSH file transfer**: uses system OpenSSH `scp`; uploads write remotely, require confirmation, and are rejected on read-only connections; downloads read remotely and write locally, require confirmation, and are allowed on read-only connections; relative local paths resolve under the current workspace and the confirmation dialog shows the full local/remote paths; single files only.
+- **SSH**: connection details and per-operation credentials are passed transiently to the server-side built-in `ssh2` driver over local RPC (same-machine server only); host keys are verified against the plugin data directory's `known_hosts`, with accept-new for unknown hosts written back; no temporary private key files and no system OpenSSH.
+- **SSH file transfer**: uses built-in `ssh2` SFTP (no local `scp`); uploads write remotely, require confirmation, and are rejected on read-only connections; downloads read remotely and write locally, require confirmation, and are allowed on read-only connections; relative local paths resolve under the current workspace and the confirmation dialog shows the full local/remote paths; single files only.
 - **Audit redaction**: covers common password/token/URL credentials, PEM key blocks, SQL `IDENTIFIED BY`, Redis auth arguments, AWS/S3 credentials, and presigned URL query signatures.
 
 ## Known limitations
 
+- **SSH**: the built-in `ssh2` driver does not read `~/.ssh/config`, use ssh-agent, ProxyJump, or hardware keys; file transfer supports single-file SFTP only.
 - **Redis**: relies on native `Bun.RedisClient` and requires Redis 7.2+; no Sentinel, Cluster, TLS settings, pub/sub/blocking consumption, or transactions; single-command mode only.
 - **S3**: no bucket create/delete, cross-bucket operations, multipart large uploads, binary writes, copy/move, versioning/ACL/tags/SSE, custom TLS CA, or SSH tunnel; `s3_read` returns at most 64KB by default, `s3_write` accepts up to 256K characters, and `s3_presign` supports GET/HEAD only. `Bun.S3Client` has no close/abort API, so an underlying HTTP request may finish server-side after timeout/cancel.
 - **MySQL**: direct remote MySQL 8 connections using `caching_sha2_password` without TLS may fail because `allowPublicKeyRetrieval` is deliberately disabled to avoid RSA public-key substitution; use an SSH tunnel or a `mysql_native_password` account. No TLS CA UI is provided.
@@ -168,17 +173,18 @@ src/
     db-driver.js        Bun.SQL built-in driver (MySQL/PostgreSQL)
     redis-driver.js     Bun.RedisClient built-in driver
     s3-driver.js        Bun.S3Client built-in driver
+    ssh-driver.js       ssh2 built-in driver (SSH exec/SFTP/tunnels)
     parse.js            result formatting and truncation
     jobs.js             job queue
     schema-sql.js       schema SQL builder
     secrets.js          private key chunking
 gui/
-  plugin.toml           GUI manifest (contract 1.22, capabilities: process/secrets/server-rpc)
-  app.js                app half: connections/tunnels/Askpass/credentials/audit/RPC polling/drivers
+  plugin.toml           GUI manifest (contract 1.22, capabilities: secrets/server-rpc)
+  app.js                app half: connections/tunnels/credentials/audit/RPC polling/drivers
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (243 tests, 18 files)
+test/                   unit tests and host simulation tests (252 tests, 19 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -191,11 +197,12 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `243/243` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `252/252` tests pass.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
+node --check src/lib/ssh-driver.js
 node --check gui/app.js
 node --check gui/init.js
 ```
@@ -205,17 +212,19 @@ node --check gui/init.js
 The GUI and server halves communicate over the `remoteops` RPC:
 
 - `poll` / `finish`: job claiming and result reporting
-- `driverStatus`: detect built-in driver availability (`mysql`/`postgres`/`redis`/`s3`)
+- `driverStatus`: detect built-in driver availability (`mysql`/`postgres`/`redis`/`s3`/`ssh`)
 - `dbRun` / `dbCancel`: MySQL/PostgreSQL queries
 - `redisRun` / `redisCancel`: Redis commands
 - `s3Run` / `s3Cancel`: S3 object operations
+- `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`: SSH probe, command execution and SFTP transfers
+- `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`: SSH local port forwarding tunnels
 
 ## Contributing
 
 Issues and pull requests are welcome. Before submitting:
 
 1. Run `node --test` and make sure all tests pass.
-2. Keep zero third-party runtime dependencies; do not invoke external CLIs for database/Redis/S3 operations.
+2. Keep third-party runtime dependencies to `ssh2` (and `@opencode/plugin` for package metadata); do not invoke external CLIs for database/Redis/S3/SSH operations.
 3. Never write credentials into Stores, logs, test snapshots, or documentation.
 4. Keep UI copy concise: functional labels, status, and error messages only.
 5. Update all language READMEs together when changing major features.

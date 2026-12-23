@@ -252,5 +252,7 @@
   "fields.remotePath": "Chemin distant",
   "validation.path.control": "{{label}} ne doit pas contenir de caractères de contrôle",
   "validation.path.required": "{{label}} est obligatoire",
-  "validation.path.tooLong": "{{label}} ne doit pas dépasser 4096 caractères"
+  "validation.path.tooLong": "{{label}} ne doit pas dépasser 4096 caractères",
+  "errors.sshDriverUnavailable": "Pilote SSH intégré indisponible : ce serveur OpenCode ne prend pas en charge ssh2 ou n'est pas un serveur local.",
+  "errors.sshProbeCancelled": "Test de connexion SSH annulé"
 }

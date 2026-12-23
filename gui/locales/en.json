@@ -252,5 +252,7 @@
   "fields.remotePath": "Remote path",
   "validation.path.control": "{{label}} must not contain control characters",
   "validation.path.required": "{{label}} is required",
-  "validation.path.tooLong": "{{label}} must be at most 4096 characters"
+  "validation.path.tooLong": "{{label}} must be at most 4096 characters",
+  "errors.sshDriverUnavailable": "Built-in SSH driver unavailable: this OpenCode server does not support ssh2 or is not a local server.",
+  "errors.sshProbeCancelled": "SSH connection probe cancelled"
 }

@@ -252,5 +252,7 @@
   "fields.remotePath": "Remote-Pfad",
   "validation.path.control": "{{label}} darf keine Steuerzeichen enthalten",
   "validation.path.required": "{{label}} ist erforderlich",
-  "validation.path.tooLong": "{{label}} darf höchstens 4096 Zeichen enthalten"
+  "validation.path.tooLong": "{{label}} darf höchstens 4096 Zeichen enthalten",
+  "errors.sshDriverUnavailable": "Integrierter SSH-Treiber nicht verfügbar: Dieser OpenCode-Server unterstützt ssh2 nicht oder ist kein lokaler Server.",
+  "errors.sshProbeCancelled": "SSH-Verbindungsprüfung abgebrochen"
 }

@@ -44,7 +44,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@opencode/plugin": "latest"
+    "@opencode/plugin": "latest",
+    "ssh2": "^1.17.0"
   },
   "engines": {
     "node": ">=20"

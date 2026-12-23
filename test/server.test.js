@@ -92,6 +92,13 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
     "redisRun",
     "s3Cancel",
     "s3Run",
+    "sshCancel",
+    "sshExec",
+    "sshProbe",
+    "sshTransfer",
+    "sshTunnelStart",
+    "sshTunnelStatus",
+    "sshTunnelStop",
   ]);
   assert.ok(rpc.definition.events.changed);
   assert.equal(rpc.definition, rpcDefinition);
@@ -539,10 +546,106 @@ test("driverStatus returns the injected driver status", async () => {
     cancelAll: () => 0,
   };
   const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
-  assert.deepEqual(await rpc.handlers.driverStatus({}, {}), statusObj);
+  assert.deepEqual(await rpc.handlers.driverStatus({}, {}), { ...statusObj, ssh: true });
   const definition = rpc.definition.methods.driverStatus;
   assert.equal(definition.output.properties.s3.type, "boolean");
   assert.ok(definition.output.required.includes("s3"));
+  assert.equal(definition.output.properties.ssh.type, "boolean");
+  assert.ok(definition.output.required.includes("ssh"));
+  await cleanup();
+});
+
+test("SSH RPC handlers validate inputs, redact secrets and delegate to the ssh driver", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const fake = {
+    probe: async (input) => {
+      calls.push(["probe", input]);
+      return { ok: true, error: "", hostKeyLine: "h ssh-ed25519 AAA" };
+    },
+    exec: async (input) => {
+      calls.push(["exec", input]);
+      return { stdout: "ok\n", stderr: "", exitCode: 0, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+    },
+    transfer: async (input) => {
+      calls.push(["transfer", input]);
+      return { error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+    },
+    tunnelStart: async (input) => {
+      calls.push(["tunnelStart", input]);
+      return { ok: true, tunnelId: "t1", port: 41000, error: "", hostKeyLine: "" };
+    },
+    tunnelStop: (id) => {
+      calls.push(["tunnelStop", id]);
+      return true;
+    },
+    tunnelStatus: (id) => {
+      calls.push(["tunnelStatus", id]);
+      return { status: "open", error: "" };
+    },
+    cancelAction: (id) => {
+      calls.push(["cancel", id]);
+      return true;
+    },
+    cancelAll: () => 0,
+  };
+  const cleanup = await createRemoteOps(ctx, { sshDriver: fake });
+  const base = {
+    requestId: "r1",
+    host: "10.0.0.5",
+    port: 22,
+    username: "deploy",
+    password: "pw-secret",
+    privateKey: "",
+    passphrase: "",
+    knownHosts: "",
+    timeoutSec: 30,
+  };
+  const probe = await rpc.handlers.sshProbe(base, {});
+  assert.equal(probe.ok, true);
+  assert.equal(probe.hostKeyLine, "h ssh-ed25519 AAA");
+  assert.equal(calls[0][0], "probe");
+  assert.equal(calls[0][1].password, "pw-secret");
+
+  const exec = await rpc.handlers.sshExec({ ...base, command: "ls" }, {});
+  assert.equal(exec.stdout, "ok\n");
+  assert.equal(exec.exitCode, 0);
+  assert.equal(calls[1][0], "exec");
+  assert.equal(calls[1][1].command, "ls");
+
+  const transfer = await rpc.handlers.sshTransfer(
+    { ...base, direction: "upload", localPath: "/tmp/a", remotePath: "/srv/a" },
+    {}
+  );
+  assert.equal(transfer.error, "");
+  assert.equal(calls[2][0], "transfer");
+  assert.equal(calls[2][1].direction, "upload");
+
+  const tunnel = await rpc.handlers.sshTunnelStart(
+    { ...base, targetHost: "db.internal", targetPort: 3306 },
+    {}
+  );
+  assert.deepEqual(tunnel, { ok: true, tunnelId: "t1", port: 41000, error: "", hostKeyLine: "" });
+  assert.equal(calls[3][0], "tunnelStart");
+  assert.equal((await rpc.handlers.sshTunnelStop({ tunnelId: "t1" }, {})).ok, true);
+  assert.equal((await rpc.handlers.sshTunnelStatus({ tunnelId: "t1" }, {})).status, "open");
+  assert.equal((await rpc.handlers.sshCancel({ requestId: "r1" }, {})).ok, true);
+
+  const invalid = await rpc.handlers.sshExec({ ...base, command: "" }, {});
+  assert.match(invalid.error, /command/);
+  const invalidTransfer = await rpc.handlers.sshTransfer(
+    { ...base, direction: "move", localPath: "/a", remotePath: "/b" },
+    {}
+  );
+  assert.match(invalidTransfer.error, /direction/);
+  const noAuth = await rpc.handlers.sshProbe({ ...base, password: "", privateKey: "" }, {});
+  assert.match(noAuth.error, /password 或 privateKey/);
+
+  // Driver errors are redacted before leaving RPC.
+  fake.exec = async () => ({ stdout: "", stderr: "", exitCode: null, error: "bad pw-secret", cancelled: false, timedOut: false, hostKeyLine: "" });
+  const leaked = await rpc.handlers.sshExec({ ...base, command: "ls" }, {});
+  assert.match(leaked.error, /\[REDACTED\]/);
+  assert.equal(leaked.error.includes("pw-secret"), false);
   await cleanup();
 });
 

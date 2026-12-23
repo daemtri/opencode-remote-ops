@@ -93,7 +93,15 @@ function createHost(options = {}) {
       s3CancelCalls: [],
       s3RunHandler: null,
       s3CancelHandler: null,
+      sshProbeHandler: null,
+      sshExecHandler: null,
+      sshTransferHandler: null,
+      sshCancelHandler: null,
+      sshTunnelStartHandler: null,
+      sshTunnelStopHandler: null,
+      sshTunnelStatusHandler: null,
     },
+    tunnelSeq: 0,
     driverStatusResponse: options.driverStatusResponse
       ? clone(options.driverStatusResponse)
       : { builtin: false, mysql: false, postgres: false, redis: false, s3: false, runtime: "node", version: "" },
@@ -383,7 +391,73 @@ function createHost(options = {}) {
       if (rpcId !== "remoteops") throw new Error("unexpected rpc " + rpcId);
       host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
       if (method === "driverStatus") {
-        const output = clone(host.driverStatusResponse);
+        const output = { ssh: true, ...clone(host.driverStatusResponse) };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshProbe") {
+        const output =
+          typeof host.rpc.sshProbeHandler === "function"
+            ? await host.rpc.sshProbeHandler(input, opts, host)
+            : { ok: true, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshExec") {
+        const output =
+          typeof host.rpc.sshExecHandler === "function"
+            ? await host.rpc.sshExecHandler(input, opts, host)
+            : {
+                stdout: "",
+                stderr: "",
+                exitCode: 0,
+                error: "",
+                cancelled: false,
+                timedOut: false,
+                hostKeyLine: "",
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshTransfer") {
+        const output =
+          typeof host.rpc.sshTransferHandler === "function"
+            ? await host.rpc.sshTransferHandler(input, opts, host)
+            : { error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshCancel") {
+        const output =
+          typeof host.rpc.sshCancelHandler === "function"
+            ? await host.rpc.sshCancelHandler(input, opts, host)
+            : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshTunnelStart") {
+        const output =
+          typeof host.rpc.sshTunnelStartHandler === "function"
+            ? await host.rpc.sshTunnelStartHandler(input, opts, host)
+            : (() => {
+                host.tunnelSeq += 1;
+                return {
+                  ok: true,
+                  tunnelId: "tunnel-" + host.tunnelSeq,
+                  port: 40000 + host.tunnelSeq,
+                  error: "",
+                  hostKeyLine: "",
+                };
+              })();
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshTunnelStop") {
+        const output =
+          typeof host.rpc.sshTunnelStopHandler === "function"
+            ? await host.rpc.sshTunnelStopHandler(input, opts, host)
+            : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "sshTunnelStatus") {
+        const output =
+          typeof host.rpc.sshTunnelStatusHandler === "function"
+            ? await host.rpc.sshTunnelStatusHandler(input, opts, host)
+            : { status: "open", error: "" };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       if (method === "dbRun") {
@@ -665,9 +739,19 @@ test("builtin database connect probes through the SSH tunnel port", async () => 
     assert.equal(dbRunCalls[0].database, "app");
     assert.equal(dbRunCalls[0].sql, "SELECT 1");
     assert.equal(dbRunCalls[0].timeoutSec, 5);
-    assert.equal(host.processes.some((p) => p.spec.program.includes("mysql")), false);
-    assert.equal(host.tunnels.length, 1);
-    assert.ok(host.tunnels[0].spec.args.includes("127.0.0.1:40001:db.internal:3306"));
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.tunnels.length, 0);
+    const sshCalls = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(sshCalls.length, 1);
+    assert.equal(sshCalls[0].input.host, "10.0.0.5");
+    assert.equal(sshCalls[0].input.port, 22);
+    assert.equal(sshCalls[0].input.username, "deploy");
+    assert.match(sshCalls[0].input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    const tunnelCalls = host.rpc.calls.filter((c) => c.method === "sshTunnelStart");
+    assert.equal(tunnelCalls.length, 1);
+    assert.equal(tunnelCalls[0].input.targetHost, "db.internal");
+    assert.equal(tunnelCalls[0].input.targetPort, 3306);
+    assert.match(tunnelCalls[0].input.requestId, /^tunnel-/);
     assert.equal(Object.prototype.hasOwnProperty.call(host.latest.connections.find((x) => x.id === db.id), "driver"), false);
 
     host.latest.request("saveConnection", {
@@ -1288,31 +1372,35 @@ test("secrets unavailable refuses to save credential connections", async () => {
 });
 
 test("ssh connect probe, read/write execution, confirmation denial, readonly denial and audit", async () => {
-  const host = start({ platform: "windows" });
+  const host = start();
   try {
-    host.spawnHandler = (spec, handle, argsText) => {
-      if (argsText.includes("echo remote-ops-ok")) return undefined;
-      if (argsText.includes("ls -la")) return { stdout: "file1\n", exit: { code: 0, timedOut: false, killed: false } };
-      if (argsText.includes("failcmd")) return { stderr: "boom\n", exit: { code: 1, timedOut: false, killed: false } };
-      return undefined;
+    host.rpc.sshExecHandler = (input) => {
+      if (input.command === "ls -la") {
+        return { stdout: "file1\n", stderr: "", exitCode: 0, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+      }
+      if (input.command === "touch /tmp/x") {
+        return { stdout: "", stderr: "", exitCode: 0, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+      }
+      if (input.command === "failcmd") {
+        return { stdout: "", stderr: "boom\n", exitCode: 1, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+      }
+      return { stdout: "", stderr: "", exitCode: 0, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
     };
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     host.latest.request("connect", { id: conn.id });
     await waitFor(() => host.latest.connections[0].status === "connected");
-    assert.equal(host.listeners.length, 1);
-    assert.equal(host.listeners[0].closed, false);
-
-    const probe = host.processes[0];
-    assert.equal(probe.spec.program, "ssh.exe");
-    assert.ok(probe.spec.args.includes("StrictHostKeyChecking=accept-new"));
-    assert.ok(probe.spec.args.includes("UserKnownHostsFile=/data/plugin/known_hosts"));
-    assert.ok(probe.spec.args.includes("IdentitiesOnly=yes"));
-    assert.ok(probe.spec.args.includes("BatchMode=yes"));
-    assert.equal(probe.spec.env.SSH_ASKPASS, "/plugin/askpass");
-    assert.ok(host.dataWrites.some((w) => w.temp && w.rel.startsWith("remoteops-key-")));
-    await waitFor(() => !Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+    const probeCalls = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(probeCalls.length, 1);
+    assert.equal(probeCalls[0].input.host, "10.0.0.5");
+    assert.equal(probeCalls[0].input.port, 22);
+    assert.equal(probeCalls[0].input.username, "deploy");
+    assert.equal(probeCalls[0].input.timeoutSec, 15);
+    assert.match(probeCalls[0].input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(probeCalls[0].input.knownHosts, "");
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.tunnels.length, 0);
 
     // read-only job needs no confirmation
     host.rpc.incoming.push(
@@ -1329,6 +1417,11 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
     const finish1 = host.rpc.finishCalls.find((f) => f.input.id === "job-1");
     assert.equal(finish1.input.result.exitCode, 0);
     assert.equal(finish1.input.result.stdout, "file1\n");
+    const execCall1 = host.rpc.calls.find((c) => c.method === "sshExec" && c.input.command === "ls -la");
+    assert.ok(execCall1);
+    assert.match(execCall1.input.requestId, /^ssh-/);
+    assert.equal(execCall1.input.timeoutSec, 30);
+    assert.match(execCall1.input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-1" && op.status === "ok"));
     const op1 = host.latest.operations.find((op) => op.id === "job-1");
     assert.equal(op1.write, false);
@@ -1343,7 +1436,7 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
     assert.equal(audit[0].exitCode, 0);
 
     // write job waits for confirmation and is denied
-    const spawnsBeforeDeny = host.processes.length;
+    const execCallsBeforeDeny = host.rpc.calls.filter((c) => c.method === "sshExec").length;
     host.rpc.incoming.push(
       makeReq({
         id: "job-2",
@@ -1356,14 +1449,14 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-2"));
     assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-2"), false);
-    assert.equal(host.processes.length, spawnsBeforeDeny);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshExec").length, execCallsBeforeDeny);
     host.latest.request("confirm", { jobId: "job-2", allow: false });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-2"));
     const finish2 = host.rpc.finishCalls.find((f) => f.input.id === "job-2");
     assert.equal(finish2.input.result.denied, true);
     assert.match(finish2.input.result.error, /拒绝/);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-2" && op.status === "denied"));
-    assert.equal(host.processes.length, spawnsBeforeDeny);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshExec").length, execCallsBeforeDeny);
     audit = host.storeValues.audit;
     assert.equal(audit[1].status, "denied");
     assert.equal(audit[1].write, true);
@@ -1384,8 +1477,7 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-3"));
     const finish3 = host.rpc.finishCalls.find((f) => f.input.id === "job-3");
     assert.equal(finish3.input.result.exitCode, 0);
-    const job3Proc = host.processes.find((p) => p.spec.args.includes("touch /tmp/x"));
-    assert.ok(job3Proc);
+    assert.ok(host.rpc.calls.some((c) => c.method === "sshExec" && c.input.command === "touch /tmp/x"));
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-3" && op.status === "ok"));
 
     // readonly connection rejects writes without a confirmation
@@ -1448,6 +1540,15 @@ test("ssh connect probe, read/write execution, confirmation denial, readonly den
 test("AI operations auto-connect a saved disconnected connection and share one probe", async () => {
   const host = start();
   try {
+    host.rpc.sshExecHandler = (input) => ({
+      stdout: input.command === "ls -la" ? "hello\n" : "",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
@@ -1479,9 +1580,9 @@ test("AI operations auto-connect a saved disconnected connection and share one p
     assert.equal(f2.input.result.exitCode, 0);
     assert.match(f1.input.result.stdout, /hello/);
     await waitFor(() => host.latest.connections[0].status === "connected");
-    const probes = host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok"));
+    const probes = host.rpc.calls.filter((c) => c.method === "sshProbe");
     assert.equal(probes.length, 1);
-    assert.equal(host.listeners.length, 1);
+    assert.equal(host.processes.length, 0);
   } finally {
     cleanupHost(host);
   }
@@ -1490,10 +1591,13 @@ test("AI operations auto-connect a saved disconnected connection and share one p
 test("auto-connect failure is returned to the AI with the connection error", async () => {
   const host = start();
   try {
-    host.probeResult = {
-      stderr: "Permission denied (publickey).",
-      exit: { code: 255, timedOut: false, killed: false },
-    };
+    host.rpc.sshProbeHandler = () => ({
+      ok: false,
+      error: "Permission denied (publickey).",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
@@ -1521,6 +1625,15 @@ test("auto-connect failure is returned to the AI with the connection error", asy
 test("write confirmation happens before auto-connect and execution", async () => {
   const host = start();
   try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
@@ -1536,21 +1649,30 @@ test("write confirmation happens before auto-connect and execution", async () =>
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-write-auto"));
     assert.equal(host.latest.connections[0].status, "disconnected");
-    assert.equal(host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok")).length, 0);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshProbe").length, 0);
     host.latest.request("confirm", { jobId: "job-write-auto", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-write-auto"));
     const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-write-auto");
     assert.equal(finish.input.result.exitCode, 0);
-    assert.ok(host.processes.some((p) => p.spec.args.includes("touch /tmp/auto-confirmed")));
+    assert.ok(host.rpc.calls.some((c) => c.method === "sshExec" && c.input.command === "touch /tmp/auto-confirmed"));
     await waitFor(() => host.latest.connections[0].status === "connected");
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshProbe").length, 1);
   } finally {
     cleanupHost(host);
   }
 });
 
-test("askpass answers secret prompts with the stored credential and ignores non-secret prompts", async () => {
+test("ssh2 probe sends stored auth, persists new host keys and fails closed when unavailable", async () => {
   const host = start();
   try {
+    let hostKeyLine = "10.0.0.5 ssh-ed25519 AAAANEWHOSTKEY";
+    host.rpc.sshProbeHandler = () => ({
+      ok: true,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine,
+    });
     host.latest.request(
       "saveConnection",
       sshPayload(host, { auth: "password", sshKey: "", sshPassword: "login-pw" })
@@ -1559,57 +1681,56 @@ test("askpass answers secret prompts with the stored credential and ignores non-
     const conn = host.latest.connections[0];
     host.latest.request("connect", { id: conn.id });
     await waitFor(() => host.latest.connections[0].status === "connected");
-    const listener = host.listeners[0];
-    let secretAnswer = "unset";
-    listener.Prompted.Fire({
-      Id: "p1",
-      Prompt: "user@host's password:",
-      Secret: true,
-      Respond(answer) {
-        secretAnswer = answer;
-      },
-    });
-    assert.equal(secretAnswer, "login-pw");
-    let confirmAnswer = "unset";
-    listener.Prompted.Fire({
-      Id: "p2",
-      Prompt: "Are you sure you want to continue connecting?",
-      Secret: false,
-      Respond(answer) {
-        confirmAnswer = answer;
-      },
-    });
-    assert.equal(confirmAnswer, null);
-    const probe = host.processes[0];
-    assert.ok(probe.spec.args.includes("PubkeyAuthentication=no"));
-    assert.ok(probe.spec.args.includes("PreferredAuthentications=password,keyboard-interactive"));
-    assert.ok(!probe.spec.args.includes("-i"));
+    const probes = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(probes.length, 1);
+    assert.equal(probes[0].input.password, "login-pw");
+    assert.equal(probes[0].input.privateKey, "");
+    assert.equal(probes[0].input.knownHosts.includes("AAAANEWHOSTKEY"), false);
+    const known = Array.from(host.dataFiles.entries()).find(([k]) => k === "data:known_hosts");
+    assert.ok(known);
+    assert.match(String(known[1]), /AAAANEWHOSTKEY/);
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.tunnels.length, 0);
 
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-hang",
-        action: "ssh_exec",
-        connectionId: conn.id,
-        payload: { command: "sleep 99", timeoutSec: 30 },
-        needsConfirm: false,
-        meta: { readOnly: true },
-      })
-    );
-    host.spawnHandler = (spec, handle, argsText) => (argsText.includes("sleep 99") ? "pending" : undefined);
-    await waitFor(() => host.latest.operations.some((op) => op.id === "job-hang" && op.status === "running"));
-    const hangProc = host.processes.find((p) => p.spec.args.includes("sleep 99"));
-    assert.ok(hangProc);
-    host.rpc.cancelSet.add("job-hang");
-    await waitFor(() => hangProc.killCount > 0);
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-hang"));
-    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-hang");
-    assert.equal(finish.input.result.cancelled, true);
-    await waitFor(() => host.latest.operations.some((op) => op.id === "job-hang" && op.status === "cancelled"));
-    assert.equal(host.storeValues.audit[0].status, "cancelled");
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "disconnected");
+    hostKeyLine = "";
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const probes2 = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(probes2.length, 2);
+    assert.match(probes2[1].input.knownHosts, /AAAANEWHOSTKEY/);
 
+    host.rpc.sshProbeHandler = () => ({
+      ok: false,
+      error: "Host key verification failed for 10.0.0.5: key mismatch",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "disconnected");
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "error");
+    assert.match(host.latest.connections[0].error, /Host key verification failed/);
+  } finally {
     cleanupHost(host);
-    assert.equal(listener.closed, true);
-    assert.equal(host.withdrawn, true);
+  }
+});
+
+test("SSH fails closed when ssh2 driver or same-machine server is unavailable", async () => {
+  const host = start({
+    serverEndpoint: { sameMachine: false },
+    driverStatusResponse: { ssh: true },
+  });
+  try {
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "error");
+    assert.match(host.latest.connections[0].error, /内置 SSH 驱动不可用/);
+    assert.equal(host.rpc.calls.some((c) => c.method === "sshProbe"), false);
   } finally {
     cleanupHost(host);
   }
@@ -1711,6 +1832,15 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
       }
       return { columns: ["v"], rows: [["42"]], affectedRows: 0, error: "", cancelled: false, timedOut: false };
     };
+    let tunnelStatus = "open";
+    host.rpc.sshTunnelStartHandler = (input) => ({
+      ok: true,
+      tunnelId: "tunnel-db",
+      port: 40001,
+      error: "",
+      hostKeyLine: "",
+    });
+    host.rpc.sshTunnelStatusHandler = () => ({ status: tunnelStatus, error: "" });
     host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
     await waitFor(() => host.latest.connections.length === 1);
     const ssh = host.latest.connections[0];
@@ -1728,7 +1858,6 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
     });
     await waitFor(() => host.latest.connections.length === 2);
     const db = host.latest.connections.find((c) => c.kind === "mysql");
-    // Connecting the DB connection automatically connects its SSH tunnel connection.
     host.latest.request("connect", { id: db.id });
     await waitFor(() => {
       const c = host.latest.connections.find((x) => x.id === db.id);
@@ -1738,15 +1867,16 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
       const c = host.latest.connections.find((x) => x.id === ssh.id);
       return c && c.status === "connected";
     });
-    assert.equal(host.processes.filter((p) => p.spec.args.includes("echo remote-ops-ok")).length, 1);
-    assert.equal(host.tunnels.length, 1);
-    const tunnel = host.tunnels[0];
-    assert.ok(tunnel.spec.args.includes("-N"));
-    assert.ok(tunnel.spec.args.includes("-L"));
-    assert.ok(tunnel.spec.args.includes("127.0.0.1:40001:db.internal:3306"));
-    assert.ok(tunnel.spec.args.includes("ExitOnForwardFailure=yes"));
-    assert.equal(tunnel.spec.env.SSH_ASKPASS, "/plugin/askpass");
-    assert.ok(Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+    const probes = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(probes.length, 1);
+    const tunnelStart = host.rpc.calls.find((c) => c.method === "sshTunnelStart");
+    assert.ok(tunnelStart);
+    assert.equal(tunnelStart.input.targetHost, "db.internal");
+    assert.equal(tunnelStart.input.targetPort, 3306);
+    assert.equal(tunnelStart.input.username, "deploy");
+    assert.match(tunnelStart.input.requestId, /^tunnel-/);
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.tunnels.length, 0);
 
     host.rpc.incoming.push(
       makeReq({
@@ -1766,14 +1896,13 @@ test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exit
     const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-tunnel");
     assert.deepEqual(finish.input.result.rows, [["42"]]);
 
-    tunnel.exit({ code: 255, timedOut: false, killed: false });
+    tunnelStatus = "closed";
     await waitFor(() => {
       const c = host.latest.connections.find((x) => x.id === db.id);
       return c && c.status === "error";
     });
     const broken = host.latest.connections.find((x) => x.id === db.id);
-    assert.match(broken.error, /SSH 隧道已断开/);
-    await waitFor(() => !Array.from(host.dataFiles.keys()).some((k) => k.startsWith("temp:remoteops-key-")));
+    assert.match(broken.error, /SSH 隧道.*已断开/);
   } finally {
     cleanupHost(host);
   }
@@ -1795,17 +1924,35 @@ test("a slow poll target does not block polling other directories", async () => 
   }
 });
 
-test("disconnect kills active processes and cleanup closes listeners and withdraws contract", async () => {
+test("disconnect cancels active SSH RPC jobs, stops tunnels and cleanup withdraws contract", async () => {
   const host = start();
   try {
-    host.spawnHandler = (spec, handle, argsText) => (argsText.includes("hang cmd") ? "pending" : undefined);
+    let resolveExec = null;
+    host.rpc.sshExecHandler = () =>
+      new Promise((resolve) => {
+        resolveExec = resolve;
+      });
+    host.rpc.sshCancelHandler = () => {
+      if (resolveExec) {
+        const finish = resolveExec;
+        resolveExec = null;
+        finish({
+          stdout: "",
+          stderr: "",
+          exitCode: null,
+          error: "",
+          cancelled: true,
+          timedOut: false,
+          hostKeyLine: "",
+        });
+      }
+      return { ok: true };
+    };
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     host.latest.request("connect", { id: conn.id });
     await waitFor(() => host.latest.connections[0].status === "connected");
-    const listener = host.listeners[0];
-    const probeCount = host.processes.length;
     host.rpc.incoming.push(
       makeReq({
         id: "job-hang",
@@ -1816,16 +1963,18 @@ test("disconnect kills active processes and cleanup closes listeners and withdra
         meta: { readOnly: true },
       })
     );
-    await waitFor(() => host.processes.length > probeCount);
-    const hangProc = host.processes[host.processes.length - 1];
+    await waitFor(() => host.rpc.calls.some((c) => c.method === "sshExec"));
+    const execCall = host.rpc.calls.find((c) => c.method === "sshExec");
+    assert.ok(execCall);
     host.latest.request("disconnect", { id: conn.id });
-    await waitFor(() => hangProc.killCount > 0);
+    await waitFor(() => host.rpc.calls.some((c) => c.method === "sshCancel"));
+    const cancelCall = host.rpc.calls.find((c) => c.method === "sshCancel");
+    assert.equal(cancelCall.input.requestId, execCall.input.requestId);
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-hang"));
     const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-hang");
     assert.equal(finish.input.result.cancelled, true);
     assert.match(finish.input.result.error, /连接已断开/);
-    assert.equal(host.latest.connections[0].status, "disconnected");
-    assert.equal(listener.closed, true);
+    await waitFor(() => host.latest.connections[0].status === "disconnected");
 
     host.dispose();
     assert.equal(host.withdrawn, true);
@@ -1933,12 +2082,12 @@ test("Redis connect tunnels through SSH and probes the mapped port", async () =>
     const probe = calls.find((c) => c.args[0] === "PING");
     assert.equal(probe.host, "127.0.0.1");
     assert.equal(probe.port, 40001);
-    assert.equal(host.tunnels.length, 1);
-    assert.ok(host.tunnels[0].spec.args.includes("127.0.0.1:40001:redis.internal:6379"));
-    assert.equal(
-      host.processes.some((p) => /redis|mysql|psql/.test(p.spec.program)),
-      false
-    );
+    const tunnelStart = host.rpc.calls.find((c) => c.method === "sshTunnelStart");
+    assert.ok(tunnelStart);
+    assert.equal(tunnelStart.input.targetHost, "redis.internal");
+    assert.equal(tunnelStart.input.targetPort, 6379);
+    assert.equal(host.tunnels.length, 0);
+    assert.equal(host.processes.length, 0);
   } finally {
     cleanupHost(host);
   }
@@ -3457,18 +3606,32 @@ test("S3 job type checks reject mismatched tools and connections without calling
 });
 
 test("SSH file upload and download resolve workspace paths, confirm, enforce readonly, cancel and report errors", async () => {
-  const host = start({ platform: "windows" });
+  const host = start();
   try {
-    host.spawnHandler = (spec, handle, argsText) => {
-      if (argsText.includes("echo remote-ops-ok")) return undefined;
-      if (spec.program === "scp.exe" && argsText.includes("fail.bin")) {
+    let pendingTransfer = null;
+    host.rpc.sshTransferHandler = (input) => {
+      if (input.remotePath === "/srv/fail.bin") {
         return {
-          stderr: "scp: /srv/fail.bin: No such file or directory\n",
-          exit: { code: 1, timedOut: false, killed: false },
+          error: "scp: /srv/fail.bin: No such file or directory",
+          cancelled: false,
+          timedOut: false,
+          hostKeyLine: "",
         };
       }
-      if (spec.program === "scp.exe" && argsText.includes("hang.bin")) return "pending";
-      return undefined;
+      if (input.remotePath === "/srv/hang.bin") {
+        return new Promise((resolve) => {
+          pendingTransfer = { input, resolve };
+        });
+      }
+      return { error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+    };
+    host.rpc.sshCancelHandler = (input) => {
+      if (pendingTransfer && pendingTransfer.input.requestId === input.requestId) {
+        const finish = pendingTransfer.resolve;
+        pendingTransfer = null;
+        finish({ error: "", cancelled: true, timedOut: false, hostKeyLine: "" });
+      }
+      return { ok: true };
     };
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
@@ -3480,7 +3643,7 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     host.latest.request("watchDirectory", { directory: "/ws" });
     await waitFor(() => host.rpc.pollCalls.some((c) => c.options && c.options.directory === "/ws"));
 
-    const scpSpawns = () => host.processes.filter((p) => p.spec.program === "scp.exe");
+    const transferCalls = () => host.rpc.calls.filter((c) => c.method === "sshTransfer");
 
     host.rpc.incoming.push(
       makeReq({
@@ -3495,7 +3658,7 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload"));
     const uploadConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-upload");
     assert.match(uploadConfirm.summary, /ssh upload \/ws\/upload\.txt -> \/srv\/upload\.txt/);
-    assert.equal(scpSpawns().length, 0);
+    assert.equal(transferCalls().length, 0);
     host.latest.request("confirm", { jobId: "job-upload", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload"));
     const uploadFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-upload");
@@ -3503,12 +3666,16 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     assert.equal(uploadFinish.input.result.localPath, "/ws/upload.txt");
     assert.equal(uploadFinish.input.result.remotePath, "/srv/upload.txt");
     assert.equal(uploadFinish.input.result.exitCode, 0);
-    const uploadProc = scpSpawns().find((p) => p.spec.args.includes("/ws/upload.txt"));
-    assert.ok(uploadProc);
-    assert.equal(uploadProc.spec.args[uploadProc.spec.args.length - 2], "/ws/upload.txt");
-    assert.equal(uploadProc.spec.args[uploadProc.spec.args.length - 1], "deploy@10.0.0.5:/srv/upload.txt");
-    assert.equal(uploadProc.spec.env.SSH_ASKPASS, "/plugin/askpass");
-    assert.ok(host.dataWrites.some((w) => w.temp && w.rel.startsWith("remoteops-key-")));
+    const uploadCall = transferCalls().find((c) => c.input.direction === "upload");
+    assert.ok(uploadCall);
+    assert.equal(uploadCall.input.localPath, "/ws/upload.txt");
+    assert.equal(uploadCall.input.remotePath, "/srv/upload.txt");
+    assert.equal(uploadCall.input.timeoutSec, 45);
+    assert.equal(uploadCall.input.host, "10.0.0.5");
+    assert.equal(uploadCall.input.username, "deploy");
+    assert.match(uploadCall.input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(host.processes.length, 0);
+    assert.equal(host.dataWrites.some((w) => w.temp && w.rel.startsWith("remoteops-key-")), false);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-upload" && op.status === "ok"));
     const uploadOp = host.latest.operations.find((op) => op.id === "job-upload");
     assert.equal(uploadOp.write, true);
@@ -3547,17 +3714,17 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     assert.equal(downloadFinish.input.result.localPath, "/ws/report.txt");
     assert.equal(downloadFinish.input.result.remotePath, "/srv/report.txt");
     assert.equal(downloadFinish.input.result.exitCode, 0);
-    const downloadProc = scpSpawns().find((p) => p.spec.args.includes("deploy@10.0.0.5:/srv/report.txt"));
-    assert.ok(downloadProc);
-    assert.equal(downloadProc.spec.args[downloadProc.spec.args.length - 2], "deploy@10.0.0.5:/srv/report.txt");
-    assert.equal(downloadProc.spec.args[downloadProc.spec.args.length - 1], "/ws/report.txt");
+    const downloadCall = transferCalls().find((c) => c.input.direction === "download");
+    assert.ok(downloadCall);
+    assert.equal(downloadCall.input.remotePath, "/srv/report.txt");
+    assert.equal(downloadCall.input.localPath, "/ws/report.txt");
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-download" && op.status === "ok"));
     const downloadOp = host.latest.operations.find((op) => op.id === "job-download");
     assert.equal(downloadOp.write, false);
     assert.equal(downloadOp.readOnly, true);
 
     // Upload on a read-only connection is denied before confirmation/execution.
-    const scpBeforeReadonly = scpSpawns().length;
+    const transferBeforeReadonly = transferCalls().length;
     host.rpc.incoming.push(
       makeReq({
         id: "job-upload-ro",
@@ -3573,9 +3740,9 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     assert.equal(uploadRo.input.result.denied, true);
     assert.match(uploadRo.input.result.error, /只读/);
     assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-upload-ro"), false);
-    assert.equal(scpSpawns().length, scpBeforeReadonly);
+    assert.equal(transferCalls().length, transferBeforeReadonly);
 
-    // Non-zero scp exit reports stderr and exitCode.
+    // SFTP errors are reported and status becomes error.
     host.rpc.incoming.push(
       makeReq({
         id: "job-download-fail",
@@ -3590,13 +3757,12 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     host.latest.request("confirm", { jobId: "job-download-fail", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download-fail"));
     const failFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download-fail");
-    assert.equal(failFinish.input.result.exitCode, 1);
-    assert.match(failFinish.input.result.stderr, /No such file/);
+    assert.match(failFinish.input.result.error, /No such file/);
     await waitFor(
       () => host.latest.operations.some((op) => op.id === "job-download-fail" && op.status === "error")
     );
 
-    // Cancelling kills a running scp process and finalizes as cancelled.
+    // Cancelling sends sshCancel for the active transfer and finalizes as cancelled.
     host.rpc.incoming.push(
       makeReq({
         id: "job-download-cancel",
@@ -3609,33 +3775,23 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-download-cancel"));
     host.latest.request("confirm", { jobId: "job-download-cancel", allow: true });
-    await waitFor(() =>
-      scpSpawns().some((p) => p.spec.args.some((arg) => String(arg).includes("hang.bin")))
-    );
-    const hangProc = scpSpawns().find((p) =>
-      p.spec.args.some((arg) => String(arg).includes("hang.bin"))
-    );
-    assert.ok(hangProc);
+    await waitFor(() => pendingTransfer !== null);
+    const cancelRequestId = pendingTransfer.input.requestId;
     host.rpc.cancelSet.add("job-download-cancel");
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download-cancel"));
     const cancelFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download-cancel");
     assert.equal(cancelFinish.input.result.cancelled, true);
-    assert.equal(hangProc.killCount > 0, true);
+    const cancelCall = host.rpc.calls.find((c) => c.method === "sshCancel");
+    assert.ok(cancelCall);
+    assert.equal(cancelCall.input.requestId, cancelRequestId);
   } finally {
     cleanupHost(host);
   }
 });
 
-test("relative SSH transfer paths require a workspace directory and missing scp is reported", async () => {
+test("relative SSH transfer paths require a workspace and SSH driver availability fails closed", async () => {
   const host = start();
   try {
-    host.spawnHandler = (spec, handle, argsText) => {
-      if (argsText.includes("echo remote-ops-ok")) return undefined;
-      if (spec.program === "scp") {
-        return { exit: { code: undefined, error: "ENOENT", timedOut: false, killed: false } };
-      }
-      return undefined;
-    };
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
@@ -3657,28 +3813,25 @@ test("relative SSH transfer paths require a workspace directory and missing scp 
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload-rel"));
     const relFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-upload-rel");
     assert.match(relFinish.input.result.error, /工作区/);
+    assert.equal(host.rpc.calls.some((c) => c.method === "sshTransfer"), false);
     await waitFor(
       () => host.latest.operations.some((op) => op.id === "job-upload-rel" && op.status === "error")
     );
-
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-upload-noscp",
-        action: "ssh_upload",
-        connectionId: conn.id,
-        payload: { localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", timeoutSec: 30 },
-        needsConfirm: true,
-        meta: { readOnly: false },
-      })
-    );
-    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload-noscp"));
-    host.latest.request("confirm", { jobId: "job-upload-noscp", allow: true });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload-noscp"));
-    const noScp = host.rpc.finishCalls.find((f) => f.input.id === "job-upload-noscp");
-    assert.match(noScp.input.result.error, /scp/);
-    assert.match(noScp.input.result.error, /PATH/);
   } finally {
     cleanupHost(host);
+  }
+
+  const unavailable = start({ driverStatusResponse: { ssh: false } });
+  try {
+    unavailable.latest.request("saveConnection", sshPayload(unavailable));
+    await waitFor(() => unavailable.latest.connections.length === 1);
+    const conn = unavailable.latest.connections[0];
+    unavailable.latest.request("connect", { id: conn.id });
+    await waitFor(() => unavailable.latest.connections[0].status === "error");
+    assert.match(unavailable.latest.connections[0].error, /内置 SSH 驱动不可用/);
+    assert.equal(unavailable.rpc.calls.some((c) => c.method === "sshProbe"), false);
+  } finally {
+    cleanupHost(unavailable);
   }
 });
 

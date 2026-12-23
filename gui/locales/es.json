@@ -252,5 +252,7 @@
   "fields.remotePath": "Ruta remota",
   "validation.path.control": "{{label}} no debe contener caracteres de control",
   "validation.path.required": "{{label}} es obligatorio",
-  "validation.path.tooLong": "{{label}} debe tener como máximo 4096 caracteres"
+  "validation.path.tooLong": "{{label}} debe tener como máximo 4096 caracteres",
+  "errors.sshDriverUnavailable": "Controlador SSH integrado no disponible: este servidor de OpenCode no admite ssh2 o no es un servidor local.",
+  "errors.sshProbeCancelled": "Prueba de conexión SSH cancelada"
 }

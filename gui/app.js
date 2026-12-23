@@ -1,6 +1,6 @@
 // App half of the remote-ops plugin: owns connections, OS-keychain secrets,
-// child processes/tunnels, the Askpass listener, the RPC polling loop and the
-// contract snapshot the window panel renders. Runs once per app process.
+// RPC-driven SSH/SFTP/tunnels, the RPC polling loop and the contract snapshot
+// the window panel renders. Runs once per app process.
 
 const plugin = require("@opencode/plugin");
 const commands = require("./lib/commands.js");
@@ -25,14 +25,12 @@ const SUMMARY_MAX_CHARS = 2000;
 const REQUEST_TIMEOUT_SEC = 5;
 
 module.exports = plugin.defineApp((ctx) => {
-  const Process = ctx.GetService("Process");
   const Store = ctx.GetService("Store");
   const Secrets = ctx.GetService("Secrets");
   const Server = ctx.GetService("Server");
   const Contracts = ctx.GetService("Contracts");
   const App = ctx.GetService("App");
   const System = ctx.GetService("System");
-  const Askpass = ctx.GetService("Askpass");
   const I18n = ctx.GetService("I18n");
 
   function t(key, args) {
@@ -59,7 +57,6 @@ module.exports = plugin.defineApp((ctx) => {
     Servers = null;
   }
 
-  const platform = App.Platform;
   const connectionsStore = Store.Value("connections", []);
   const auditStore = Store.Value("audit", []);
   const settingsStore = Store.Value("settings", { saveOutputSummary: false });
@@ -71,6 +68,7 @@ module.exports = plugin.defineApp((ctx) => {
     postgres: false,
     redis: false,
     s3: false,
+    ssh: false,
     runtime: "",
     version: "",
   };
@@ -208,8 +206,37 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  function knownHostsPath() {
-    return joinPath(App.PluginDataDir(), "known_hosts");
+  async function readKnownHostsText() {
+    try {
+      await knownHostsReady;
+    } catch (e) {
+      // ignore
+    }
+    try {
+      const text = await App.ReadDataFileAsync("known_hosts");
+      return typeof text === "string" ? text : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  async function persistKnownHostsLine(line) {
+    const entry = String(line || "").trim();
+    if (!entry) return;
+    try {
+      const current = await App.ReadDataFileAsync("known_hosts");
+      const text = typeof current === "string" ? current : "";
+      const existing = text.split(/\r?\n/).some((row) => row.trim() === entry);
+      if (existing) return;
+      const next =
+        text && !text.endsWith("\n") ? text + "\n" + entry + "\n" : text + entry + "\n";
+      const res = await App.WriteDataFileAsync("known_hosts", next, { createDirs: true });
+      if (res && res.ok === false) {
+        logWarn("[remote-ops] known_hosts write failed: " + String(res.error || "write failed"));
+      }
+    } catch (e) {
+      logWarn("[remote-ops] known_hosts update failed: " + errorText(e));
+    }
   }
 
   function isSameMachineServer() {
@@ -236,6 +263,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.postgres = r.postgres === true && sameMachine;
       drivers.redis = r.redis === true && sameMachine;
       drivers.s3 = r.s3 === true && sameMachine;
+      drivers.ssh = r.ssh === true && sameMachine;
       drivers.runtime = typeof r.runtime === "string" ? r.runtime : "";
       drivers.version = typeof r.version === "string" ? r.version : "";
     } catch (e) {
@@ -246,6 +274,7 @@ module.exports = plugin.defineApp((ctx) => {
       drivers.postgres = false;
       drivers.redis = false;
       drivers.s3 = false;
+      drivers.ssh = false;
       drivers.runtime = "";
       drivers.version = "";
       if (!driverStatusWarned) {
@@ -259,6 +288,35 @@ module.exports = plugin.defineApp((ctx) => {
   function ensureDriverStatus() {
     if (!driverStatusPromise) driverStatusPromise = refreshDriverStatus();
     return driverStatusPromise;
+  }
+
+  async function ensureSshReady() {
+    await ensureDriverStatus();
+    if (!(drivers.ssh === true && isSameMachineServer())) {
+      throw new Error(t("errors.sshDriverUnavailable"));
+    }
+  }
+
+  function sshSessionInput(conn, secrets) {
+    const base = {
+      host: String(conn.host || ""),
+      port: Number(conn.port || 22),
+      username: String(conn.username || ""),
+    };
+    if (conn.auth === "password") {
+      return {
+        ...base,
+        password: String((secrets && secrets.sshPassword) || ""),
+        privateKey: "",
+        passphrase: "",
+      };
+    }
+    return {
+      ...base,
+      password: "",
+      privateKey: String((secrets && secrets.sshKey) || ""),
+      passphrase: String((secrets && secrets.sshPassphrase) || ""),
+    };
   }
 
   async function ensureKnownHosts() {
@@ -407,141 +465,6 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
-  // ---------------------------------------------------- process / resource
-
-  function killHandle(handle) {
-    if (!handle) return;
-    try {
-      handle.Kill();
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  function closeListener(listener) {
-    if (!listener) return;
-    try {
-      listener.Close();
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  async function deleteTempKey(rel) {
-    if (!rel) return;
-    try {
-      await App.DeleteDataFileAsync(rel, { temp: true });
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  function cleanupTempKey(rel) {
-    if (!rel) return;
-    const promise = deleteTempKey(rel);
-    if (promise && typeof promise.catch === "function") promise.catch(() => {});
-  }
-
-  async function writeTempKey(keyText) {
-    const rel = "remoteops-key-" + safeRandomId().slice(0, 16);
-    let res;
-    try {
-      res = await App.WriteDataFileAsync(rel, String(keyText || ""), { temp: true });
-    } catch (e) {
-      throw new Error(t("errors.tempKeyWrite", { detail: errorText(e) }));
-    }
-    if (!res || res.ok === false) {
-      throw new Error(
-        t("errors.tempKeyWrite", {
-          detail: (res && res.error) || t("errors.unknown"),
-        })
-      );
-    }
-    const fullPath = joinPath(App.TempDir(), rel);
-    if (platform !== "windows") {
-      try {
-        const chmod = await Process.RunAsync({ program: "chmod", args: ["600", fullPath] });
-        if (!chmod || chmod.ok === false) {
-          const chmodFailed = t("errors.chmodFailed");
-          const detail = chmod ? chmod.error || chmod.stderr || chmodFailed : chmodFailed;
-          throw new Error(t("errors.chmodKey", { detail }));
-        }
-      } catch (e) {
-        await deleteTempKey(rel);
-        throw new Error(errorText(e));
-      }
-    }
-    return { rel, path: fullPath };
-  }
-
-  function missingClientMessage(tool, program, error) {
-    return t("errors.missingClient", {
-      tool,
-      program,
-      error: error || t("errors.unknown"),
-    });
-  }
-
-  function runCaptured(spec, onHandle) {
-    return new Promise((resolve) => {
-      let handle;
-      try {
-        handle = Process.Spawn(spec);
-      } catch (e) {
-        resolve({
-          ok: false,
-          code: undefined,
-          error: errorText(e),
-          timedOut: false,
-          killed: false,
-          stdout: "",
-          stderr: "",
-        });
-        return;
-      }
-      try {
-        if (onHandle) onHandle(handle);
-      } catch (e) {
-        // ignore
-      }
-      const out = [];
-      const err = [];
-      try {
-        handle.Output.Connect((stream, text) => {
-          if (stream === "stderr") err.push(String(text));
-          else out.push(String(text));
-        });
-      } catch (e) {
-        // ignore
-      }
-      Promise.resolve(handle.WaitAsync()).then(
-        (exit) => {
-          const e = exit || {};
-          resolve({
-            ok: !e.error && !e.timedOut && e.code === 0,
-            code: e.code,
-            error: e.error,
-            timedOut: e.timedOut === true,
-            killed: e.killed === true,
-            stdout: out.join(""),
-            stderr: err.join(""),
-          });
-        },
-        (e) => {
-          resolve({
-            ok: false,
-            code: undefined,
-            error: errorText(e),
-            timedOut: false,
-            killed: false,
-            stdout: out.join(""),
-            stderr: err.join(""),
-          });
-        }
-      );
-    });
-  }
-
   // --------------------------------------------------------------- runtime
 
   function newRuntime(id) {
@@ -550,13 +473,9 @@ module.exports = plugin.defineApp((ctx) => {
       status: "disconnected",
       error: "",
       token: 0,
-      listener: null,
       secrets: null,
-      connectProc: null,
       tunnel: null,
-      tunnelKeyRel: "",
       tunnelPort: 0,
-      tunnelStderr: "",
       probeRequestId: "",
       probeKind: "",
     };
@@ -579,12 +498,31 @@ module.exports = plugin.defineApp((ctx) => {
     if (!rt || !rt.probeRequestId) return;
     const requestId = rt.probeRequestId;
     const method =
-      rt.probeKind === "redis" ? "redisCancel" : rt.probeKind === "s3" ? "s3Cancel" : "dbCancel";
+      rt.probeKind === "redis"
+        ? "redisCancel"
+        : rt.probeKind === "s3"
+          ? "s3Cancel"
+          : rt.probeKind === "ssh"
+            ? "sshCancel"
+            : "dbCancel";
     rt.probeRequestId = "";
     rt.probeKind = "";
     rpcCall(method, { requestId }, null).catch((e) => {
       logWarn("[remote-ops] " + method + " probe failed: " + errorText(e));
     });
+  }
+
+  function stopTunnelRuntime(rt) {
+    const tunnel = rt ? rt.tunnel : null;
+    if (rt) {
+      rt.tunnel = null;
+      rt.tunnelPort = 0;
+    }
+    if (tunnel && tunnel.tunnelId) {
+      rpcCall("sshTunnelStop", { tunnelId: tunnel.tunnelId }, null).catch((e) => {
+        logWarn("[remote-ops] sshTunnelStop failed: " + errorText(e));
+      });
+    }
   }
 
   function stopRuntime(id, finalStatus, finalError) {
@@ -594,20 +532,13 @@ module.exports = plugin.defineApp((ctx) => {
     rt.status = finalStatus || "disconnected";
     rt.error = finalError || "";
     cancelRuntimeProbe(rt);
-    killHandle(rt.connectProc);
-    rt.connectProc = null;
-    const tunnel = rt.tunnel;
-    rt.tunnel = null;
-    killHandle(tunnel);
-    if (rt.tunnelKeyRel) {
-      cleanupTempKey(rt.tunnelKeyRel);
-      rt.tunnelKeyRel = "";
+    if (rt.tunnelStartRequestId) {
+      const requestId = rt.tunnelStartRequestId;
+      rt.tunnelStartRequestId = "";
+      rpcCall("sshCancel", { requestId }, null).catch(() => {});
     }
-    closeListener(rt.listener);
-    rt.listener = null;
+    stopTunnelRuntime(rt);
     rt.secrets = null;
-    rt.tunnelPort = 0;
-    rt.tunnelStderr = "";
   }
 
   function disconnectConnection(id, finalStatus, finalError) {
@@ -973,153 +904,51 @@ module.exports = plugin.defineApp((ctx) => {
     const text = redactSecrets(
       String(message || t("errors.connectFailed"))
     ).slice(0, 800);
-    killHandle(rt.connectProc);
-    rt.connectProc = null;
-    const tunnel = rt.tunnel;
-    rt.tunnel = null;
-    killHandle(tunnel);
-    if (rt.tunnelKeyRel) {
-      cleanupTempKey(rt.tunnelKeyRel);
-      rt.tunnelKeyRel = "";
-    }
-    closeListener(rt.listener);
-    rt.listener = null;
-    rt.secrets = null;
-    rt.tunnelPort = 0;
-    rt.tunnelStderr = "";
-    rt.status = "error";
-    rt.error = text;
+    stopRuntime(connId, "error", text);
     logWarn("[remote-ops] connect " + connId + " failed: " + text);
     bump(true);
   }
 
   async function connectSsh(conn, rt, token, secrets) {
-    let listener = null;
+    await ensureSshReady();
+    if (!runtimeIsCurrent(rt, token)) return;
+    const requestId = "probe-" + safeRandomId().slice(0, 16);
+    rt.probeRequestId = requestId;
+    rt.probeKind = "ssh";
+    let res;
     try {
-      listener = Askpass.Listen();
-    } catch (e) {
-      throw new Error(t("errors.askpass", { detail: errorText(e) }));
-    }
-    if (!runtimeIsCurrent(rt, token)) {
-      closeListener(listener);
-      return;
-    }
-    rt.listener = listener;
-    listener.Prompted.Connect((prompt) => {
-      if (!runtimeIsCurrent(rt, token) || rt.listener !== listener) {
-        try {
-          if (prompt) prompt.Respond(null);
-        } catch (e) {
-          // ignore
-        }
-        return;
-      }
-      let answer = null;
-      if (prompt && prompt.Secret === true && rt.secrets) {
-        if (conn.auth === "password") answer = rt.secrets.sshPassword || null;
-        else answer = rt.secrets.sshPassphrase || null;
-      }
-      try {
-        if (prompt) prompt.Respond(answer);
-      } catch (e) {
-        // ignore
-      }
-    });
-    listener.Cleared.Connect(() => {});
-
-    let tempKey = null;
-    try {
-      let keyPath = "";
-      if (conn.auth === "key") {
-        tempKey = await writeTempKey(secrets.sshKey || "");
-        if (!runtimeIsCurrent(rt, token)) return;
-        keyPath = tempKey.path;
-      }
-      const args = commands.buildSshExecArgs(conn, "echo remote-ops-ok", {
-        keyPath,
-        knownHostsPath: knownHostsPath(),
-        hasPassphrase: conn.auth === "key" && !!secrets.sshPassphrase,
-      });
-      const program = commands.programFor("ssh", platform);
-      const out = await runCaptured(
+      res = await rpcCall(
+        "sshProbe",
         {
-          program,
-          args,
-          env: listener.Env || {},
-          timeout: SSH_CONNECT_TIMEOUT_SEC,
-          stderrFile: true,
+          requestId,
+          ...sshSessionInput(conn, secrets),
+          knownHosts: await readKnownHostsText(),
+          timeoutSec: SSH_CONNECT_TIMEOUT_SEC,
         },
-        (handle) => {
-          if (runtimeIsCurrent(rt, token)) rt.connectProc = handle;
-          else killHandle(handle);
-        }
+        null,
+        SSH_CONNECT_TIMEOUT_SEC + 5
       );
-      if (rt.connectProc) rt.connectProc = null;
-      if (!runtimeIsCurrent(rt, token)) return;
-      if (out.error) throw new Error(missingClientMessage("ssh", program, out.error));
-      if (out.timedOut) {
-        throw new Error(t("errors.sshTimeout", { seconds: SSH_CONNECT_TIMEOUT_SEC }));
-      }
-      if (out.code !== 0) {
-        const detail = String(out.stderr || out.stdout || "").trim();
-        throw new Error(
-          detail
-            ? detail.slice(0, 600)
-            : t("errors.sshExit", {
-                code: out.code === undefined ? "?" : out.code,
-              })
-        );
-      }
-      rt.status = "connected";
-      rt.error = "";
-      bump(true);
+    } catch (e) {
+      throw new Error(errorText(e));
     } finally {
-      if (tempKey) await deleteTempKey(tempKey.rel);
+      if (rt.probeRequestId === requestId) {
+        rt.probeRequestId = "";
+        rt.probeKind = "";
+      }
     }
-  }
-
-  function onTunnelExited(conn, rt, token, tunnelProc, exit) {
-    if (!runtimeIsCurrent(rt, token) || rt.tunnel !== tunnelProc) return;
-    rt.tunnel = null;
-    rt.tunnelPort = 0;
-    if (rt.tunnelKeyRel) {
-      cleanupTempKey(rt.tunnelKeyRel);
-      rt.tunnelKeyRel = "";
+    if (!runtimeIsCurrent(rt, token)) return;
+    if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+    if (res && res.cancelled === true) {
+      throw new Error(t("errors.sshProbeCancelled"));
     }
-    const e = exit || {};
-    const detail = rt.tunnelStderr ? rt.tunnelStderr.trim() : "";
-    const codeText =
-      e.code !== undefined && e.code !== null
-        ? t("errors.exitCode", { code: e.code })
-        : e.error
-          ? String(e.error)
-          : t("errors.exited");
-    const reason = redactSecrets(
-      detail
-        ? t("errors.sshTunnelDisconnectedDetail", { codeText, detail })
-        : t("errors.sshTunnelDisconnected", { codeText })
-    ).slice(0, 600);
-    if (rt.status === "connecting") {
-      rt.token = ++attemptSeq;
-      rt.status = "error";
-      rt.error = reason;
-      rt.tunnelStderr = "";
-      killHandle(rt.connectProc);
-      rt.connectProc = null;
-      closeListener(rt.listener);
-      rt.listener = null;
-      rt.secrets = null;
-      logWarn("[remote-ops] tunnel for " + conn.id + " exited while connecting: " + reason);
-      bump(true);
-      return;
+    if (res && res.timedOut === true) {
+      throw new Error(t("errors.sshTimeout", { seconds: SSH_CONNECT_TIMEOUT_SEC }));
     }
-    rt.status = "error";
-    rt.error = reason;
-    rt.tunnelStderr = "";
-    closeListener(rt.listener);
-    rt.listener = null;
-    rt.secrets = null;
-    cancelJobsForConnection(conn.id, t("errors.sshTunnelClosed"));
+    if (!res || res.ok !== true) {
+      throw new Error((res && res.error) || t("errors.connectFailed"));
+    }
+    rt.status = "connected";
+    rt.error = "";
     bump(true);
   }
 
@@ -1130,7 +959,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (isStillWanted && !isStillWanted()) return "";
       const rt = runtime.get(tunnelConn.id);
       const status = rt ? rt.status : "disconnected";
-      if (status === "connected" && rt && rt.listener && rt.secrets) return "";
+      if (status === "connected" && rt && rt.secrets) return "";
       if (status === "connecting") {
         if (System.Now() > deadline) {
           return t("errors.sshTunnelAutoTimeout", { name: tunnelConn.name });
@@ -1183,71 +1012,51 @@ module.exports = plugin.defineApp((ctx) => {
     if (!runtimeIsCurrent(rt, token)) return 0;
     if (tunnelReadyError) throw new Error(tunnelReadyError);
     const tunnelRt = runtime.get(tunnelConn.id);
-    if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.listener || !tunnelRt.secrets) {
+    if (!tunnelRt || tunnelRt.status !== "connected" || !tunnelRt.secrets) {
       throw new Error(t("errors.sshTunnelNotReady", { name: tunnelConn.name }));
     }
-    const localPort = System.FreePort();
-    if (!localPort) throw new Error(t("errors.localPortFailed"));
-    let tempKey = null;
-    let tunnelProc = null;
+    await ensureSshReady();
+    if (!runtimeIsCurrent(rt, token)) return 0;
+    const requestId = "tunnel-" + safeRandomId().slice(0, 16);
+    rt.tunnelStartRequestId = requestId;
+    let res;
     try {
-      let keyPath = "";
-      if (tunnelConn.auth === "key") {
-        tempKey = await writeTempKey(tunnelRt.secrets.sshKey || "");
-        keyPath = tempKey.path;
-      }
-      if (!runtimeIsCurrent(rt, token)) {
-        if (tempKey) await deleteTempKey(tempKey.rel);
-        return 0;
-      }
-      const args = commands.buildSshTunnelArgs(
-        tunnelConn,
-        { localPort, dbHost: conn.dbHost, dbPort: conn.dbPort },
+      res = await rpcCall(
+        "sshTunnelStart",
         {
-          keyPath,
-          knownHostsPath: knownHostsPath(),
-          hasPassphrase: tunnelConn.auth === "key" && !!tunnelRt.secrets.sshPassphrase,
-        }
+          requestId,
+          ...sshSessionInput(tunnelConn, tunnelRt.secrets),
+          knownHosts: await readKnownHostsText(),
+          targetHost: conn.dbHost,
+          targetPort: Number(conn.dbPort),
+          timeoutSec: 15,
+        },
+        null,
+        20
       );
-      try {
-        tunnelProc = Process.Spawn({
-          program: commands.programFor("ssh", platform),
-          args,
-          keepStdin: true,
-          stderrFile: false,
-          env: tunnelRt.listener.Env || {},
-        });
-      } catch (e) {
-        if (tempKey) await deleteTempKey(tempKey.rel);
-        throw new Error(missingClientMessage("ssh", commands.programFor("ssh", platform), errorText(e)));
-      }
-      rt.tunnel = tunnelProc;
-      rt.tunnelPort = localPort;
-      rt.tunnelKeyRel = tempKey ? tempKey.rel : "";
-      rt.tunnelStderr = "";
-      try {
-        tunnelProc.Output.Connect((stream, text) => {
-          if (stream === "stderr" && runtimeIsCurrent(rt, token) && rt.tunnel === tunnelProc) {
-            rt.tunnelStderr = (rt.tunnelStderr + String(text)).slice(-4096);
-          }
-        });
-      } catch (e) {
-        // ignore
-      }
-      try {
-        tunnelProc.Exited.Connect((exit) => {
-          onTunnelExited(conn, rt, token, tunnelProc, exit);
-        });
-      } catch (e) {
-        // ignore
-      }
-      return localPort;
     } catch (e) {
-      if (tempKey && (!rt.tunnel || rt.tunnelKeyRel !== tempKey.rel)) {
-        await deleteTempKey(tempKey.rel);
-      }
-      throw e;
+      throw new Error(errorText(e));
+    } finally {
+      if (rt.tunnelStartRequestId === requestId) rt.tunnelStartRequestId = "";
     }
+    if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+    if (!res || res.ok !== true) {
+      throw new Error((res && res.error) || t("errors.connectFailed"));
+    }
+    if (!runtimeIsCurrent(rt, token)) {
+      rpcCall("sshTunnelStop", { tunnelId: res.tunnelId }, null).catch(() => {});
+      return 0;
+    }
+    const port = Number(res.port) || 0;
+    if (!port) {
+      if (res.tunnelId) {
+        rpcCall("sshTunnelStop", { tunnelId: res.tunnelId }, null).catch(() => {});
+      }
+      throw new Error(t("errors.localPortFailed"));
+    }
+    rt.tunnel = { tunnelId: res.tunnelId };
+    rt.tunnelPort = port;
+    return port;
   }
 
   async function probeBuiltinDb(conn, rt, token, secrets, host, port) {
@@ -1348,11 +1157,7 @@ module.exports = plugin.defineApp((ctx) => {
       await probeBuiltinDb(conn, rt, token, secrets, host, port);
     } catch (e) {
       if (!runtimeIsCurrent(rt, token)) return;
-      const detail = rt.tunnelStderr ? String(rt.tunnelStderr).trim() : "";
-      const suffix = detail
-        ? t("errors.tunnelOutputSuffix", { detail: detail.slice(-500) })
-        : "";
-      throw new Error(errorText(e) + suffix);
+      throw new Error(errorText(e));
     }
     if (!runtimeIsCurrent(rt, token)) return;
     rt.status = "connected";
@@ -1932,7 +1737,7 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const rt = runtime.get(job.connectionId);
-    if (!rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
       const msg = t("errors.connectionNotOpenReconnect");
       await finalizeJob(job, {
         status: "error",
@@ -1954,80 +1759,24 @@ module.exports = plugin.defineApp((ctx) => {
       await finalizeCancelled(job);
       return;
     }
-    const program = commands.programFor("ssh", platform);
     const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
-    let tempKey = null;
-    let handle = null;
+    const requestId = "ssh-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinRequestId = requestId;
+    job.builtinKind = "ssh";
+    let res;
     try {
-      let keyPath = "";
-      if (conn.auth === "key") {
-        tempKey = await writeTempKey(rt.secrets.sshKey || "");
-        keyPath = tempKey.path;
-      }
-      if (job.cancelRequested) {
-        await finalizeCancelled(job);
-        return;
-      }
-      const args = commands.buildSshExecArgs(conn, String(job.payload.command || ""), {
-        keyPath,
-        knownHostsPath: knownHostsPath(),
-        hasPassphrase: conn.auth === "key" && !!rt.secrets.sshPassphrase,
-      });
-      try {
-        handle = Process.Spawn({
-          program,
-          args,
-          env: rt.listener.Env || {},
-          timeout: timeoutSec,
-          stderrFile: true,
-        });
-      } catch (e) {
-        throw new Error(missingClientMessage("ssh", program, errorText(e)));
-      }
-      job.handle = handle;
-      if (job.cancelRequested) killHandle(handle);
-      handle.Output.Connect((stream, text) => {
-        if (stream === "stderr") op.stderr = appendCapped(op.stderr, String(text));
-        else op.stdout = appendCapped(op.stdout, String(text));
-        publishSoon();
-      });
-      let exit;
-      try {
-        exit = await handle.WaitAsync();
-      } catch (e) {
-        exit = { error: errorText(e), timedOut: false, killed: true };
-      }
-      if (job.handle === handle) job.handle = null;
-      const e = exit || {};
-      const cancelled = job.cancelRequested === true;
-      const timedOut = e.timedOut === true && !cancelled;
-      let errorMsg = "";
-      if (e.error) errorMsg = missingClientMessage("ssh", program, e.error);
-      if (job.cancelReason) errorMsg = job.cancelReason;
-      const exitCode = e.code !== undefined && e.code !== null ? e.code : null;
-      let status;
-      if (cancelled) status = "cancelled";
-      else if (timedOut) status = "timeout";
-      else if (e.error) status = "error";
-      else if (exitCode === 0) status = "ok";
-      else status = "error";
-      const durationMs = Math.max(0, System.Now() - op.startedAt);
-      const auditError =
-        errorMsg || (status === "error" ? String(op.stderr || "").trim().slice(0, 500) : "");
-      await finalizeJob(job, {
-        status,
-        exitCode,
-        error: auditError,
-        result: {
-          exitCode,
-          stdout: op.stdout,
-          stderr: op.stderr,
-          durationMs,
-          timedOut,
-          cancelled,
-          error: errorMsg,
+      res = await rpcCall(
+        "sshExec",
+        {
+          requestId,
+          ...sshSessionInput(conn, rt.secrets),
+          knownHosts: await readKnownHostsText(),
+          command: String(job.payload.command || ""),
+          timeoutSec,
         },
-      });
+        job.dir,
+        timeoutSec + 30
+      );
     } catch (e) {
       const msg = errorText(e);
       if (job.cancelRequested) {
@@ -2048,10 +1797,49 @@ module.exports = plugin.defineApp((ctx) => {
           },
         });
       }
+      return;
     } finally {
-      if (job.handle === handle) job.handle = null;
-      if (tempKey) await deleteTempKey(tempKey.rel);
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
     }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+    const r = res && typeof res === "object" ? res : {};
+    const timedOut = r.timedOut === true;
+    const stdout = typeof r.stdout === "string" ? r.stdout : "";
+    const stderr = typeof r.stderr === "string" ? r.stderr : "";
+    op.stdout = appendCapped("", stdout);
+    op.stderr = appendCapped("", stderr);
+    const exitCode = Number.isInteger(r.exitCode) ? r.exitCode : null;
+    const errorMsg = timedOut ? "" : typeof r.error === "string" ? r.error : "";
+    let status;
+    if (timedOut) status = "timeout";
+    else if (errorMsg) status = "error";
+    else if (exitCode === 0) status = "ok";
+    else status = "error";
+    const durationMs = Math.max(0, System.Now() - op.startedAt);
+    const auditError =
+      errorMsg ||
+      (status === "error" ? (stderr.trim() ? stderr.trim().slice(0, 500) : "") : "");
+    await finalizeJob(job, {
+      status,
+      exitCode: errorMsg ? null : exitCode,
+      error: auditError,
+      result: {
+        exitCode: errorMsg ? null : exitCode,
+        stdout,
+        stderr,
+        durationMs,
+        timedOut,
+        cancelled: false,
+        error: errorMsg,
+      },
+    });
   }
 
   async function executeSshTransferJob(job) {
@@ -2114,7 +1902,7 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const rt = runtime.get(job.connectionId);
-    if (!rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
       await failEarly(t("errors.connectionNotOpenReconnect"));
       return;
     }
@@ -2123,101 +1911,75 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
 
-    const program = commands.programFor("scp", platform);
     const timeoutSec = Math.max(1, Number(payload.timeoutSec) || 300);
-    let tempKey = null;
-    let handle = null;
+    const requestId = "ssh-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinRequestId = requestId;
+    job.builtinKind = "ssh";
+    let res;
     try {
-      let keyPath = "";
-      if (conn.auth === "key") {
-        tempKey = await writeTempKey(rt.secrets.sshKey || "");
-        keyPath = tempKey.path;
-      }
-      if (job.cancelRequested) {
-        await finalizeCancelled(job);
-        return;
-      }
-      const opts = {
-        keyPath,
-        knownHostsPath: knownHostsPath(),
-        hasPassphrase: conn.auth === "key" && !!rt.secrets.sshPassphrase,
-      };
-      const args =
-        job.action === "ssh_upload"
-          ? commands.buildScpUploadArgs(conn, localPath, remotePath, opts)
-          : commands.buildScpDownloadArgs(conn, remotePath, localPath, opts);
-      try {
-        handle = Process.Spawn({
-          program,
-          args,
-          env: rt.listener.Env || {},
-          timeout: timeoutSec,
-          stderrFile: true,
-        });
-      } catch (e) {
-        throw new Error(missingClientMessage("scp", program, errorText(e)));
-      }
-      job.handle = handle;
-      if (job.cancelRequested) killHandle(handle);
-      handle.Output.Connect((stream, text) => {
-        if (stream === "stderr") op.stderr = appendCapped(op.stderr, String(text));
-        else op.stdout = appendCapped(op.stdout, String(text));
-        publishSoon();
-      });
-      let exit;
-      try {
-        exit = await handle.WaitAsync();
-      } catch (e) {
-        exit = { error: errorText(e), timedOut: false, killed: true };
-      }
-      if (job.handle === handle) job.handle = null;
-      const e = exit || {};
-      const cancelled = job.cancelRequested === true;
-      const timedOut = e.timedOut === true && !cancelled;
-      let errorMsg = "";
-      if (e.error) errorMsg = missingClientMessage("scp", program, e.error);
-      if (job.cancelReason) errorMsg = job.cancelReason;
-      const exitCode = e.code !== undefined && e.code !== null ? e.code : null;
-      let status;
-      if (cancelled) status = "cancelled";
-      else if (timedOut) status = "timeout";
-      else if (e.error) status = "error";
-      else if (exitCode === 0) status = "ok";
-      else status = "error";
-      const durationMs = duration();
-      const stderrText = String(op.stderr || "").trim();
-      const auditError =
-        errorMsg ||
-        (status === "error"
-          ? stderrText
-            ? stderrText.slice(0, 500)
-            : t("errors.transferFailed")
-          : "");
-      await finalizeJob(job, {
-        status,
-        exitCode,
-        error: auditError,
-        result: resultBase({
-          exitCode,
-          stdout: op.stdout,
-          stderr: op.stderr,
-          durationMs,
-          timedOut,
-          cancelled,
-          error: errorMsg,
-        }),
-      });
+      res = await rpcCall(
+        "sshTransfer",
+        {
+          requestId,
+          direction: job.action === "ssh_upload" ? "upload" : "download",
+          ...sshSessionInput(conn, rt.secrets),
+          knownHosts: await readKnownHostsText(),
+          localPath,
+          remotePath,
+          timeoutSec,
+        },
+        job.dir,
+        timeoutSec + 30
+      );
     } catch (e) {
-      const msg = errorText(e);
       if (job.cancelRequested) {
         await finalizeCancelled(job);
       } else {
-        await failEarly(msg);
+        await failEarly(errorText(e));
       }
+      return;
     } finally {
-      if (job.handle === handle) job.handle = null;
-      if (tempKey) await deleteTempKey(tempKey.rel);
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
     }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+    const r = res && typeof res === "object" ? res : {};
+    if (r.timedOut === true) {
+      await finalizeJob(job, {
+        status: "timeout",
+        exitCode: null,
+        error: "",
+        result: resultBase({
+          exitCode: null,
+          timedOut: true,
+          cancelled: false,
+          error: "",
+        }),
+      });
+      return;
+    }
+    const err = typeof r.error === "string" ? r.error : "";
+    if (err) {
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: err,
+        result: resultBase({ exitCode: null, error: err }),
+      });
+      return;
+    }
+    await finalizeJob(job, {
+      status: "ok",
+      exitCode: 0,
+      error: "",
+      result: resultBase({ exitCode: 0, error: "" }),
+    });
   }
 
   async function executeDbJob(job) {
@@ -2813,15 +2575,13 @@ module.exports = plugin.defineApp((ctx) => {
             ? "redisCancel"
             : job.builtinKind === "s3"
               ? "s3Cancel"
-              : "dbCancel";
+              : job.builtinKind === "ssh"
+                ? "sshCancel"
+                : "dbCancel";
         rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch((e) => {
           logWarn("[remote-ops] " + cancelMethod + " failed (" + job.id + "): " + errorText(e));
         });
       }
-      return;
-    }
-    if (job.handle) {
-      killHandle(job.handle);
       return;
     }
     if (job.phase === "queued") {
@@ -3089,10 +2849,55 @@ module.exports = plugin.defineApp((ctx) => {
       });
   }
 
+  let tunnelCheckAt = 0;
+  let tunnelCheckInflight = false;
+
+  async function checkTunnels() {
+    if (tunnelCheckInflight || disposed) return;
+    const entries = [];
+    for (const [connId, rt] of runtime.entries()) {
+      if (rt && rt.tunnel && rt.tunnel.tunnelId) entries.push({ connId, rt, tunnelId: rt.tunnel.tunnelId });
+    }
+    if (!entries.length) return;
+    tunnelCheckInflight = true;
+    try {
+      for (const entry of entries) {
+        if (disposed) break;
+        let res;
+        try {
+          res = await rpcCall("sshTunnelStatus", { tunnelId: entry.tunnelId }, null);
+        } catch (e) {
+          continue;
+        }
+        if (disposed || !runtimeIsCurrent(entry.rt, entry.rt.token)) continue;
+        if (!entry.rt.tunnel || entry.rt.tunnel.tunnelId !== entry.tunnelId) continue;
+        const status = res && typeof res.status === "string" ? res.status : "closed";
+        if (status === "open") continue;
+        rpcCall("sshTunnelStop", { tunnelId: entry.tunnelId }, null).catch(() => {});
+        const reason = redactSecrets(
+          (res && res.error) || t("errors.sshTunnelClosed")
+        ).slice(0, 600);
+        entry.rt.tunnel = null;
+        entry.rt.tunnelPort = 0;
+        entry.rt.status = "error";
+        entry.rt.error = reason;
+        entry.rt.secrets = null;
+        cancelJobsForConnection(entry.connId, t("errors.sshTunnelClosed"));
+        bump(true);
+      }
+    } finally {
+      tunnelCheckInflight = false;
+    }
+  }
+
   function pollAll() {
     if (disposed) return;
     const targets = [null].concat(Array.from(watchedDirs));
     for (const dir of targets) pollTarget(dir);
+    if (System.Now() - tunnelCheckAt >= 250) {
+      tunnelCheckAt = System.Now();
+      checkTunnels().catch(() => {});
+    }
   }
 
   // --------------------------------------------------------------- cleanup
@@ -3109,30 +2914,24 @@ module.exports = plugin.defineApp((ctx) => {
             ? "redisCancel"
             : job.builtinKind === "s3"
               ? "s3Cancel"
-              : "dbCancel";
+              : job.builtinKind === "ssh"
+                ? "sshCancel"
+                : "dbCancel";
         rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch(() => {});
       }
-      if (job.handle) killHandle(job.handle);
     }
     for (const rt of runtime.values()) {
       rt.token = ++attemptSeq;
       cancelRuntimeProbe(rt);
-      killHandle(rt.connectProc);
-      rt.connectProc = null;
-      const tunnel = rt.tunnel;
-      rt.tunnel = null;
-      killHandle(tunnel);
-      if (rt.tunnelKeyRel) {
-        cleanupTempKey(rt.tunnelKeyRel);
-        rt.tunnelKeyRel = "";
+      if (rt.tunnelStartRequestId) {
+        const requestId = rt.tunnelStartRequestId;
+        rt.tunnelStartRequestId = "";
+        rpcCall("sshCancel", { requestId }, null).catch(() => {});
       }
-      closeListener(rt.listener);
-      rt.listener = null;
+      stopTunnelRuntime(rt);
       rt.secrets = null;
       rt.status = "disconnected";
       rt.error = "";
-      rt.tunnelPort = 0;
-      rt.tunnelStderr = "";
     }
     pendingConfirms.clear();
   }
