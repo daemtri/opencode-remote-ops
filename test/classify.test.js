@@ -52,6 +52,42 @@ test("quoted pipeline separators and operators stay literal arguments", () => {
   assert.equal(classifyCommand("grep 'unterminated file").readOnly, false);
 });
 
+test("safe read-only redirects and command chains are allowed", () => {
+  assert.equal(classifyCommand("systemctl cat short-admin 2>&1 | head -80").readOnly, true);
+  assert.equal(
+    classifyCommand("journalctl -u short-admin --no-pager 2>/dev/null | tail -50").readOnly,
+    true
+  );
+  assert.equal(classifyCommand("cat /etc/hosts >/dev/null").readOnly, true);
+  assert.equal(classifyCommand("cat /etc/hosts 1>/dev/null 2>&1").readOnly, true);
+  assert.equal(classifyCommand("df -h /tmp | tail -3; du -sh /tmp 2>/dev/null").readOnly, true);
+  assert.equal(
+    classifyCommand(
+      "systemctl status short-admin --no-pager -l 2>&1 | head -40; echo '---PS---'; ps -ef | grep -E 'bun|short-admin' | grep -v grep; journalctl -u short-admin -n 20"
+    ).readOnly,
+    true
+  );
+  assert.equal(classifyCommand("nginx -T 2>/dev/null | grep -nE 'proxy_pass' | head -20").readOnly, true);
+  assert.equal(classifyCommand("sleep 1; systemctl is-active short-admin").readOnly, true);
+  assert.equal(classifyCommand("du -sh /mnt/app 2>&1; systemctl is-active short-admin").readOnly, true);
+  assert.equal(classifyCommand("cat a && grep b c").readOnly, true);
+  assert.equal(classifyCommand("systemctl status x | head -12; journalctl -u x -n 5").readOnly, true);
+
+  // Still reject real writes, dangerous redirects and non-read-only chains.
+  assert.equal(classifyCommand("echo hi > /tmp/a").readOnly, false);
+  assert.equal(classifyCommand("cat a 2>/tmp/err").readOnly, false);
+  assert.equal(classifyCommand("cat a >> /dev/null").readOnly, false);
+  assert.equal(classifyCommand("cat a > /dev/nullx").readOnly, false);
+  assert.equal(classifyCommand("echo ok; rm -rf /tmp/x").readOnly, false);
+  assert.equal(classifyCommand("grep a f && rm -f f").readOnly, false);
+  assert.equal(classifyCommand("grep a f || rm -f f").readOnly, false);
+  assert.equal(classifyCommand("nginx -s reload").readOnly, false);
+  assert.equal(classifyCommand("nginx").readOnly, false);
+  assert.equal(classifyCommand('echo "$(rm x)"').readOnly, false);
+  assert.equal(classifyCommand('echo "`rm x`"').readOnly, false);
+  assert.equal(classifyCommand("sleep 1 & rm x").readOnly, false);
+});
+
 test("SQL classification separates reads from writes", () => {
   assert.equal(classifySql("SELECT * FROM users").readOnly, true);
   assert.equal(classifySql("  -- comment\n SELECT 1;").readOnly, true);

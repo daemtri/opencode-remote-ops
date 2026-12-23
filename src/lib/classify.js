@@ -4,16 +4,36 @@
 
 // ------------------------------------------------------------------ shell
 
-// Splits a shell pipeline at unquoted | characters and rejects other shell
-// operators/redirections. Quote-aware so literals such as grep -E 'a|b' stay
-// part of the grep arguments instead of becoming separate pipeline commands.
-function splitPipeline(text) {
-  const segments = [];
+// Splits a shell command into pipelines at unquoted | and each pipeline into
+// segments at unquoted ; / &&. Safe output redirections (2>&1, 1>&2,
+// >/dev/null, 1>/dev/null, 2>/dev/null) are stripped; other shell operators,
+// ||, background &, input redirection and arbitrary file redirection are
+// rejected. Quote-aware so literals such as grep -E 'a|b' stay in one segment.
+function splitShellPipelines(text) {
+  const pipelines = [];
+  let pipeline = [];
   let cur = "";
   let quote = null;
+
+  function pushSegment() {
+    pipeline.push(cur);
+    cur = "";
+  }
+
+  function pushPipeline() {
+    pushSegment();
+    if (pipeline.some((segment) => segment.trim())) pipelines.push(pipeline);
+    pipeline = [];
+  }
+
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
+      if (quote === '"') {
+        if (ch === "`" || (ch === "$" && text[i + 1] === "(")) {
+          return { ok: false, reason: "command uses shell operators or redirection" };
+        }
+      }
       cur += ch;
       if (quote === '"' && ch === "\\" && i + 1 < text.length) {
         cur += text[++i];
@@ -32,14 +52,48 @@ function splitPipeline(text) {
       continue;
     }
     if (ch === "|") {
-      if (text[i + 1] === "|") {
+      if (text[i + 1] === "|" || text[i + 1] === "&") {
         return { ok: false, reason: "command uses shell operators or redirection" };
       }
-      segments.push(cur);
-      cur = "";
+      pushSegment();
       continue;
     }
-    if (/[;&<>\n\r`]/.test(ch) || (ch === "$" && text[i + 1] === "(")) {
+    if (ch === ";") {
+      pushPipeline();
+      continue;
+    }
+    if (ch === "&") {
+      if (text[i + 1] === "&") {
+        i++;
+        pushPipeline();
+        continue;
+      }
+      return { ok: false, reason: "command uses shell operators or redirection" };
+    }
+    if (ch === "\n" || ch === "\r" || ch === "`") {
+      return { ok: false, reason: "command uses shell operators or redirection" };
+    }
+    if (ch === "$" && text[i + 1] === "(") {
+      return { ok: false, reason: "command uses shell operators or redirection" };
+    }
+    if (ch === "<") {
+      return { ok: false, reason: "command uses shell operators or redirection" };
+    }
+    if (ch === ">") {
+      const rest = text.slice(i);
+      const fdMatch = /(^|[ \t])([12])$/.exec(cur);
+      const dup = /^>&([12])(?=$|[ \t|;&])/.exec(rest);
+      if (fdMatch && dup) {
+        cur = cur.slice(0, -1);
+        i += dup[0].length - 1;
+        continue;
+      }
+      const nullRedirect = /^>[ \t]*\/dev\/null(?=$|[ \t|;&])/.exec(rest);
+      if (nullRedirect) {
+        if (fdMatch) cur = cur.slice(0, -1);
+        i += nullRedirect[0].length - 1;
+        continue;
+      }
       return { ok: false, reason: "command uses shell operators or redirection" };
     }
     cur += ch;
@@ -47,8 +101,9 @@ function splitPipeline(text) {
   if (quote) {
     return { ok: false, reason: "command has an unterminated quote" };
   }
-  segments.push(cur);
-  return { ok: true, segments };
+  pushPipeline();
+  if (!pipelines.length) return { ok: false, reason: "empty command" };
+  return { ok: true, pipelines };
 }
 
 const SIMPLE_READ_ONLY = new Set([
@@ -83,6 +138,7 @@ const SIMPLE_READ_ONLY = new Set([
   "echo",
   "which",
   "whereis",
+  "sleep",
 ]);
 
 const SYSTEMCTL_READ_ONLY = new Set([
@@ -279,6 +335,15 @@ function classifySegment(segment) {
       }
       return { readOnly: true, reason: "" };
     }
+    case "nginx": {
+      if (!args.length) return { readOnly: false, reason: "nginx without a read-only option" };
+      for (const arg of args) {
+        if (!["-T", "-t", "-q", "-v", "-V"].includes(arg)) {
+          return { readOnly: false, reason: `nginx ${arg} may modify state` };
+        }
+      }
+      return { readOnly: true, reason: "" };
+    }
     case "docker": {
       const sub = firstNonOption(
         args,
@@ -365,11 +430,13 @@ function classifySegment(segment) {
 export function classifyCommand(command) {
   const text = String(command ?? "").trim();
   if (!text) return { readOnly: false, reason: "empty command" };
-  const parsed = splitPipeline(text);
+  const parsed = splitShellPipelines(text);
   if (!parsed.ok) return { readOnly: false, reason: parsed.reason };
-  for (const segment of parsed.segments) {
-    const verdict = classifySegment(segment);
-    if (!verdict.readOnly) return verdict;
+  for (const pipeline of parsed.pipelines) {
+    for (const segment of pipeline) {
+      const verdict = classifySegment(segment);
+      if (!verdict.readOnly) return verdict;
+    }
   }
   return { readOnly: true, reason: "" };
 }

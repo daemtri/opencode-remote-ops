@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）。共 256 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.5.0。**  
+> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）。共 257 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.5.0。**  
 > 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
 > 本文档用于切换会话后无上下文继续开发。
 
@@ -425,7 +425,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact（含 AWS/S3 凭据与预签名查询参数）、audit、commands（SSH/DB/Redis/S3 校验与目标显示，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Secrets（含 S3 Secret/Session Token）、known_hosts、连接/隧道、内置驱动同机检查、driverStatus 探测（含 s3/ssh）、内置 `dbRun`/`redisRun`/`s3Run`/`sshProbe`/`sshExec`/`sshTransfer`/`sshTunnel*` 与取消/超时、自动连接探测、RPC 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流面板、连接管理弹窗与表单（SSH/MySQL/PostgreSQL/Redis/S3，仅连接字段，无驱动/客户端控件）、S3 表单字段、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证（含 S3 类型选项/表单） |
-| `test/*.test.js` | 19 个文件 256 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试） | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 19 个文件 257 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试） | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动（DB/Redis/S3）/已知限制/实测记录 | ✅ |
 
 **最近一次测试结果**：`tests 230 / pass 230 / fail 0`（2026-12-23，`node --test`）。
