@@ -10,6 +10,7 @@ const {
   buildScpDownloadArgs,
   sanitizeConnection,
   connectionTarget,
+  normalizeTags,
   validateConnectionInput,
   validateHost,
   validateUser,
@@ -159,12 +160,14 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
     secret: "x",
     unknownInternal: "drop me",
     sshKeyChunks: 2,
+    tags: [" prod ", "Prod", "web", "web", "", 3],
   };
   const safe = sanitizeConnection(dirty);
   assert.deepEqual(safe, {
     id: "c-ssh",
     name: "prod",
     kind: "ssh",
+    tags: ["prod", "web"],
     readOnly: false,
     host: "10.0.0.5",
     port: 2222,
@@ -188,6 +191,51 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
   const dbSafe = sanitizeConnection({ ...pgConn, dbPassword: "secret" });
   assert.equal(dbSafe.dbPassword, undefined);
   assert.equal(dbSafe.sshTunnel, "c-ssh");
+});
+
+test("normalizeTags trims, dedupes case-insensitively, and caps at 12", () => {
+  assert.deepEqual(normalizeTags([" prod ", "Prod", "", 7, "web"]), ["prod", "web"]);
+  assert.deepEqual(normalizeTags("nope"), []);
+  assert.deepEqual(normalizeTags(undefined), []);
+  const many = Array.from({ length: 15 }, (_, i) => "tag" + i);
+  assert.equal(normalizeTags(many).length, 12);
+});
+
+test("validateConnectionInput validates connection tags", () => {
+  const base = {
+    name: "prod",
+    kind: "ssh",
+    host: "10.0.0.5",
+    port: 22,
+    username: "deploy",
+    auth: "key",
+    sshKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+  };
+  const ok = validateConnectionInput({ ...base, tags: ["prod", "web"] });
+  assert.equal(ok.ok, true, ok.errors.join("; "));
+
+  const bad = validateConnectionInput({
+    ...base,
+    tags: [
+      "ok",
+      "ok",
+      "x".repeat(33),
+      "bad\u0007tag",
+      "",
+      5,
+      ...Array.from({ length: 12 }, (_, i) => "t" + i),
+    ],
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => /重复/.test(e)));
+  assert.ok(bad.errors.some((e) => /32/.test(e)));
+  assert.ok(bad.errors.some((e) => /控制字符/.test(e)));
+  assert.ok(bad.errors.some((e) => /格式无效/.test(e)));
+  assert.ok(bad.errors.some((e) => /不能超过 12/.test(e)));
+
+  const notArray = validateConnectionInput({ ...base, tags: "prod" });
+  assert.equal(notArray.ok, false);
+  assert.ok(notArray.errors.some((e) => /格式无效/.test(e)));
 });
 
 test("findDuplicateConnectionName detects same-kind duplicates ignoring case, whitespace and self", () => {

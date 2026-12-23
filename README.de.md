@@ -8,7 +8,7 @@
 
 ## Funktionen
 
-- **Einheitliche Verbindungsverwaltung**: SSH, MySQL, PostgreSQL, Redis und S3 zentral im Dialog „Verbindungsverwaltung“ speichern, mit Protokoll-Dropdown-Filter (inkl. Verbindungsanzahl), Unterstützung für schreibgeschützte Verbindungen und automatisches Verbinden.
+- **Einheitliche Verbindungsverwaltung**: Das Seitenpanel wechselt zwischen **Vorgänge** und **Verbindungen**; die Verbindungsansicht bietet Suche nach Name, Host oder Tags, Filter nach Protokoll und Tags sowie Verwaltung von SSH-, MySQL-, PostgreSQL-, Redis- und S3-Verbindungen. Erstellen/Bearbeiten erfolgt in einem eigenen Dialog; schreibgeschützte Verbindungen und automatisches Verbinden werden unterstützt.
 - **Mehrsprachige Oberfläche**: Oberflächentexte folgen der Spracheinstellung von OpenCode; enthalten sind vereinfachtes Chinesisch, traditionelles Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Spanisch und Französisch; andere Sprachen fallen auf Englisch zurück, bei Sprachwechsel werden Panel und Dialoge sofort aktualisiert.
 - **KI-Tool-Integration**: 13 Tools für SSH-Ausführung, SSH-Datei-Upload/Download, SQL-Abfragen, Tabellenstrukturansicht, Redis-Befehle und S3-Objektoperationen.
 - **Integrierte Treiber**: Die Server-Seite nutzt `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` aus der in OpenCode Desktop mitgelieferten Bun-Laufzeit und `ssh2` für SSH/SFTP/Tunnel (kein lokales `ssh`/`scp`). Datenbank-Clients, Redis-CLI, AWS CLI oder eine OpenSSH-Installation sind nicht erforderlich.
@@ -98,7 +98,7 @@ Die Ausgabe sollte `id: "remote-ops"`, `features: { server: true, gui: true }` u
 
 ### 1. Verbindung erstellen
 
-Das rechte Panel **„Remote Ops“** öffnen und auf **Verbindungsverwaltung → Neue Verbindung** klicken (alternativ in der Befehlspalette `Remote Ops: Verbindungen verwalten` ausführen).
+Das rechte Panel **„Remote Ops“** öffnen, zu **Verbindungen** wechseln und auf **Neue Verbindung** klicken (alternativ in der Befehlspalette `Remote Ops: Verbindungen verwalten` ausführen).
 
 | Typ | Felder | Hinweise |
 |---|---|---|
@@ -134,14 +134,14 @@ Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick au
 
 ### 3. Panel und Audit
 
-- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, Operationsstream, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
-- **Dialog „Verbindungsverwaltung“**: Verbindungen erstellen/bearbeiten/löschen, mit Typ-Badges, Zieladressen und automatisch gepflegtem Verbindungsstatus.
+- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, tabartiger Wechsel zwischen Operationsstream und Verbindungen, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
+- **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
 - **Einstellungsdialog**: Option „Redigierte Ausgabezusammenfassung im Audit speichern“ ein-/ausschalten, Audit-Einträge löschen (mit Bestätigung).
 - **Leeren** im Operationsstream entfernt nur die Anzeige und Filter im Speicher; Audit-Einträge werden nicht gelöscht. Das Audit behält maximal 500 Einträge.
 
 ## Sicherheitsmodell
 
-- **Zugangsdaten nur im OS-Schlüsselbund** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Der Store speichert nur nicht sensible Verbindungsmetadaten (ID, Name, Typ, Schreibschutz-Flag, Ziel, `sshTunnel`, nicht sensible Redis-/S3-Felder usw.), Audit-Einträge und Einstellungen.
+- **Zugangsdaten nur im OS-Schlüsselbund** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Der Store speichert nur nicht sensible Verbindungsmetadaten (ID, Name, Typ, Tags, Schreibschutz-Flag, Ziel, `sshTunnel`, nicht sensible Redis-/S3-Felder usw.), Audit-Einträge und Einstellungen.
 - **Die KI hat keinen Zugriff auf Zugangsdaten**: Bei Probes/Operationen der integrierten Treiber übergibt die GUI das aktuelle Passwort, den privaten Schlüssel oder das S3-Geheimnis vorübergehend per lokalem RPC (`dbRun` / `redisRun` / `s3Run` / `ssh*`) an den Serverprozess; nach Abschluss, Timeout oder Abbruch werden sie freigegeben, nicht auf Datenträger geschrieben und nicht in Logs/Audits erfasst; Fehlermeldungen werden redigiert.
 - **Prüfung auf gleicher Maschine**: Die integrierten Treiber werden nur aktiviert, wenn `Servers.Endpoint().sameMachine === true`; ist dies nicht bestätigbar oder läuft der Server auf einer anderen Maschine, schlägt die Verbindung fail-closed fehl, statt auf System-Clients zurückzufallen.
 - **Automatisches Verbinden**: Bei der ersten Nutzung einer Verbindung durch die KI wird automatisch verbunden; Schreibvorgänge erfordern weiterhin vorher eine Bestätigung. Bei Verbindungsfehlern wird ein redigierter Fehler angezeigt und beim nächsten KI-Vorgang automatisch erneut versucht.
@@ -184,7 +184,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (258 Tests, 19 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (261 Tests, 19 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `258/258` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `261/261` Tests.
 
 ```bash
 node --check src/server.js

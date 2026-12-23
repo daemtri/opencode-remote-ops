@@ -8,7 +8,7 @@
 
 ## Fonctionnalités
 
-- **Gestion unifiée des connexions** : SSH, MySQL, PostgreSQL, Redis et S3 sont regroupés dans la boîte de dialogue de gestion des connexions, avec filtrage par liste déroulante de protocole (incluant le nombre de connexions), prise en charge des connexions en lecture seule et de la connexion automatique.
+- **Gestion unifiée des connexions** : le panneau latéral bascule entre **Opérations** et **Connexions** ; la vue Connexions permet de rechercher par nom, hôte ou étiquette, de filtrer par protocole et étiquettes et de gérer les connexions SSH, MySQL, PostgreSQL, Redis et S3. La création/modification s'effectue dans une boîte de dialogue séparée ; les connexions en lecture seule et la connexion automatique sont prises en charge.
 - **Interface multilingue** : les textes de l'interface suivent la langue d'OpenCode ; langues intégrées : chinois simplifié, chinois traditionnel, anglais, japonais, coréen, allemand, espagnol et français ; les autres langues basculent vers l'anglais, et les panneaux et boîtes de dialogue ouverts se mettent à jour en temps réel lors du changement de langue.
 - **Intégration des outils IA** : 13 outils couvrant l'exécution SSH, l'envoi/téléchargement de fichiers SSH, les requêtes SQL, l'inspection de schéma de tables, les commandes Redis et les opérations sur les objets S3.
 - **Pilotes intégrés** : la moitié serveur utilise `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` du runtime Bun fourni avec OpenCode Desktop et `ssh2` pour SSH/SFTP/tunnels (sans `ssh`/`scp` locaux). Aucun client de base de données, Redis CLI, AWS CLI ni installation d'OpenSSH n'est nécessaire.
@@ -98,7 +98,7 @@ La sortie doit contenir `id: "remote-ops"`, `features: { server: true, gui: true
 
 ### 1. Créer une connexion
 
-Ouvrez le panneau **« Remote Ops »** à droite et cliquez sur **Gestion des connexions → Nouvelle connexion** (vous pouvez aussi exécuter `Remote Ops: Gérer les connexions` depuis la palette de commandes).
+Ouvrez le panneau **« Remote Ops »** à droite, passez à **Connexions** et cliquez sur **Nouvelle connexion** (vous pouvez aussi exécuter `Remote Ops: Gérer les connexions` depuis la palette de commandes).
 
 | Type | Champs | Remarques |
 |---|---|---|
@@ -134,14 +134,14 @@ Les écritures ouvrent une boîte de confirmation et ne s'exécutent qu'après u
 
 ### 3. Panneau et audit
 
-- **Panneau principal** : résumé de l'état des connexions, flux d'opérations, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
-- **Boîte de gestion des connexions** : créer/modifier/supprimer des connexions, avec badges de type, adresses cibles et état de connexion maintenu automatiquement.
+- **Panneau principal** : résumé de l'état des connexions, bascule par onglets entre le flux d'opérations et Connexions, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
+- **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier.
 - **Boîte de paramètres** : activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation).
 - **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire, sans supprimer l'audit ; l'audit conserve au maximum 500 entrées.
 
 ## Modèle de sécurité
 
-- **Identifiants stockés uniquement dans le keychain de l'OS** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Le Store ne contient que les métadonnées non sensibles des connexions (id, nom, type, indicateur lecture seule, cible, `sshTunnel`, champs non sensibles Redis/S3, etc.), l'audit et les paramètres.
+- **Identifiants stockés uniquement dans le keychain de l'OS** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Le Store ne contient que les métadonnées non sensibles des connexions (id, nom, type, étiquettes, indicateur lecture seule, cible, `sshTunnel`, champs non sensibles Redis/S3, etc.), l'audit et les paramètres.
 - **L'IA n'accède pas aux identifiants** : lorsque les pilotes intégrés effectuent des sondages/opérations, la GUI transmet temporairement le mot de passe, la clé privée ou le secret S3 au processus serveur via le RPC local (`dbRun` / `redisRun` / `s3Run` / `ssh*`) ; ils sont libérés à la fin, en cas de délai dépassé ou d'annulation, ne sont jamais écrits sur disque, dans les journaux ou l'audit, et les messages d'erreur sont masqués.
 - **Vérification sur la même machine** : les pilotes intégrés ne sont activés que si `Servers.Endpoint().sameMachine === true` ; s'il est impossible de le confirmer ou si le serveur est sur une autre machine, l'opération échoue en fail-closed au lieu de se rabattre sur les clients système.
 - **Connexion automatique** : la première utilisation d'une connexion par l'IA se connecte automatiquement ; les écritures nécessitent toujours une confirmation préalable. En cas d'échec, une erreur masquée s'affiche et la tentative est relancée automatiquement à l'opération IA suivante.
@@ -184,7 +184,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (258 tests, 19 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (261 tests, 19 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `258/258` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `261/261` tests passent.
 
 ```bash
 node --check src/server.js

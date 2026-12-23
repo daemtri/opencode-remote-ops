@@ -8,7 +8,7 @@
 
 ## Funciones
 
-- **Gestión unificada de conexiones**: SSH, MySQL, PostgreSQL, Redis y S3 se guardan centralizadamente en el diálogo de gestión de conexiones, con filtro desplegable por protocolo (incluido el número de conexiones), y compatibilidad con conexiones de solo lectura y conexión automática.
+- **Gestión unificada de conexiones**: el panel lateral alterna entre **Operaciones** y **Conexiones**; la vista de conexiones permite buscar por nombre, host o etiqueta, filtrar por protocolo y etiquetas y gestionar conexiones SSH, MySQL, PostgreSQL, Redis y S3. Crear/editar se abre en un diálogo independiente; se admiten conexiones de solo lectura y conexión automática.
 - **Interfaz multilingüe**: los textos de la interfaz siguen la configuración de idioma de OpenCode e incluyen chino simplificado, chino tradicional, inglés, japonés, coreano, alemán, español y francés; otros idiomas usan el inglés como respaldo y los paneles y diálogos abiertos se actualizan en tiempo real al cambiar el idioma.
 - **Integración de herramientas de IA**: 13 herramientas para ejecución SSH, carga/descarga de archivos SSH, consultas SQL, inspección de esquemas de tablas, comandos Redis y operaciones de objetos S3.
 - **Controladores integrados**: la mitad servidor usa `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` del entorno de ejecución Bun incluido en OpenCode Desktop y `ssh2` para SSH/SFTP/túneles (sin `ssh`/`scp` locales). No hace falta instalar clientes de base de datos, Redis CLI, AWS CLI ni OpenSSH.
@@ -98,7 +98,7 @@ La salida debe incluir `id: "remote-ops"`, `features: { server: true, gui: true 
 
 ### 1. Crear una conexión
 
-Abre el panel **«Remote Ops»** de la derecha y haz clic en **Gestión de conexiones → Nueva conexión** (también puedes ejecutar `Remote Ops: Gestionar conexiones` desde la paleta de comandos).
+Abre el panel **«Remote Ops»** de la derecha, cambia a **Conexiones** y haz clic en **Nueva conexión** (también puedes ejecutar `Remote Ops: Gestionar conexiones` desde la paleta de comandos).
 
 | Tipo | Campos | Notas |
 |---|---|---|
@@ -134,14 +134,14 @@ Las operaciones de escritura abren un cuadro de confirmación y solo se ejecutan
 
 ### 3. Panel y auditoría
 
-- **Panel principal**: resumen del estado de las conexiones, flujo de operaciones, filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
-- **Diálogo de gestión de conexiones**: crear/editar/eliminar conexiones, con etiquetas de tipo, direcciones de destino y estado de conexión mantenido automáticamente.
+- **Panel principal**: resumen del estado de las conexiones, cambio tipo pestaña entre el flujo de operaciones y Conexiones, filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
+- **Vista de conexiones**: búsqueda por nombre, host o etiqueta; filtros por protocolo y etiquetas; tarjetas de conexión con etiquetas de tipo, direcciones de destino y etiquetas; editar/eliminar (eliminar pide confirmación), con un diálogo independiente para crear/editar.
 - **Diálogo de configuración**: activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación).
 - **Limpiar** en el flujo de operaciones solo borra la visualización en memoria, no elimina la auditoría; la auditoría conserva como máximo 500 entradas.
 
 ## Modelo de seguridad
 
-- **Credenciales solo en el llavero del SO** (Windows Credential Manager / macOS Keychain / Linux Secret Service). El Store solo guarda metadatos no sensibles de conexión (id, nombre, tipo, indicador de solo lectura, destino, `sshTunnel`, campos no sensibles de Redis/S3, etc.), auditoría y configuración.
+- **Credenciales solo en el llavero del SO** (Windows Credential Manager / macOS Keychain / Linux Secret Service). El Store solo guarda metadatos no sensibles de conexión (id, nombre, tipo, etiquetas, indicador de solo lectura, destino, `sshTunnel`, campos no sensibles de Redis/S3, etc.), auditoría y configuración.
 - **La IA no toca las credenciales**: cuando el controlador integrado realiza sondeos/operaciones, la GUI pasa temporalmente la contraseña, la clave privada o el secreto S3 al proceso servidor mediante RPC local (`dbRun` / `redisRun` / `s3Run` / `ssh*`); se liberan al finalizar, agotar el tiempo de espera o cancelar, no se escriben en disco ni en registros/auditoría, y los mensajes de error se redactan.
 - **Verificación en la misma máquina**: los controladores integrados solo se habilitan cuando `Servers.Endpoint().sameMachine === true`; si no se puede confirmar o la máquina es distinta, falla de forma fail-closed en lugar de recurrir a clientes del sistema.
 - **Conexión automática**: la primera vez que la IA usa una conexión se conecta automáticamente; las escrituras siguen requiriendo confirmación previa. Si falla la conexión se muestra un error redactado y se reintenta automáticamente en la siguiente operación de la IA.
@@ -184,7 +184,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (258 pruebas, 19 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (261 pruebas, 19 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `258/258` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `261/261` pruebas.
 
 ```bash
 node --check src/server.js

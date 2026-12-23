@@ -1343,7 +1343,9 @@ function formatConnectionList(result) {
         target = `${prefix}:${port}/${dbName}`;
       }
     }
-    lines.push(`- ${name || "(未命名)"} | id=${id} | ${kind} | ${status} | ${access} | ${target}`);
+    const tags = Array.isArray(c.tags) ? c.tags.map((t) => String(t)).filter(Boolean) : [];
+    const tagNote = tags.length ? ` | tags=${tags.join(",")}` : "";
+    lines.push(`- ${name || "(未命名)"} | id=${id} | ${kind} | ${status} | ${access} | ${target}${tagNote}`);
   }
   return lines.join("\n");
 }
@@ -1960,7 +1962,7 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "remote_list_connections",
       description:
-        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（仅安全元数据，不含密码、私钥或 S3 密钥）。" +
+        "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（仅安全元数据，不含密码、私钥或 S3 密钥，包含连接标签）。" +
         "执行远程操作前先调用它获取 connectionId；调用操作工具时若连接未连接会自动连接，无需用户手动点连接。",
       input: {
         type: "object",

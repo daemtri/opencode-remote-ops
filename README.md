@@ -8,7 +8,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 
 ## Features
 
-- **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
+- **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; read-only connections and automatic connection handling are supported.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 13 tools covering SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
@@ -98,7 +98,7 @@ The output should include `id: "remote-ops"`, `features: { server: true, gui: tr
 
 ### 1. Create a connection
 
-Open the **Remote Ops** panel on the right and click **Connection Manager → New connection** (or run `Remote Ops: Manage connections` from the command palette).
+Open the **Remote Ops** panel on the right, switch to **Connections**, and click **New connection** (or run `Remote Ops: Manage connections` from the command palette).
 
 | Type | Fields | Notes |
 |---|---|---|
@@ -134,14 +134,14 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 
 ### 3. Panel and audit
 
-- **Main panel**: connection status summary, operation stream, filters by connection / writes only, clear display, and Settings entry.
-- **Connection Manager dialog**: create/edit/delete connections, with type badges, target addresses, and automatically maintained status.
+- **Main panel**: connection status summary, tab-like switching between the operation stream and Connections, operation filters by connection / writes only, clear display, and Settings entry.
+- **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
 - **Settings dialog**: toggle "Save redacted output summary in audit" and clear audit records (with confirmation).
 - **Clear** in the operation stream only clears in-memory display and filters; it does not delete audit entries. Audit retains the latest 500 entries.
 
 ## Security model
 
-- **Credentials live only in the OS keychain** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Stores contain only non-sensitive connection metadata (id, name, type, read-only flag, target, `sshTunnel`, non-sensitive Redis/S3 fields, etc.), audit entries, and settings.
+- **Credentials live only in the OS keychain** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Stores contain only non-sensitive connection metadata (id, name, type, tags, read-only flag, target, `sshTunnel`, non-sensitive Redis/S3 fields, etc.), audit entries, and settings.
 - **AI never sees credentials**: for built-in driver probes/operations, the GUI passes the password, private key, or S3 secret transiently to the server process over local RPC (`dbRun` / `redisRun` / `s3Run` / `ssh*`); secrets are released after completion/timeout/cancel, never written to disk, logs, or audit, and error messages are redacted.
 - **Same-machine check**: built-in drivers are enabled only when `Servers.Endpoint().sameMachine === true`; if it cannot be confirmed or the server is remote, connections fail closed instead of falling back to system clients.
 - **Automatic connection**: the first AI use of a saved connection connects automatically; writes still require confirmation first. Connection failures show a redacted error and retry on the next AI operation.
@@ -184,7 +184,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (258 tests, 19 files)
+test/                   unit tests and host simulation tests (261 tests, 19 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `258/258` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `261/261` tests pass.
 
 ```bash
 node --check src/server.js

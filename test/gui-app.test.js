@@ -713,6 +713,38 @@ test("saveConnection stores database metadata and drops legacy driver fields", a
   }
 });
 
+test("saveConnection stores normalized tags and exposes them in connection snapshots", async () => {
+  const host = start();
+  try {
+    host.latest.request(
+      "saveConnection",
+      sshPayload(host, { name: "tagged", tags: [" prod ", "web"] })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const saved = host.latest.connections[0];
+    assert.deepEqual(saved.tags, ["prod", "web"]);
+    assert.deepEqual(host.storeValues.connections[0].tags, ["prod", "web"]);
+
+    const id = saved.id;
+    host.latest.request(
+      "saveConnection",
+      sshPayload(host, { id, name: "tagged", tags: ["db", " web "], sshKey: "" })
+    );
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === id);
+      return c && Array.isArray(c.tags) && c.tags[0] === "db";
+    });
+    const updated = host.latest.connections.find((x) => x.id === id);
+    assert.deepEqual(updated.tags, ["db", "web"]);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(host.storeValues.connections[0], "sshKey"),
+      false
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("driver status probe runs internally without exposing driver state in the snapshot", async () => {
   const host = start({
     platform: "windows",

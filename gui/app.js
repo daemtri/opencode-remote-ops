@@ -681,6 +681,7 @@ module.exports = plugin.defineApp((ctx) => {
       id,
       name: String(payload.name || "").trim(),
       kind,
+      tags: commands.normalizeTags(payload.tags),
       readOnly: payload.readOnly === true,
     };
     if (kind === "ssh") {

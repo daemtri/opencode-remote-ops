@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
+- **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供 SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 13 个工具。
 - **内置驱动**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 隧道使用 `ssh2` 库（不调用本机 `ssh`/`scp`）；不需要安装数据库客户端、Redis 客户端、AWS CLI 或 OpenSSH。
@@ -98,7 +98,7 @@ npm install --omit=dev
 
 ### 1. 创建连接
 
-打开右侧 **「远程操作」** 面板，点击 **连接管理 → 新建连接**（也可在命令面板执行 `Remote Ops: 管理连接`）。
+打开右侧 **「远程操作」** 面板，切换到 **连接管理**，点击 **新建连接**（也可在命令面板执行 `Remote Ops: 管理连接`）。
 
 | 类型 | 字段 | 说明 |
 |---|---|---|
@@ -134,14 +134,14 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 
 ### 3. 面板与审计
 
-- **主面板**：连接状态摘要、操作流、按连接/只看写筛选、清空显示、设置入口。
-- **连接管理弹窗**：新建/编辑/删除连接，显示类型标签、目标地址和自动维护的连接状态。
+- **主面板**：连接状态摘要、操作流与连接管理之间类似标签页的切换、按连接/只看写筛选、清空显示、设置入口。
+- **连接管理视图**：按名称、主机或标签搜索，按协议和标签筛选；连接卡片显示类型标签、目标地址和标签；支持编辑/删除（删除需确认），新建/编辑在独立弹窗中完成。
 - **设置弹窗**：开关「审计保存脱敏输出摘要」，清空审计记录（需确认）。
 - 操作流「清空」只清除内存中的显示，不删除审计；审计最多保留 500 条。
 
 ## 安全模型
 
-- **凭据只存 OS keychain**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只保存非敏感连接元数据（id、名称、类型、只读标记、目标、`sshTunnel`、Redis/S3 非敏感字段等）、审计和设置。
+- **凭据只存 OS keychain**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只保存非敏感连接元数据（id、名称、类型、标签、只读标记、目标、`sshTunnel`、Redis/S3 非敏感字段等）、审计和设置。
 - **AI 不接触凭据**：内置驱动执行探测/操作时，GUI 通过本地 RPC `dbRun` / `redisRun` / `s3Run` / `ssh*` 临时传递本次密码、私钥或 S3 密钥；查询结束或超时/取消后释放，不落盘、不写日志/审计，错误消息脱敏。
 - **同机校验**：内置驱动仅在 `Servers.Endpoint().sameMachine === true` 时启用；无法确认或非同机时 fail-closed 报错，不回退到系统客户端。
 - **自动连接**：AI 首次使用某个连接时自动连接；写操作仍需先确认。连接失败会显示脱敏错误，下次 AI 操作自动重试。
@@ -184,7 +184,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（258 个测试，19 个文件）
+test/                   单元测试与宿主模拟测试（261 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `258/258` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `261/261` 测试通过。
 
 ```bash
 node --check src/server.js

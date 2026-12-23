@@ -132,7 +132,15 @@ test("remote_list_connections queues a global job and formats connection metadat
       id: req.id,
       result: {
         connections: [
-          { id: "c1", name: "prod", kind: "ssh", readOnly: false, connected: true, target: "deploy@10.0.0.5:22" },
+          {
+            id: "c1",
+            name: "prod",
+            kind: "ssh",
+            readOnly: false,
+            connected: true,
+            target: "deploy@10.0.0.5:22",
+            tags: ["prod", "web"],
+          },
           { id: "c2", name: "db", kind: "mysql", readOnly: true, connected: false, target: "app@db.local:3306/app" },
         ],
       },
@@ -147,6 +155,7 @@ test("remote_list_connections queues a global job and formats connection metadat
   assert.match(result.content, /已连接/);
   assert.match(result.content, /只读/);
   assert.match(result.content, /db\.local/);
+  assert.match(result.content, /tags=prod,web/);
 
   await cleanup();
   assert.equal(rpc.disposed, 1);

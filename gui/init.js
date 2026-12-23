@@ -1,12 +1,13 @@
 // Window half of the remote-ops plugin.
 //
-// Layout: the side panel is an operations console — a compact header (title +
-// glanceable connection status + "连接管理" button), a filter toolbar, the live
-// operation stream and a slim footer. Connection management (list / new / edit /
-// delete) lives in its own dialog, and audit settings in a small settings
-// dialog, so the main flow never shows connection configuration. There are no
-// manual connect/disconnect controls: the app half connects automatically and
-// only reports status.
+// Layout: the side panel has two tab-like views switched from a compact header
+// (title + glanceable connection status + "操作流 / 连接管理" switch):
+//   - Operations: filter toolbar, live operation stream and a slim footer.
+//   - Connections: search, protocol/tag filters and the connection card list.
+// New/edit connection opens as its own dialog above the panel, and audit
+// settings in a small settings dialog, so the operation flow never shows
+// connection configuration. There are no manual connect/disconnect controls:
+// the app half connects automatically and only reports status.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -14,7 +15,7 @@ const commands = require("./lib/commands.js");
 const messages = require("./lib/messages.js");
 
 const PANEL_ID = "remote-ops";
-const MANAGER_DIALOG_ID = "remote-ops-connections";
+const CONNECTION_FORM_DIALOG_ID = "remote-ops-connection-form-dialog";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
 const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
 
@@ -101,6 +102,8 @@ module.exports = plugin.defineWindow((ctx) => {
     s3AccessKeyId: ctx.CreateEditor(""),
     s3SecretAccessKey: ctx.CreateEditor(""),
     s3SessionToken: ctx.CreateEditor(""),
+    tag: ctx.CreateEditor(""),
+    connSearch: ctx.CreateEditor(""),
   };
   const editorList = [
     ed.name,
@@ -121,6 +124,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3AccessKeyId,
     ed.s3SecretAccessKey,
     ed.s3SessionToken,
+    ed.tag,
+    ed.connSearch,
   ];
   for (const editor of editorList) {
     editor.Changed.Connect(() => {
@@ -128,10 +133,14 @@ module.exports = plugin.defineWindow((ctx) => {
       rev.Fire();
     });
   }
+  if (ed.tag && ed.tag.Submitted && typeof ed.tag.Submitted.Connect === "function") {
+    ed.tag.Submitted.Connect(() => addFormTag(ed.tag.Text()));
+  }
 
-  // Local UI state. The panel only keeps filters and the expanded row; the
-  // connection manager dialog keeps its own view mode and form state.
-  const manager = { mode: "list", kind: "" };
+  // Local UI state. The panel switches between the operations view and the
+  // connection management view; the connection form opens as its own dialog.
+  let panelView = "operations";
+  const connFilter = { kind: "all", tags: new Set() };
   const form = {
     editingId: "",
     kind: "ssh",
@@ -139,6 +148,7 @@ module.exports = plugin.defineWindow((ctx) => {
     readOnly: false,
     sshTunnel: "",
     s3VirtualHostedStyle: false,
+    tags: [],
     error: "",
     testId: "",
   };
@@ -244,13 +254,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return minutes + "m" + seconds + "s";
   }
 
-  function connectionStatusColor(status) {
-    if (status === "connected") return "status-success";
-    if (status === "connecting") return "status-warning";
-    if (status === "error") return "status-danger";
-    return "text-weaker";
-  }
-
   function opStatusColor(status) {
     if (status === "ok") return "status-success";
     if (status === "error" || status === "denied") return "status-danger";
@@ -298,18 +301,89 @@ module.exports = plugin.defineWindow((ctx) => {
     return conn && isConnectionKind(conn.kind) ? conn.kind : "ssh";
   }
 
-  function activeManagerKind(conns) {
-    if (isConnectionKind(manager.kind)) return manager.kind;
-    const list = Array.isArray(conns) ? conns : [];
-    for (const kind of CONNECTION_KINDS) {
-      if (list.some((c) => connectionKindOf(c) === kind)) return kind;
-    }
-    return "ssh";
+  function switchPanelView(next) {
+    const view = next === "connections" ? "connections" : "operations";
+    if (panelView === view) return;
+    panelView = view;
+    rev.Fire();
   }
 
-  function setManagerKind(kind) {
-    if (!isConnectionKind(kind) || manager.kind === kind) return;
-    manager.kind = kind;
+  function allConnectionTags(conns) {
+    const list = Array.isArray(conns) ? conns : [];
+    const seen = new Set();
+    const names = [];
+    for (const conn of list) {
+      for (const tag of Array.isArray(conn && conn.tags) ? conn.tags : []) {
+        const text = String(tag || "").trim();
+        if (!text) continue;
+        const key = text.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        names.push(text);
+      }
+    }
+    return names.sort((a, b) => a.localeCompare(b));
+  }
+
+  function isTagSelected(tag) {
+    const key = String(tag || "").trim().toLowerCase();
+    if (!key) return false;
+    for (const item of connFilter.tags) {
+      if (String(item).toLowerCase() === key) return true;
+    }
+    return false;
+  }
+
+  function filteredConnections(snap) {
+    const conns = snap && Array.isArray(snap.connections) ? snap.connections : [];
+    const query = String(ed.connSearch.Text() || "").trim().toLowerCase();
+    return conns.filter((conn) => {
+      if (connFilter.kind !== "all" && connectionKindOf(conn) !== connFilter.kind) return false;
+      if (connFilter.tags.size) {
+        const tags = new Set((Array.isArray(conn.tags) ? conn.tags : []).map((tag) => String(tag).toLowerCase()));
+        for (const tag of connFilter.tags) if (!tags.has(String(tag).toLowerCase())) return false;
+      }
+      if (query) {
+        const haystack = [
+          conn.name,
+          conn.id,
+          conn.kind,
+          KIND_LABEL[conn.kind] || conn.kind,
+          conn.target,
+          ...(Array.isArray(conn.tags) ? conn.tags : []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }
+
+  function setConnectionKind(kind) {
+    connFilter.kind = kind === "all" || !isConnectionKind(kind) ? "all" : kind;
+    rev.Fire();
+  }
+
+  function toggleConnectionTag(tag) {
+    const value = String(tag || "").trim();
+    if (!value) return;
+    const key = value.toLowerCase();
+    for (const item of Array.from(connFilter.tags)) {
+      if (String(item).toLowerCase() === key) {
+        connFilter.tags.delete(item);
+        rev.Fire();
+        return;
+      }
+    }
+    connFilter.tags.add(value);
+    rev.Fire();
+  }
+
+  function resetConnectionFilters() {
+    connFilter.kind = "all";
+    connFilter.tags.clear();
+    if (ed.connSearch.Text()) ed.connSearch.SetText("");
     rev.Fire();
   }
 
@@ -324,6 +398,7 @@ module.exports = plugin.defineWindow((ctx) => {
     form.readOnly = conn ? conn.readOnly === true : false;
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
+    form.tags = Array.isArray(conn && conn.tags) ? conn.tags.slice() : [];
     form.error = "";
     form.testId = "";
 
@@ -347,6 +422,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3AccessKeyId.SetText(isS3Conn ? conn.s3AccessKeyId || "" : "");
     ed.s3SecretAccessKey.SetText("");
     ed.s3SessionToken.SetText("");
+    ed.tag.SetText("");
   }
 
   function clearFormTest(notifyApp) {
@@ -356,40 +432,10 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function resetManager() {
-    manager.mode = "list";
     form.editingId = "";
     form.error = "";
     form.testId = "";
-  }
-
-  function openManagerDialog() {
-    try {
-      if (typeof Dialog.IsOpen === "function" && Dialog.IsOpen(MANAGER_DIALOG_ID)) return;
-    } catch (e) {
-      // fall through and open it
-    }
-    Dialog.Open(MANAGER_DIALOG_ID);
-  }
-
-  // Opens the connection manager. `mode` "form" jumps straight to a blank form
-  // (first-run flow from the panel's empty state).
-  function openManager(mode) {
-    const snap = apiNow();
-    if (!snap) {
-      engineNotReady();
-      return;
-    }
-    clearFormTest(true);
-    const conns = Array.isArray(snap.connections) ? snap.connections : [];
-    manager.mode = mode === "form" ? "form" : "list";
-    if (!isConnectionKind(manager.kind)) manager.kind = activeManagerKind(conns);
-    if (manager.mode === "form") {
-      resetFormFor(null, manager.kind);
-    } else {
-      resetManager();
-    }
-    rev.Fire();
-    openManagerDialog();
+    form.tags = [];
   }
 
   function openConnectionForm(conn) {
@@ -399,28 +445,77 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     clearFormTest(true);
-    const kind = conn
-      ? connectionKindOf(conn)
-      : activeManagerKind(Array.isArray(snap.connections) ? snap.connections : []);
+    const conns = Array.isArray(snap.connections) ? snap.connections : [];
+    let defaultKind = "ssh";
+    if (connFilter.kind !== "all") defaultKind = connFilter.kind;
+    else if (conns.length) defaultKind = connectionKindOf(conns[0]);
+    const kind = conn ? connectionKindOf(conn) : defaultKind;
+    panelView = "connections";
     resetFormFor(conn, kind);
-    manager.kind = kind;
-    manager.mode = "form";
     rev.Fire();
-    openManagerDialog();
+    try {
+      Dialog.Open(CONNECTION_FORM_DIALOG_ID);
+    } catch (e) {
+      // ignore
+    }
   }
 
-  function backToList() {
-    clearFormTest(true);
-    if (isConnectionKind(form.kind)) manager.kind = form.kind;
-    resetManager();
-    rev.Fire();
-  }
-
-  function closeManager() {
+  function closeConnectionForm() {
     clearFormTest(true);
     resetManager();
     rev.Fire();
-    Dialog.Close();
+    try {
+      Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function openConnectionsView(openForm) {
+    const snap = apiNow();
+    if (!snap) {
+      engineNotReady();
+      return;
+    }
+    panelView = "connections";
+    if (openForm) openConnectionForm(null);
+    else rev.Fire();
+  }
+
+  function addFormTag(raw) {
+    const normalized = commands.normalizeTags([raw]);
+    if (!normalized.length) return;
+    const tag = normalized[0];
+    if (tag.length > commands.MAX_CONNECTION_TAG_CHARS) {
+      form.error = t("validation.tags.tooLong", { max: commands.MAX_CONNECTION_TAG_CHARS });
+      rev.Fire();
+      return;
+    }
+    if (/[\x00-\x1f\x7f]/.test(tag)) {
+      form.error = t("validation.tags.control");
+      rev.Fire();
+      return;
+    }
+    if (form.tags.length >= commands.MAX_CONNECTION_TAGS) {
+      form.error = t("validation.tags.tooMany", { max: commands.MAX_CONNECTION_TAGS });
+      rev.Fire();
+      return;
+    }
+    if (!form.tags.some((item) => String(item).toLowerCase() === tag.toLowerCase())) {
+      form.tags = form.tags.concat([tag]);
+    }
+    ed.tag.SetText("");
+    clearFormTest(true);
+    form.error = "";
+    rev.Fire();
+  }
+
+  function removeFormTag(tag) {
+    const key = String(tag || "").toLowerCase();
+    form.tags = form.tags.filter((item) => String(item).toLowerCase() !== key);
+    clearFormTest(true);
+    form.error = "";
+    rev.Fire();
   }
 
   function setFormKind(kind) {
@@ -446,6 +541,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ? {
             name: ed.name.Text(),
             kind: "s3",
+            tags: form.tags.slice(),
             readOnly: form.readOnly === true,
             s3Endpoint: commands.normalizeS3Endpoint(ed.s3Endpoint.Text()),
             s3Region: String(ed.s3Region.Text()).trim() || "us-east-1",
@@ -458,6 +554,7 @@ module.exports = plugin.defineWindow((ctx) => {
         : {
             name: ed.name.Text(),
             kind: form.kind,
+            tags: form.tags.slice(),
             readOnly: form.readOnly === true,
             host: ed.host.Text(),
             port: ed.port.Text(),
@@ -540,11 +637,21 @@ module.exports = plugin.defineWindow((ctx) => {
       rev.Fire();
       return;
     }
-    // Back to the list: the saved connection shows up there once the app half
-    // publishes, and a failed save surfaces as a notice inside this dialog.
+    // Close the form back to the connection list: the saved connection shows up
+    // there once the app half publishes, and a failed save surfaces as a notice.
+    const savedKind = isConnectionKind(form.kind) ? form.kind : "all";
     clearFormTest(false);
-    if (isConnectionKind(form.kind)) manager.kind = form.kind;
+    if (connFilter.kind !== "all" && savedKind !== "all" && connFilter.kind !== savedKind) {
+      connFilter.kind = savedKind;
+    }
+    connFilter.tags.clear();
+    if (ed.connSearch.Text()) ed.connSearch.SetText("");
     resetManager();
+    try {
+      Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
     rev.Fire();
   }
 
@@ -583,7 +690,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           onPress: view.Handler(() => {
             if (onClose) onClose();
-            else closeManager();
+            else closeConnectionForm();
           }),
         }),
       ]),
@@ -706,6 +813,100 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text(t("form.readOnlyHint"), { size: 11, color: "text-weaker", wrap: true }),
         ]),
       ])
+    );
+
+    const selectedTagKeys = new Set(form.tags.map((tag) => String(tag).toLowerCase()));
+    const suggestionKeys = new Set();
+    const suggestions = [];
+    for (const conn of snap.connections || []) {
+      for (const tag of Array.isArray(conn.tags) ? conn.tags : []) {
+        const text = String(tag || "").trim();
+        if (!text) continue;
+        const key = text.toLowerCase();
+        if (selectedTagKeys.has(key) || suggestionKeys.has(key)) continue;
+        suggestionKeys.add(key);
+        suggestions.push(text);
+        if (suggestions.length >= 8) break;
+      }
+      if (suggestions.length >= 8) break;
+    }
+    const tagChips = form.tags.map((tag, index) =>
+      ui.row(
+        {
+          key: "form-tag-chip-" + index,
+          gap: 2,
+          align: "center",
+          px: 6,
+          radius: 6,
+          fill: "surface-1",
+          border: "border-weak",
+        },
+        [
+          ui.text(tag, { key: "form-tag-text-" + index, size: 11, color: "text-base" }),
+          ui.iconButton({
+            key: "form-tag-remove-" + index,
+            icon: "close",
+            label: t("form.removeTag"),
+            size: "small",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              removeFormTag(tag);
+            }),
+          }),
+        ]
+      )
+    );
+    body.push(
+      ui.col({ key: "form-tags-col", w: "full", gap: 6 }, kids([
+        formLabel(t("form.tags")),
+        form.tags.length
+          ? ui.row({ key: "form-tags-list", w: "full", gap: 6, align: "center", wrap: true }, tagChips)
+          : null,
+        ui.row({ key: "form-tag-input-row", w: "full", gap: 8, align: "end" }, [
+          ui.col({ key: "form-tag-input-col", grow: 1, minW: 0, gap: 4 }, [
+            ui.field({
+              key: "form-tag-input",
+              editor: ed.tag,
+              placeholder: t("form.tagsPlaceholder"),
+              w: "full",
+              dir: "auto",
+            }),
+          ]),
+          ui.button({
+            key: "form-tag-add",
+            text: t("form.addTag"),
+            icon: "plus",
+            variant: "outline",
+            size: "small",
+            onPress: view.Handler(() => {
+              addFormTag(ed.tag.Text());
+            }),
+          }),
+        ]),
+        suggestions.length
+          ? ui.row(
+              { key: "form-tag-suggestions", w: "full", gap: 6, align: "center", wrap: true },
+              [
+                ui.text(t("form.tagSuggestions"), {
+                  key: "form-tag-suggestions-label",
+                  size: 11,
+                  color: "text-weaker",
+                }),
+                ...suggestions.map((tag, index) =>
+                  ui.button({
+                    key: "form-tag-suggest-" + index,
+                    text: tag,
+                    variant: "ghost",
+                    size: "small",
+                    onPress: view.Handler(() => {
+                      addFormTag(tag);
+                    }),
+                  })
+                ),
+              ]
+            )
+          : null,
+      ]))
     );
 
     if (!snap.secretsAvailable) {
@@ -1084,7 +1285,10 @@ module.exports = plugin.defineWindow((ctx) => {
         view,
         "form",
         isEdit ? t("form.editTitle") : t("form.newTitle"),
-        ""
+        "",
+        () => {
+          closeConnectionForm();
+        }
       ),
       ui.col(
         { key: "form-body", w: "full", px: 16, pt: 12, pb: 8, gap: 12, maxH: 460, scrollY: true },
@@ -1092,13 +1296,12 @@ module.exports = plugin.defineWindow((ctx) => {
       ),
       ui.row({ key: "form-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
         ui.button({
-          key: "form-back",
-          text: t("common.backToList"),
-          icon: "arrow-left",
+          key: "form-cancel",
+          text: t("common.cancel"),
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            backToList();
+            closeConnectionForm();
           }),
         }),
         ui.spacer(),
@@ -1125,11 +1328,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function buildConnectionRow(view, c, withDivider) {
-    const status = c.status || "disconnected";
-    const busy = status === "connecting";
+  function buildConnectionRow(view, c) {
     const top = [
-      statusDot(connectionStatusColor(status), 7, c.id + "-dot"),
       ui.text(c.name || t("common.unnamed"), {
         key: c.id + "-name",
         size: 13,
@@ -1138,6 +1338,11 @@ module.exports = plugin.defineWindow((ctx) => {
         grow: 1,
         minW: 0,
         truncate: true,
+      }),
+      ui.badge({
+        key: c.id + "-kind",
+        text: KIND_LABEL[c.kind] || c.kind || "?",
+        variant: "subtle",
       }),
     ];
     if (c.readOnly) {
@@ -1157,7 +1362,6 @@ module.exports = plugin.defineWindow((ctx) => {
         label: t("conn.edit"),
         size: "small",
         variant: "ghost",
-        disabled: busy,
         onPress: view.Handler(() => {
           openConnectionForm(c);
         }),
@@ -1171,113 +1375,147 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "small",
         variant: "ghost",
         color: "status-danger",
-        disabled: busy,
         onPress: view.Handler(() => {
           confirmDeleteConnection(c);
         }),
       })
     );
 
-    const statusLine = [];
-    if (status === "connecting") {
-      statusLine.push(ui.loader({ key: c.id + "-loader", size: 10 }));
-      statusLine.push(
-        ui.text(t("conn.connecting"), {
-          key: c.id + "-status",
-          size: 11,
-          color: "status-warning",
-        })
-      );
-    } else if (status === "error") {
-      statusLine.push(
-        ui.text(
-          c.error
-            ? t("conn.failedDetail", { error: c.error })
-            : t("conn.failed"),
-          {
-            key: c.id + "-status",
-            size: 11,
-            color: "status-danger",
-            wrap: true,
-            grow: 1,
-            minW: 0,
-          }
-        )
-      );
-    } else if (status === "connected") {
-      statusLine.push(
-        ui.text(t("conn.connected"), {
-          key: c.id + "-status",
-          size: 11,
-          color: "status-success",
-        })
-      );
-    } else {
-      statusLine.push(
-        ui.text(t("conn.disconnected"), {
-          key: c.id + "-status",
-          size: 11,
-          color: "text-weaker",
-        })
-      );
-    }
-
-    return ui.col({ w: "full", gap: 0 }, kids([
-      ui.col({ key: c.id + "-body", w: "full", gap: 4, px: 12, py: 10 }, [
-        ui.row({ key: c.id + "-top", w: "full", gap: 6, align: "center", minW: 0 }, top),
-        ui.text(c.target || "", {
-          key: c.id + "-target",
-          size: 11,
-          color: "text-weak",
-          mono: true,
-          truncate: true,
-          dir: "ltr",
-        }),
-        ui.row({ key: c.id + "-status-row", w: "full", gap: 6, align: "center", minW: 0 }, statusLine),
-      ]),
-      withDivider ? ui.divider({ key: c.id + "-divider", color: "border-weak" }) : null,
-    ]));
+    return ui.col({ key: c.id + "-body", w: "full", gap: 4, px: 12, py: 10 }, [
+      ui.row({ key: c.id + "-top", w: "full", gap: 6, align: "center", minW: 0 }, top),
+      ui.text(c.target || "", {
+        key: c.id + "-target",
+        size: 11,
+        color: "text-weak",
+        mono: true,
+        truncate: true,
+        dir: "ltr",
+      }),
+      Array.isArray(c.tags) && c.tags.length
+        ? ui.row(
+            { key: c.id + "-tags", w: "full", gap: 4, align: "center", wrap: true },
+            c.tags.map((tag, index) =>
+              ui.badge({
+                key: c.id + "-tag-" + index,
+                text: String(tag),
+                variant: "subtle",
+              })
+            )
+          )
+        : null,
+    ]);
   }
 
-  function buildManagerKindFilter(view, conns, activeKind) {
-    const counts = {};
-    for (const kind of CONNECTION_KINDS) counts[kind] = 0;
-    for (const c of conns) counts[connectionKindOf(c)] += 1;
-    const options = CONNECTION_KINDS.map((kind) => ({
-      value: kind,
-      label: KIND_LABEL[kind] + " (" + counts[kind] + ")",
-    }));
+  function buildConnectionsToolbar(view) {
     return ui.row(
-      { key: "manager-kind-filter", w: "full", px: 16, pt: 10, pb: 0, gap: 8, align: "center" },
+      { key: "conn-toolbar", w: "full", gap: 8, align: "end" },
       [
-        ui.text(t("common.protocol"), {
-          key: "manager-kind-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.col({ key: "manager-kind-col", grow: 1, minW: 0 }, [
-          ui.select({
-            key: "manager-kind-select",
-            value: activeKind,
-            options,
-            onChange: view.Handler((ev) => {
-              if (ev && ev.value) setManagerKind(ev.value);
-            }),
+        ui.col({ key: "conn-search-col", grow: 1, minW: 0, gap: 4 }, [
+          ui.field({
+            key: "conn-search",
+            editor: ed.connSearch,
+            placeholder: t("conn.searchPlaceholder"),
+            icon: "magnifying-glass",
+            clearable: Boolean(ed.connSearch.Text()),
+            w: "full",
+            dir: "auto",
           }),
         ]),
+        ui.button({
+          key: "conn-new",
+          text: t("common.newConnection"),
+          icon: "plus",
+          variant: "primary",
+          size: "small",
+          onPress: view.Handler(() => {
+            openConnectionForm(null);
+          }),
+        }),
       ]
     );
   }
 
-  function buildManagerList(view, snap, activeKind) {
+  function buildConnectionsFilters(view, conns) {
+    const counts = { all: conns.length };
+    for (const kind of CONNECTION_KINDS) counts[kind] = 0;
+    for (const conn of conns) {
+      const kind = connectionKindOf(conn);
+      counts[kind] = (counts[kind] || 0) + 1;
+    }
+    const kindButtons = [
+      ui.button({
+        key: "conn-kind-all",
+        text: t("conn.allKinds", { count: counts.all }),
+        variant: connFilter.kind === "all" ? "primary" : "ghost",
+        size: "small",
+        onPress: view.Handler(() => {
+          setConnectionKind("all");
+        }),
+      }),
+      ...CONNECTION_KINDS.map((kind) =>
+        ui.button({
+          key: "conn-kind-" + kind,
+          text: KIND_LABEL[kind] + " " + String(counts[kind] || 0),
+          variant: connFilter.kind === kind ? "primary" : "ghost",
+          size: "small",
+          onPress: view.Handler(() => {
+            setConnectionKind(kind);
+          }),
+        })
+      ),
+    ];
+    const rows = [
+      ui.row(
+        { key: "conn-kind-filter", w: "full", gap: 6, align: "center", wrap: true },
+        [
+          ui.text(t("common.protocol"), {
+            key: "conn-kind-label",
+            size: 11,
+            color: "text-weaker",
+          }),
+          ...kindButtons,
+        ]
+      ),
+    ];
+    const tags = allConnectionTags(conns);
+    if (tags.length) {
+      rows.push(
+        ui.row(
+          { key: "conn-tag-filter", w: "full", gap: 6, align: "center", wrap: true },
+          [
+            ui.text(t("form.tags"), {
+              key: "conn-tag-label",
+              size: 11,
+              color: "text-weaker",
+            }),
+            ...tags.map((tag, index) =>
+              ui.button({
+                key: "conn-tag-filter-" + index,
+                text: tag,
+                variant: isTagSelected(tag) ? "primary" : "outline",
+                size: "small",
+                onPress: view.Handler(() => {
+                  toggleConnectionTag(tag);
+                }),
+              })
+            ),
+          ]
+        )
+      );
+    }
+    return rows;
+  }
+
+  function buildConnectionsView(view, snap) {
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
+    const visible = filteredConnections(snap);
     const body = [];
     if (!snap.secretsAvailable) body.push(buildSecretsBanner(view, "manager-secrets-warning"));
     if (snap.notice) body.push(buildNoticeBanner(view, snap.notice, "manager-notice"));
 
     if (!conns.length) {
       body.push(
-        ui.col({ key: "conn-empty", w: "full", center: true, gap: 8, py: 24, px: 12 }, [
+        ui.col({ key: "conn-empty", w: "full", grow: 1, center: true, gap: 8, py: 24, px: 12 }, [
           ui.icon("server", { size: 22, color: "icon-weaker" }),
           ui.text(t("manager.emptyTitle"), {
             size: 13,
@@ -1303,69 +1541,118 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         ])
       );
-      return body;
-    }
-
-    const visible = conns.filter((c) => connectionKindOf(c) === activeKind);
-    if (!visible.length) {
+    } else {
+      body.push(buildConnectionsToolbar(view));
+      body.push(...buildConnectionsFilters(view, conns));
+      const hasFilters =
+        connFilter.kind !== "all" ||
+        connFilter.tags.size > 0 ||
+        String(ed.connSearch.Text() || "").trim().length > 0;
       body.push(
-        ui.col({ key: "conn-empty-tab", w: "full", center: true, gap: 6, py: 22, px: 12 }, [
-          ui.icon("server", { size: 20, color: "icon-weaker" }),
-          ui.text(t("manager.emptyKindTitle", { kind: KIND_LABEL[activeKind] }), {
-            size: 12,
-            weight: "semibold",
-            color: "text-strong",
-          }),
-          ui.text(t("manager.emptyKindHint", { kind: KIND_LABEL[activeKind] }), {
-            size: 11,
-            color: "text-weak",
-            textAlign: "center",
-            wrap: true,
-            maxW: 340,
-          }),
-        ])
+        ui.row(
+          { key: "conn-result-line", w: "full", gap: 8, align: "center" },
+          kids([
+            ui.text(
+              t("conn.filteredCount", { visible: visible.length, total: conns.length }),
+              {
+                key: "conn-result-count",
+                size: 11,
+                color: "text-weaker",
+                grow: 1,
+                minW: 0,
+                truncate: true,
+              }
+            ),
+            hasFilters
+              ? ui.button({
+                  key: "conn-clear-filters",
+                  text: t("common.clearFilters"),
+                  variant: "ghost",
+                  size: "small",
+                  onPress: view.Handler(() => {
+                    resetConnectionFilters();
+                  }),
+                })
+              : null,
+          ])
+        )
       );
-      return body;
+      if (!visible.length) {
+        body.push(
+          ui.col({ key: "conn-empty-filter", w: "full", grow: 1, center: true, gap: 6, py: 22, px: 12 }, [
+            ui.icon("server", { size: 20, color: "icon-weaker" }),
+            ui.text(t("conn.noMatchesTitle"), {
+              size: 12,
+              weight: "semibold",
+              color: "text-strong",
+            }),
+            ui.text(t("conn.noMatchesHint"), {
+              size: 11,
+              color: "text-weak",
+              textAlign: "center",
+              wrap: true,
+              maxW: 300,
+            }),
+            ui.button({
+              key: "conn-reset-filters",
+              text: t("common.clearFilters"),
+              variant: "outline",
+              size: "small",
+              onPress: view.Handler(() => {
+                resetConnectionFilters();
+              }),
+            }),
+          ])
+        );
+      } else {
+        const rows = ui.each(
+          visible,
+          "id",
+          (c) =>
+            [
+              live.Generation(),
+              c.id,
+              c.name,
+              c.readOnly ? "1" : "0",
+              c.target,
+              ...(Array.isArray(c.tags) ? c.tags : []),
+            ].join("|"),
+          (c) =>
+            ui.col(
+              {
+                key: c.id + "-card",
+                w: "full",
+                radius: 8,
+                border: "border-weak",
+                fill: "surface-1",
+                clip: true,
+              },
+              [buildConnectionRow(view, c)]
+            )
+        );
+        body.push(
+          ui.col(
+            { key: "conn-list", w: "full", grow: 1, minH: 0, gap: 8, scrollY: true, pb: 8 },
+            rows
+          )
+        );
+      }
     }
 
-    const rows = ui.each(
-      visible,
-      "id",
-      (c) =>
-        [
-          live.Generation(),
-          c.id,
-          c.status,
-          c.name,
-          c.error,
-          c.readOnly ? "1" : "0",
-          c.target,
-        ].join("|"),
-      (c, index) => buildConnectionRow(view, c, index < visible.length - 1)
-    );
-    body.push(
-      ui.col(
-        { key: "conn-list", w: "full", radius: 8, border: "border-weak", fill: "surface-1", clip: true },
-        rows
-      )
-    );
-    return body;
-  }
-
-  function buildManagerDialog(view) {
-    const snap = apiNow() || { connections: [], secretsAvailable: true, notice: null };
-    if (manager.mode === "form") return buildConnectionFormView(view, snap);
-    const conns = Array.isArray(snap.connections) ? snap.connections : [];
-    const activeKind = activeManagerKind(conns);
-    const showKindFilter = conns.length > 0;
-    return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, kids([
-      buildDialogHeader(view, "manager", t("manager.title"), ""),
-      showKindFilter ? buildManagerKindFilter(view, conns, activeKind) : null,
-      ui.col(
-        { key: "manager-body", w: "full", px: 16, pt: showKindFilter ? 8 : 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
-        buildManagerList(view, snap, activeKind)
-      ),
-      ui.row({ key: "manager-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
+    const footer = ui.frame(
+      {
+        key: "remote-ops-connections-footer",
+        direction: "row",
+        w: "full",
+        px: 12,
+        py: 6,
+        gap: 8,
+        align: "center",
+        borderSides: [1, 0, 0, 0],
+        border: "border-weak",
+        fill: "bg-weak",
+      },
+      [
         ui.text(t("manager.count", { count: conns.length }), {
           key: "manager-count",
           size: 11,
@@ -1375,17 +1662,34 @@ module.exports = plugin.defineWindow((ctx) => {
           truncate: true,
         }),
         ui.button({
-          key: "manager-new",
-          text: t("common.newConnection"),
-          icon: "plus",
-          variant: "primary",
+          key: "remote-ops-open-settings",
+          text: t("footer.settings"),
+          icon: "settings-gear",
+          variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            openConnectionForm(null);
+            Dialog.Open(SETTINGS_DIALOG_ID);
           }),
         }),
-      ]),
-    ]));
+      ]
+    );
+
+    return ui.col({ key: "remote-ops-connections-view", w: "full", grow: 1, minH: 0, gap: 0 }, [
+      ui.col(
+        {
+          key: "remote-ops-connections-body",
+          w: "full",
+          grow: 1,
+          minH: 0,
+          gap: 10,
+          px: 12,
+          pt: 10,
+          pb: 8,
+        },
+        body
+      ),
+      footer,
+    ]);
   }
 
   function buildSettingsDialog(view) {
@@ -1690,6 +1994,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildHeader(view, snap) {
     const conns = snap && Array.isArray(snap.connections) ? snap.connections : [];
+    const onConnections = panelView === "connections";
     return ui.frame(
       {
         key: "remote-ops-header",
@@ -1715,18 +2020,31 @@ module.exports = plugin.defineWindow((ctx) => {
           ]),
           buildConnectionSummary(conns),
         ]),
-        ui.button({
-          key: "remote-ops-open-connections",
-          text: t("panel.connections"),
-          icon: "sliders",
-          variant: "outline",
-          size: "small",
-          disabled: !snap,
-          help: t("panel.connectionsHelp"),
-          onPress: view.Handler(() => {
-            openManager("list");
+        ui.row({ key: "remote-ops-view-switch", gap: 4, align: "center" }, [
+          ui.button({
+            key: "remote-ops-tab-operations",
+            text: t("panel.tabOperations"),
+            icon: "terminal",
+            variant: onConnections ? "ghost" : "primary",
+            size: "small",
+            disabled: !snap,
+            onPress: view.Handler(() => {
+              switchPanelView("operations");
+            }),
           }),
-        }),
+          ui.button({
+            key: "remote-ops-tab-connections",
+            text: t("panel.connections"),
+            icon: "sliders",
+            variant: onConnections ? "primary" : "ghost",
+            size: "small",
+            disabled: !snap,
+            help: t("panel.connectionsHelp"),
+            onPress: view.Handler(() => {
+              switchPanelView("connections");
+            }),
+          }),
+        ]),
       ]
     );
   }
@@ -2052,7 +2370,7 @@ module.exports = plugin.defineWindow((ctx) => {
             variant: "primary",
             size: "small",
             onPress: view.Handler(() => {
-              openManager("form");
+              openConnectionsView(true);
             }),
           })
         : null,
@@ -2121,6 +2439,11 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text(t("panel.waiting"), { size: 12, color: "text-weak" }),
         ])
       );
+      return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
+    }
+
+    if (panelView === "connections") {
+      root.push(buildConnectionsView(view, snap));
       return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
     }
 
@@ -2195,6 +2518,10 @@ module.exports = plugin.defineWindow((ctx) => {
         live.State(),
         live.Generation(),
         rev.Version(),
+        ed.connSearch.Version(),
+        panelView,
+        connFilter.kind,
+        Array.from(connFilter.tags).sort().join(","),
         props.width,
         props.height,
         props.sessionId || "",
@@ -2212,8 +2539,8 @@ module.exports = plugin.defineWindow((ctx) => {
   });
 
   ctx.AddDialog({
-    id: MANAGER_DIALOG_ID,
-    title: t("manager.title"),
+    id: CONNECTION_FORM_DIALOG_ID,
+    title: t("form.dialogTitle"),
     size: "tall",
     render: (view) => {
       // Every editor's Version() must be in this memo: the form view draws
@@ -2226,18 +2553,25 @@ module.exports = plugin.defineWindow((ctx) => {
         live.Generation(),
         rev.Version(),
         editorVersion,
-        manager.mode,
-        manager.kind,
         form.editingId,
         form.kind,
         form.auth,
         form.readOnly ? "1" : "0",
         form.sshTunnel,
         form.s3VirtualHostedStyle ? "1" : "0",
+        form.tags.join("|"),
         form.error,
         form.testId,
       ].join("|");
-      return view.Memo("remote-ops-connections-dialog", version, () => buildManagerDialog(view));
+      return view.Memo("remote-ops-connection-form-dialog", version, () => {
+        const snap = apiNow() || {
+          connections: [],
+          secretsAvailable: true,
+          notice: null,
+          connectionTest: null,
+        };
+        return buildConnectionFormView(view, snap);
+      });
     },
     onDismiss: () => {
       clearFormTest(true);
@@ -2303,7 +2637,21 @@ module.exports = plugin.defineWindow((ctx) => {
     keywords: "remote ssh mysql postgres redis s3 database connection manage",
     requiresSession: true,
     run: () => {
-      openManager("list");
+      panelView = "connections";
+      rev.Fire();
+      try {
+        if (typeof Layout.OpenPanel === "function") {
+          Layout.OpenPanel(PANEL_ID);
+          return;
+        }
+      } catch (e) {
+        // fall back to toggling
+      }
+      try {
+        Layout.TogglePanel(PANEL_ID);
+      } catch (e) {
+        // ignore
+      }
     },
   });
 

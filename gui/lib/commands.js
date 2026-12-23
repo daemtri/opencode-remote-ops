@@ -55,6 +55,26 @@ function validateName(value) {
   return "";
 }
 
+const MAX_CONNECTION_TAGS = 12;
+const MAX_CONNECTION_TAG_CHARS = 32;
+
+function normalizeTags(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (typeof raw !== "string") continue;
+    const tag = raw.trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= MAX_CONNECTION_TAGS) break;
+  }
+  return out;
+}
+
 function validatePathValue(value, label) {
   const raw = String(value ?? "");
   if (!raw.trim()) return msg("validation.path.required", "{{label}}必填", { label });
@@ -319,6 +339,7 @@ function sanitizeConnection(conn) {
     id: String(c.id ?? ""),
     name: String(c.name ?? ""),
     kind,
+    tags: normalizeTags(c.tags),
     readOnly: c.readOnly === true,
     host: isSsh ? String(c.host ?? "") : "",
     port: isSsh ? (Number.isInteger(port) && port > 0 ? port : 22) : 0,
@@ -398,6 +419,54 @@ function validateConnectionInput(input, existing = null) {
       )
     );
     return { ok: false, errors };
+  }
+
+  if (form.tags !== undefined) {
+    if (!Array.isArray(form.tags)) {
+      errors.push(msg("validation.tags.invalid", "标签格式无效"));
+    } else {
+      if (form.tags.length > MAX_CONNECTION_TAGS) {
+        errors.push(
+          msg(
+            "validation.tags.tooMany",
+            "标签不能超过 {{max}} 个",
+            { max: MAX_CONNECTION_TAGS }
+          )
+        );
+      }
+      const seenTags = new Set();
+      for (const raw of form.tags) {
+        if (typeof raw !== "string") {
+          errors.push(msg("validation.tags.invalid", "标签格式无效"));
+          continue;
+        }
+        const tag = raw.trim();
+        if (!tag) {
+          errors.push(msg("validation.tags.invalid", "标签格式无效"));
+          continue;
+        }
+        if (tag.length > MAX_CONNECTION_TAG_CHARS) {
+          errors.push(
+            msg(
+              "validation.tags.tooLong",
+              "单个标签不能超过 {{max}} 个字符",
+              { max: MAX_CONNECTION_TAG_CHARS }
+            )
+          );
+          continue;
+        }
+        if (/[\x00-\x1f\x7f]/.test(tag)) {
+          errors.push(msg("validation.tags.control", "标签不能包含控制字符"));
+          continue;
+        }
+        const key = tag.toLowerCase();
+        if (seenTags.has(key)) {
+          errors.push(msg("validation.tags.duplicate", "标签不能重复"));
+          continue;
+        }
+        seenTags.add(key);
+      }
+    }
   }
 
   const prev = existing || null;
@@ -514,6 +583,9 @@ module.exports = {
   validateUser,
   validatePort,
   validateName,
+  normalizeTags,
+  MAX_CONNECTION_TAGS,
+  MAX_CONNECTION_TAG_CHARS,
   validateLocalPath,
   validateRemotePath,
   normalizeS3Endpoint,
