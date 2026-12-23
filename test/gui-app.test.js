@@ -2647,3 +2647,803 @@ test("a failed S3 secret write while editing restores both S3 secrets", async ()
     cleanupHost(host);
   }
 });
+
+const S3_DRIVER_STATUS = {
+  builtin: false,
+  mysql: false,
+  postgres: false,
+  redis: false,
+  s3: true,
+  runtime: "bun",
+  version: "1.4.4",
+};
+
+function startS3Host(extraOptions = {}) {
+  return start({
+    platform: "windows",
+    driverStatusResponse: S3_DRIVER_STATUS,
+    ...extraOptions,
+  });
+}
+
+test("S3 list and stat run read-only through s3Run with connection fields, output and audit", async () => {
+  const host = startS3Host();
+  try {
+    const calls = [];
+    host.rpc.s3RunHandler = (input) => {
+      calls.push(input);
+      if (input.requestId.startsWith("probe-")) {
+        return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+      }
+      if (input.action === "list") {
+        return {
+          resultText: "objects: 2\nimg/a.png | 10 | 2026-01-01T00:00:00.000Z | etag1",
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.action === "stat") {
+        return { resultText: "key: img/a.png\nsize: 10", error: "", cancelled: false, timedOut: false };
+      }
+      return { resultText: "", error: "unexpected action", cancelled: false, timedOut: false };
+    };
+    host.latest.request(
+      "saveConnection",
+      s3Payload({
+        s3Endpoint: "https://s3.example.com/",
+        s3Region: "eu-west-1",
+        s3SecretAccessKey: "s3-secret-key",
+        s3SessionToken: "s3-session-token",
+        s3VirtualHostedStyle: true,
+      })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    const callsBeforeList = calls.length;
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-list",
+        action: "s3_list",
+        connectionId: conn.id,
+        payload: { prefix: "img/", maxKeys: 10, startAfter: "img/a.png", timeoutSec: 15 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-list"));
+    const listFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-list");
+    assert.equal(listFinish.input.result.action, "list");
+    assert.match(listFinish.input.result.resultText, /objects: 2/);
+    assert.match(listFinish.input.result.resultText, /img\/a\.png/);
+    assert.equal(listFinish.input.result.exitCode, 0);
+    assert.equal(listFinish.input.result.timedOut, false);
+    assert.equal(listFinish.input.result.cancelled, false);
+    assert.equal(listFinish.input.result.error, "");
+    assert.equal(Object.prototype.hasOwnProperty.call(listFinish.input.result, "truncated"), false);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-list" && op.status === "ok")
+    );
+    const listOp = host.latest.operations.find((op) => op.id === "job-s3-list");
+    assert.equal(listOp.summary, "s3 list img/");
+    assert.match(listOp.output, /objects: 2/);
+    assert.match(listOp.output, /img\/a\.png/);
+    assert.equal(listOp.readOnly, true);
+    assert.equal(listOp.write, false);
+    const listAudit = host.storeValues.audit.find((e) => e.id === "job-s3-list");
+    assert.equal(listAudit.tool, "s3_list");
+    assert.equal(listAudit.status, "ok");
+    assert.equal(listAudit.readOnly, true);
+    assert.equal(listAudit.write, false);
+
+    const listCall = calls.slice(callsBeforeList).find((c) => c.action === "list");
+    assert.ok(listCall);
+    assert.match(listCall.requestId, /^s3-job-s3-list-/);
+    assert.equal(listCall.endpoint, "https://s3.example.com");
+    assert.equal(listCall.region, "eu-west-1");
+    assert.equal(listCall.bucket, "my-bucket");
+    assert.equal(listCall.accessKeyId, "AKIAEXAMPLE");
+    assert.equal(listCall.secretAccessKey, "s3-secret-key");
+    assert.equal(listCall.sessionToken, "s3-session-token");
+    assert.equal(listCall.virtualHostedStyle, true);
+    assert.equal(listCall.prefix, "img/");
+    assert.equal(listCall.maxKeys, 10);
+    assert.equal(listCall.startAfter, "img/a.png");
+    assert.equal(listCall.timeoutSec, 15);
+    assert.equal(Object.prototype.hasOwnProperty.call(listCall, "port"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(listCall, "op"), false);
+    const listCallRecord = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.requestId === listCall.requestId
+    );
+    assert.ok(listCallRecord.options.timeout >= 45);
+    assert.ok(!JSON.stringify(host.latest).includes("s3-secret-key"));
+    assert.ok(!JSON.stringify(host.latest).includes("s3-session-token"));
+    assert.ok(!JSON.stringify(host.storeValues).includes("s3-secret-key"));
+    assert.ok(!JSON.stringify(host.storeValues).includes("s3-session-token"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-stat",
+        action: "s3_stat",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", timeoutSec: 15 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-stat"));
+    const statFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-stat");
+    assert.equal(statFinish.input.result.action, "stat");
+    assert.match(statFinish.input.result.resultText, /size: 10/);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-stat" && op.status === "ok")
+    );
+    assert.equal(
+      host.latest.operations.find((op) => op.id === "job-s3-stat").summary,
+      "s3 stat img/a.png"
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 write and delete require confirmation, honor read-only connections and audit write true", async () => {
+  const host = startS3Host();
+  try {
+    const calls = [];
+    host.rpc.s3RunHandler = (input) => {
+      calls.push(input);
+      if (input.requestId.startsWith("probe-")) {
+        return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+      }
+      if (input.action === "write") {
+        return {
+          resultText: "key: " + input.key + "\nbytesWritten: " + String(input.content).length,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.action === "delete") {
+        return { resultText: "deleted: " + input.key, error: "", cancelled: false, timedOut: false };
+      }
+      return { resultText: "", error: "unexpected action", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", s3Payload({ name: "objects-rw" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections.find((c) => c.name === "objects-rw");
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(
+      () => host.latest.connections.find((c) => c.id === conn.id).status === "connected"
+    );
+    const jobCalls = () => calls.filter((c) => !c.requestId.startsWith("probe-"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-w1",
+        action: "s3_write",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", content: "hello", contentType: "text/plain", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-s3-w1"));
+    const pendingWrite = host.latest.pendingConfirms.find((p) => p.jobId === "job-s3-w1");
+    assert.equal(pendingWrite.action, "s3_write");
+    assert.equal(pendingWrite.summary, "s3 write img/a.png");
+    assert.equal(jobCalls().length, 0);
+    host.latest.request("confirm", { jobId: "job-s3-w1", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-w1"));
+    const deniedWrite = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-w1");
+    assert.equal(deniedWrite.input.result.denied, true);
+    assert.match(deniedWrite.input.result.error, /拒绝/);
+    assert.equal(jobCalls().length, 0);
+    const deniedAudit = host.storeValues.audit.find((e) => e.id === "job-s3-w1");
+    assert.equal(deniedAudit.status, "denied");
+    assert.equal(deniedAudit.write, true);
+    assert.equal(deniedAudit.tool, "s3_write");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-w2",
+        action: "s3_write",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", content: "hello", contentType: "text/plain", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-s3-w2"));
+    host.latest.request("confirm", { jobId: "job-s3-w2", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-w2"));
+    const allowedWrite = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-w2");
+    assert.equal(allowedWrite.input.result.action, "write");
+    assert.match(allowedWrite.input.result.resultText, /bytesWritten: 5/);
+    assert.equal(allowedWrite.input.result.exitCode, 0);
+    const writeCall = jobCalls().find((c) => c.action === "write");
+    assert.ok(writeCall);
+    assert.match(writeCall.requestId, /^s3-job-s3-w2-/);
+    assert.equal(writeCall.key, "img/a.png");
+    assert.equal(writeCall.content, "hello");
+    assert.equal(writeCall.contentType, "text/plain");
+    assert.equal(writeCall.timeoutSec, 20);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-w2" && op.status === "ok")
+    );
+    const writeOp = host.latest.operations.find((op) => op.id === "job-s3-w2");
+    assert.equal(writeOp.write, true);
+    assert.equal(writeOp.readOnly, false);
+    assert.equal(writeOp.summary, "s3 write img/a.png");
+    assert.match(writeOp.output, /bytesWritten: 5/);
+    const writeAudit = host.storeValues.audit.find((e) => e.id === "job-s3-w2");
+    assert.equal(writeAudit.status, "ok");
+    assert.equal(writeAudit.write, true);
+    assert.equal(writeAudit.readOnly, false);
+    assert.equal(writeAudit.tool, "s3_write");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-d1",
+        action: "s3_delete",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-s3-d1"));
+    const deleteCallsBeforeDeny = jobCalls().filter((c) => c.action === "delete").length;
+    host.latest.request("confirm", { jobId: "job-s3-d1", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-d1"));
+    assert.equal(
+      host.rpc.finishCalls.find((f) => f.input.id === "job-s3-d1").input.result.denied,
+      true
+    );
+    assert.equal(jobCalls().filter((c) => c.action === "delete").length, deleteCallsBeforeDeny);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-d2",
+        action: "s3_delete",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-s3-d2"));
+    host.latest.request("confirm", { jobId: "job-s3-d2", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-d2"));
+    const allowedDelete = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-d2");
+    assert.equal(allowedDelete.input.result.action, "delete");
+    assert.match(allowedDelete.input.result.resultText, /deleted: img\/a\.png/);
+    const deleteCall = jobCalls().find((c) => c.action === "delete");
+    assert.ok(deleteCall);
+    assert.equal(deleteCall.key, "img/a.png");
+    assert.equal(deleteCall.timeoutSec, 20);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-d2" && op.status === "ok")
+    );
+    const deleteAudit = host.storeValues.audit.find((e) => e.id === "job-s3-d2");
+    assert.equal(deleteAudit.status, "ok");
+    assert.equal(deleteAudit.write, true);
+    assert.equal(deleteAudit.tool, "s3_delete");
+
+    host.latest.request("saveConnection", s3Payload({ name: "objects-ro", readOnly: true }));
+    await waitFor(() => host.latest.connections.length === 2);
+    const ro = host.latest.connections.find((c) => c.name === "objects-ro");
+    const roCallsBefore = jobCalls().length;
+    for (const [id, action, payload] of [
+      ["job-s3-ro-w", "s3_write", { key: "x", content: "y", timeoutSec: 10 }],
+      ["job-s3-ro-d", "s3_delete", { key: "x", timeoutSec: 10 }],
+    ]) {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action,
+          connectionId: ro.id,
+          payload,
+          needsConfirm: true,
+          meta: { readOnly: false },
+        })
+      );
+      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+      const finish = host.rpc.finishCalls.find((f) => f.input.id === id);
+      assert.equal(finish.input.result.denied, true, action);
+      assert.match(finish.input.result.error, /只读/, action);
+      assert.equal(
+        host.latest.pendingConfirms.some((p) => p.jobId === id),
+        false,
+        action
+      );
+      const audit = host.storeValues.audit.find((e) => e.id === id);
+      assert.equal(audit.status, "denied", action);
+      assert.equal(audit.write, true, action);
+    }
+    assert.equal(jobCalls().length, roCallsBefore);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 read passes binary/truncated resultText with capped output and presign stays read-only", async () => {
+  const host = startS3Host();
+  try {
+    const longText =
+      "key: bin/data.bin\nbinary: true\ntruncated: true\nhex: 0x" + "ab".repeat(35000);
+    const calls = [];
+    host.rpc.s3RunHandler = (input) => {
+      calls.push(input);
+      if (input.requestId.startsWith("probe-")) {
+        return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+      }
+      if (input.action === "read") {
+        return {
+          resultText: longText,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+          truncated: true,
+        };
+      }
+      if (input.action === "presign") {
+        return {
+          resultText:
+            "key: " +
+            input.key +
+            "\nmethod: " +
+            input.method +
+            "\nexpiresIn: " +
+            input.expiresIn +
+            "\nurl: https://s3.example.com/my-bucket/img/a.png?X-Amz-Signature=sig123",
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      return { resultText: "", error: "unexpected action", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", s3Payload({ name: "objects-read" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-read",
+        action: "s3_read",
+        connectionId: conn.id,
+        payload: { key: "bin/data.bin", offset: 0, maxBytes: 64, timeoutSec: 15 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-read"));
+    const readFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-read");
+    assert.equal(readFinish.input.result.action, "read");
+    assert.equal(readFinish.input.result.resultText, longText);
+    assert.equal(readFinish.input.result.truncated, true);
+    assert.equal(readFinish.input.result.exitCode, 0);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-read" && op.status === "ok")
+    );
+    const readOp = host.latest.operations.find((op) => op.id === "job-s3-read");
+    assert.equal(readOp.summary, "s3 read bin/data.bin");
+    assert.ok(readOp.output.length < longText.length);
+    assert.ok(readOp.output.length <= 65536 + 30);
+    assert.ok(readOp.output.endsWith("(output truncated)"));
+    const readAudit = host.storeValues.audit.find((e) => e.id === "job-s3-read");
+    assert.equal(readAudit.tool, "s3_read");
+    assert.equal(readAudit.status, "ok");
+    const readCall = calls.find((c) => c.action === "read");
+    assert.ok(readCall);
+    assert.equal(readCall.key, "bin/data.bin");
+    assert.equal(readCall.offset, 0);
+    assert.equal(readCall.maxBytes, 64);
+    assert.equal(readCall.timeoutSec, 15);
+
+    host.latest.request("updateSettings", { saveOutputSummary: true });
+    await waitFor(() => host.latest.settings.saveOutputSummary === true);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-presign-get",
+        action: "s3_presign",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", method: "GET", expiresIn: 600, timeoutSec: 15 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-presign-get"));
+    const presignGet = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-presign-get");
+    assert.equal(presignGet.input.result.action, "presign");
+    assert.match(presignGet.input.result.resultText, /X-Amz-Signature=sig123/);
+    assert.equal(presignGet.input.result.exitCode, 0);
+    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-s3-presign-get"), false);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-presign-get" && op.status === "ok")
+    );
+    const presignOp = host.latest.operations.find((op) => op.id === "job-s3-presign-get");
+    assert.equal(presignOp.summary, "s3 presign img/a.png");
+    assert.match(presignOp.output, /X-Amz-Signature=sig123/);
+    assert.equal(presignOp.readOnly, true);
+    assert.equal(presignOp.write, false);
+    const presignAudit = host.storeValues.audit.find((e) => e.id === "job-s3-presign-get");
+    assert.equal(presignAudit.tool, "s3_presign");
+    assert.equal(presignAudit.status, "ok");
+    assert.equal(presignAudit.readOnly, true);
+    assert.equal(presignAudit.write, false);
+    assert.match(presignAudit.outputSummary, /X-Amz-Signature=\[REDACTED\]/);
+    assert.ok(!presignAudit.outputSummary.includes("sig123"));
+    const presignGetCall = calls.find((c) => c.requestId.startsWith("s3-job-s3-presign-get-"));
+    assert.ok(presignGetCall);
+    assert.equal(presignGetCall.action, "presign");
+    assert.equal(presignGetCall.key, "img/a.png");
+    assert.equal(presignGetCall.method, "GET");
+    assert.equal(presignGetCall.expiresIn, 600);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-presign-head",
+        action: "s3_presign",
+        connectionId: conn.id,
+        payload: { key: "img/a.png", method: "HEAD", expiresIn: 120, timeoutSec: 15 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-presign-head"));
+    const presignHead = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-presign-head");
+    assert.match(presignHead.input.result.resultText, /method: HEAD/);
+    const presignHeadCall = calls.find((c) => c.requestId.startsWith("s3-job-s3-presign-head-"));
+    assert.ok(presignHeadCall);
+    assert.equal(presignHeadCall.method, "HEAD");
+    assert.equal(presignHeadCall.expiresIn, 120);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 errors, timeouts, cancellation, disconnect, delete and unload map to operation states", async () => {
+  const host = startS3Host();
+  try {
+    const pending = new Map();
+    host.rpc.s3RunHandler = (input) => {
+      if (input.requestId.startsWith("probe-")) {
+        return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+      }
+      if (input.action === "read" && input.key === "broken") {
+        return {
+          resultText: "",
+          error: "AccessDenied for secretAccessKey=s3-secret-key",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (input.action === "list" && input.prefix === "slow-timeout") {
+        return { resultText: "", error: "", cancelled: false, timedOut: true };
+      }
+      if (input.action === "stat" && input.key === "already-cancelled") {
+        return { resultText: "", error: "", cancelled: true, timedOut: false };
+      }
+      return new Promise((resolve) => {
+        pending.set(input.requestId, resolve);
+      });
+    };
+    host.rpc.s3CancelHandler = (input) => {
+      const resolve = pending.get(input.requestId);
+      if (resolve) {
+        pending.delete(input.requestId);
+        resolve({ resultText: "", error: "", cancelled: true, timedOut: false });
+      }
+      return { ok: true };
+    };
+    host.latest.request("saveConnection", s3Payload({ name: "objects-err" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-error",
+        action: "s3_read",
+        connectionId: conn.id,
+        payload: { key: "broken", offset: 0, maxBytes: 32, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-error"));
+    const errorFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-error");
+    assert.equal(errorFinish.input.result.action, "read");
+    assert.match(errorFinish.input.result.error, /AccessDenied/);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-error" && op.status === "error")
+    );
+    const errorOp = host.latest.operations.find((op) => op.id === "job-s3-error");
+    assert.match(errorOp.error, /AccessDenied/);
+    assert.ok(!errorOp.error.includes("s3-secret-key"));
+    const errorAudit = host.storeValues.audit.find((e) => e.id === "job-s3-error");
+    assert.equal(errorAudit.status, "error");
+    assert.ok(!errorAudit.error.includes("s3-secret-key"));
+    assert.ok(!JSON.stringify(host.latest).includes("s3-secret-key"));
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-timeout",
+        action: "s3_list",
+        connectionId: conn.id,
+        payload: { prefix: "slow-timeout", maxKeys: 5, timeoutSec: 1 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-timeout"));
+    const timeoutFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-timeout");
+    assert.equal(timeoutFinish.input.result.action, "list");
+    assert.equal(timeoutFinish.input.result.timedOut, true);
+    assert.equal(timeoutFinish.input.result.resultText, "");
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-timeout" && op.status === "timeout")
+    );
+    assert.equal(host.storeValues.audit.find((e) => e.id === "job-s3-timeout").status, "timeout");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-cancelled-response",
+        action: "s3_stat",
+        connectionId: conn.id,
+        payload: { key: "already-cancelled", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-s3-cancelled-response")
+    );
+    const cancelledFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-s3-cancelled-response"
+    );
+    assert.equal(cancelledFinish.input.result.action, "stat");
+    assert.equal(cancelledFinish.input.result.cancelled, true);
+    await waitFor(() =>
+      host.latest.operations.some(
+        (op) => op.id === "job-s3-cancelled-response" && op.status === "cancelled"
+      )
+    );
+    assert.equal(
+      host.storeValues.audit.find((e) => e.id === "job-s3-cancelled-response").status,
+      "cancelled"
+    );
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-cancel",
+        action: "s3_read",
+        connectionId: conn.id,
+        payload: { key: "slow-cancel", offset: 0, maxBytes: 64, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pending.size === 1);
+    const slowCall = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.action === "read" && c.input.key === "slow-cancel"
+    );
+    assert.ok(slowCall);
+    const cancelsBefore = host.rpc.s3CancelCalls.length;
+    host.rpc.cancelSet.add("job-s3-cancel");
+    await waitFor(() => host.rpc.s3CancelCalls.length > cancelsBefore);
+    assert.equal(
+      host.rpc.s3CancelCalls.some((c) => c.input.requestId === slowCall.input.requestId),
+      true
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-cancel"));
+    const cancelFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-cancel");
+    assert.equal(cancelFinish.input.result.action, "read");
+    assert.equal(cancelFinish.input.result.cancelled, true);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-cancel" && op.status === "cancelled")
+    );
+    assert.equal(host.storeValues.audit.find((e) => e.id === "job-s3-cancel").status, "cancelled");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-disconnect",
+        action: "s3_read",
+        connectionId: conn.id,
+        payload: { key: "slow-disconnect", offset: 0, maxBytes: 64, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pending.size === 1);
+    const disconnectCall = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.action === "read" && c.input.key === "slow-disconnect"
+    );
+    assert.ok(disconnectCall);
+    host.latest.request("disconnect", { id: conn.id });
+    await waitFor(() =>
+      host.rpc.s3CancelCalls.some((c) => c.input.requestId === disconnectCall.input.requestId)
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-disconnect"));
+    const disconnectFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-s3-disconnect");
+    assert.equal(disconnectFinish.input.result.cancelled, true);
+    assert.match(disconnectFinish.input.result.error, /连接已断开/);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-s3-disconnect" && op.status === "cancelled")
+    );
+    assert.equal(
+      host.latest.connections.find((c) => c.id === conn.id).status,
+      "disconnected"
+    );
+
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(
+      () => host.latest.connections.find((c) => c.id === conn.id).status === "connected"
+    );
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-delete-conn",
+        action: "s3_read",
+        connectionId: conn.id,
+        payload: { key: "slow-delete", offset: 0, maxBytes: 64, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pending.size === 1);
+    const deleteConnCall = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.action === "read" && c.input.key === "slow-delete"
+    );
+    assert.ok(deleteConnCall);
+    host.latest.request("deleteConnection", { id: conn.id });
+    await waitFor(() =>
+      host.rpc.s3CancelCalls.some((c) => c.input.requestId === deleteConnCall.input.requestId)
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-delete-conn"));
+    assert.equal(
+      host.rpc.finishCalls.find((f) => f.input.id === "job-s3-delete-conn").input.result.cancelled,
+      true
+    );
+    assert.equal(host.latest.connections.length, 0);
+
+    host.latest.request("saveConnection", s3Payload({ name: "objects-unload" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const unloadConn = host.latest.connections[0];
+    host.latest.request("connect", { id: unloadConn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-unload",
+        action: "s3_read",
+        connectionId: unloadConn.id,
+        payload: { key: "slow-unload", offset: 0, maxBytes: 64, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => pending.size === 1);
+    const unloadCall = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.action === "read" && c.input.key === "slow-unload"
+    );
+    assert.ok(unloadCall);
+    const cancelCountBeforeUnload = host.rpc.s3CancelCalls.length;
+    host.dispose();
+    await waitFor(() =>
+      host.rpc.s3CancelCalls
+        .slice(cancelCountBeforeUnload)
+        .some((c) => c.input.requestId === unloadCall.input.requestId)
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-unload"));
+    assert.equal(
+      host.rpc.finishCalls.find((f) => f.input.id === "job-s3-unload").input.result.cancelled,
+      true
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("S3 job type checks reject mismatched tools and connections without calling s3Run", async () => {
+  const host = startS3Host();
+  try {
+    const s3Calls = [];
+    host.rpc.s3RunHandler = (input) => {
+      s3Calls.push(input);
+      return { resultText: "objects: 0", error: "", cancelled: false, timedOut: false };
+    };
+    host.latest.request("saveConnection", s3Payload({ name: "objects-type" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const s3 = host.latest.connections[0];
+    host.latest.request("connect", { id: s3.id });
+    await waitFor(
+      () => host.latest.connections.find((c) => c.id === s3.id).status === "connected"
+    );
+    const s3RunBefore = s3Calls.length;
+    for (const [id, action, payload] of [
+      ["job-type-s3-db", "db_query", { sql: "SELECT 1", maxRows: 200, timeoutSec: 10 }],
+      ["job-type-s3-schema", "db_schema", { table: "", timeoutSec: 10 }],
+      ["job-type-s3-redis", "redis_command", { args: ["PING"], timeoutSec: 10 }],
+      ["job-type-s3-ssh", "ssh_exec", { command: "ls", timeoutSec: 10 }],
+    ]) {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action,
+          connectionId: s3.id,
+          payload,
+          needsConfirm: false,
+          meta: { readOnly: true },
+        })
+      );
+      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+      const finish = host.rpc.finishCalls.find((f) => f.input.id === id);
+      assert.match(finish.input.result.error, /连接类型不匹配/, action);
+    }
+    assert.equal(s3Calls.length, s3RunBefore);
+    assert.equal(
+      host.rpc.calls.some((c) => c.method === "dbRun" || c.method === "redisRun"),
+      false
+    );
+    assert.equal(host.processes.length, 0);
+
+    host.latest.request("saveConnection", {
+      name: "mysql-type",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 2);
+    host.latest.request("saveConnection", redisPayload({ name: "redis-type" }));
+    await waitFor(() => host.latest.connections.length === 3);
+    host.latest.request("saveConnection", sshPayload(host, { name: "ssh-type" }));
+    await waitFor(() => host.latest.connections.length === 4);
+    const others = host.latest.connections.filter((c) => c.id !== s3.id);
+    for (const other of others) {
+      for (const [suffix, action, payload, needsConfirm, meta] of [
+        ["list", "s3_list", { prefix: "", maxKeys: 10, timeoutSec: 10 }, false, { readOnly: true }],
+        ["write", "s3_write", { key: "a", content: "x", timeoutSec: 10 }, true, { readOnly: false }],
+      ]) {
+        const id = "job-type-" + other.kind + "-" + suffix;
+        host.rpc.incoming.push(
+          makeReq({
+            id,
+            action,
+            connectionId: other.id,
+            payload,
+            needsConfirm,
+            meta,
+          })
+        );
+        await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+        const finish = host.rpc.finishCalls.find((f) => f.input.id === id);
+        assert.match(finish.input.result.error, /连接类型不匹配/, id);
+        assert.equal(
+          host.latest.pendingConfirms.some((p) => p.jobId === id),
+          false,
+          id
+        );
+      }
+    }
+    assert.equal(s3Calls.length, s3RunBefore);
+    assert.equal(s3Calls.some((c) => c.requestId.includes("job-type")), false);
+    assert.equal(
+      host.rpc.calls.some((c) => c.method === "dbRun" || c.method === "redisRun"),
+      false
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});

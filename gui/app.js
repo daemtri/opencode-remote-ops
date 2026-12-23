@@ -1384,6 +1384,24 @@ module.exports = plugin.defineApp((ctx) => {
       const args = Array.isArray(p.args) ? p.args.map((item) => String(item)) : [];
       return "redis: " + collapse(args.join(" "), 180);
     }
+    if (action.startsWith("s3_")) {
+      const verb = action.slice(3);
+      if (verb === "list") {
+        const prefix = collapse(p.prefix, 180);
+        return prefix ? "s3 list " + prefix : "s3 list";
+      }
+      if (
+        verb === "stat" ||
+        verb === "read" ||
+        verb === "write" ||
+        verb === "delete" ||
+        verb === "presign"
+      ) {
+        const key = collapse(p.key, 180);
+        return key ? "s3 " + verb + " " + key : "s3 " + verb;
+      }
+      return "s3: " + action;
+    }
     return String(action || "操作");
   }
 
@@ -1511,6 +1529,13 @@ module.exports = plugin.defineApp((ctx) => {
         error: reason,
         result: redisErrorResult(job, errorForResult, null, op, { cancelled: true }),
       });
+    } else if (job.action.startsWith("s3_")) {
+      await finalizeJob(job, {
+        status: "cancelled",
+        exitCode: null,
+        error: reason,
+        result: s3ErrorResult(job, errorForResult, null, op, { cancelled: true }),
+      });
     } else {
       await finalizeJob(job, {
         status: "cancelled",
@@ -1550,6 +1575,24 @@ module.exports = plugin.defineApp((ctx) => {
     const args = Array.isArray(payload.args) ? payload.args.map((item) => String(item)) : [];
     return {
       command: args,
+      resultText: "",
+      exitCode: exitCode === undefined ? null : exitCode,
+      stderr: op ? op.stderr : "",
+      timedOut: ex.timedOut === true,
+      cancelled: ex.cancelled === true,
+      error: message || "",
+    };
+  }
+
+  function s3ActionName(job) {
+    const action = job && typeof job.action === "string" ? job.action : "";
+    return action.startsWith("s3_") ? action.slice(3) : "";
+  }
+
+  function s3ErrorResult(job, message, exitCode, op, extra) {
+    const ex = extra || {};
+    return {
+      action: s3ActionName(job),
       resultText: "",
       exitCode: exitCode === undefined ? null : exitCode,
       stderr: op ? op.stderr : "",
@@ -1638,6 +1681,14 @@ module.exports = plugin.defineApp((ctx) => {
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
+    if (job.action.startsWith("s3_") && conn.kind !== "s3") {
+      const msg =
+        "连接类型不匹配：" + job.action + " 只能用于 S3 连接，该连接是 " + conn.kind + "。";
+      op.status = "error";
+      op.error = msg;
+      finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
+      return;
+    }
     if (job.needsConfirm && conn.readOnly === true) {
       op.status = "denied";
       op.error = "只读连接拒绝写操作";
@@ -1695,6 +1746,7 @@ module.exports = plugin.defineApp((ctx) => {
       try {
         if (job.action === "ssh_exec") await executeSshJob(job);
         else if (job.action === "redis_command") await executeRedisJob(job);
+        else if (job.action.startsWith("s3_")) await executeS3Job(job);
         else if (job.action === "db_query" || job.action === "db_schema") await executeDbJob(job);
         else {
           await finalizeJob(job, {
@@ -1721,7 +1773,9 @@ module.exports = plugin.defineApp((ctx) => {
               }
             : job.action === "redis_command"
               ? redisErrorResult(job, msg, null, job.op, { cancelled })
-              : dbErrorResult(job, msg, null, job.op, { cancelled });
+              : job.action.startsWith("s3_")
+                ? s3ErrorResult(job, msg, null, job.op, { cancelled })
+                : dbErrorResult(job, msg, null, job.op, { cancelled });
         await finalizeJob(job, {
           status: cancelled ? "cancelled" : "error",
           exitCode: null,
@@ -2278,6 +2332,201 @@ module.exports = plugin.defineApp((ctx) => {
     });
   }
 
+  const S3_ACTION_PARAMS = {
+    list: ["prefix", "maxKeys", "startAfter"],
+    stat: ["key"],
+    read: ["key", "offset", "maxBytes"],
+    write: ["key", "content", "contentType"],
+    delete: ["key"],
+    presign: ["key", "method", "expiresIn"],
+  };
+
+  function s3PayloadFields(action) {
+    return Object.prototype.hasOwnProperty.call(S3_ACTION_PARAMS, action)
+      ? S3_ACTION_PARAMS[action]
+      : null;
+  }
+
+  function buildS3RunInput(job, conn, secrets, requestId, timeoutSec) {
+    const action = s3ActionName(job);
+    const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+    const input = {
+      requestId,
+      action,
+      endpoint: conn.s3Endpoint || "",
+      region: conn.s3Region || "us-east-1",
+      bucket: conn.s3Bucket || "",
+      accessKeyId: conn.s3AccessKeyId || "",
+      secretAccessKey: secrets.s3SecretAccessKey || "",
+      sessionToken: secrets.s3SessionToken || "",
+      virtualHostedStyle: conn.s3VirtualHostedStyle === true,
+      timeoutSec,
+    };
+    const allowed = s3PayloadFields(action) || [];
+    for (const field of allowed) {
+      if (Object.prototype.hasOwnProperty.call(payload, field) && payload[field] !== undefined) {
+        input[field] = payload[field];
+      }
+    }
+    return input;
+  }
+
+  async function executeS3Job(job) {
+    const op = job.op;
+    const action = s3ActionName(job);
+    const conn = readConnections().find((c) => c.id === job.connectionId);
+    if (!conn) {
+      const msg = "连接不存在或已被删除，请让用户在右侧面板中新建连接。";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: s3ErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    if (!s3PayloadFields(action)) {
+      const msg = "不支持的 S3 操作类型";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: s3ErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    if (job.cancelRequested) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (ready) {
+      const msg = ready;
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: s3ErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    const rt = runtime.get(job.connectionId);
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
+      const msg = "连接未开启或已断开，请在右侧面板重新连接后再试。";
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: s3ErrorResult(job, msg, null, op),
+      });
+      return;
+    }
+    const timeoutSec = Math.max(1, Number(job.payload.timeoutSec) || 60);
+    const requestId = "s3-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinRequestId = requestId;
+    job.builtinKind = "s3";
+    let res;
+    try {
+      res = await rpcCall(
+        "s3Run",
+        buildS3RunInput(job, conn, rt.secrets, requestId, timeoutSec),
+        job.dir,
+        timeoutSec + 30
+      );
+    } catch (e) {
+      if (job.cancelRequested) {
+        await finalizeCancelled(job);
+      } else {
+        const msg = errorText(e);
+        op.status = "error";
+        op.error = msg;
+        await finalizeJob(job, {
+          status: "error",
+          exitCode: null,
+          error: msg,
+          result: s3ErrorResult(job, msg, null, op),
+        });
+      }
+      return;
+    } finally {
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
+    }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const r = res && typeof res === "object" ? res : {};
+    if (r.timedOut === true) {
+      await finalizeJob(job, {
+        status: "timeout",
+        exitCode: null,
+        error: "",
+        result: {
+          action,
+          resultText: "",
+          exitCode: null,
+          stderr: "",
+          timedOut: true,
+          cancelled: false,
+          error: "",
+        },
+      });
+      return;
+    }
+    if (r.error) {
+      const msg = String(r.error);
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: {
+          action,
+          resultText: "",
+          exitCode: null,
+          stderr: "",
+          timedOut: false,
+          cancelled: false,
+          error: msg,
+        },
+      });
+      return;
+    }
+    const resultText = typeof r.resultText === "string" ? r.resultText : "";
+    op.stdout = appendCapped("", resultText);
+    await finalizeJob(job, {
+      status: "ok",
+      exitCode: 0,
+      error: "",
+      result: {
+        action,
+        resultText,
+        exitCode: 0,
+        stderr: "",
+        timedOut: false,
+        cancelled: false,
+        error: "",
+        ...(r.truncated === true ? { truncated: true } : {}),
+      },
+    });
+  }
+
   function cancelJob(id, reason) {
     const job = jobs.get(String(id));
     if (!job || job.finished) return;
@@ -2291,7 +2540,12 @@ module.exports = plugin.defineApp((ctx) => {
     if (job.builtinRequestId && job.phase === "running") {
       if (!job.builtinCancelSent) {
         job.builtinCancelSent = true;
-        const cancelMethod = job.builtinKind === "redis" ? "redisCancel" : "dbCancel";
+        const cancelMethod =
+          job.builtinKind === "redis"
+            ? "redisCancel"
+            : job.builtinKind === "s3"
+              ? "s3Cancel"
+              : "dbCancel";
         rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch((e) => {
           logWarn("[remote-ops] " + cancelMethod + " failed (" + job.id + "): " + errorText(e));
         });
@@ -2572,8 +2826,14 @@ module.exports = plugin.defineApp((ctx) => {
       job.cancelRequested = true;
       job.cancelReason = "插件已卸载";
       pendingConfirms.delete(job.id);
-      if (job.builtinRequestId) {
-        const cancelMethod = job.builtinKind === "redis" ? "redisCancel" : "dbCancel";
+      if (job.builtinRequestId && !job.builtinCancelSent) {
+        job.builtinCancelSent = true;
+        const cancelMethod =
+          job.builtinKind === "redis"
+            ? "redisCancel"
+            : job.builtinKind === "s3"
+              ? "s3Cancel"
+              : "dbCancel";
         rpcCall(cancelMethod, { requestId: job.builtinRequestId }, job.dir).catch(() => {});
       }
       if (job.handle) killHandle(job.handle);
