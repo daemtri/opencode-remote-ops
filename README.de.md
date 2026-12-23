@@ -134,7 +134,7 @@ Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick au
 
 ### 3. Panel und Audit
 
-- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, tabartiger Wechsel zwischen Operationsstream und Verbindungen, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
+- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
 - **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
 - **Einstellungsdialog**: Option „Redigierte Ausgabezusammenfassung im Audit speichern“ ein-/ausschalten, Audit-Einträge löschen (mit Bestätigung).
 - **Leeren** im Operationsstream entfernt nur die Anzeige und Filter im Speicher; Audit-Einträge werden nicht gelöscht. Das Audit behält maximal 500 Einträge.

@@ -4,7 +4,7 @@
   "panel.waiting": "リモート操作エンジンを待機中…",
   "panel.connections": "接続管理",
   "panel.connectionsHelp": "SSH / データベース / S3 接続の作成、編集、削除",
-  "panel.tabOperations": "操作",
+  "panel.back": "戻る",
   "panel.summaryEmpty": "接続が未設定です",
   "summary.connected": "{{count}} 接続済み",
   "summary.connecting": "{{count}} 接続中",

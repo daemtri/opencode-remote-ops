@@ -2020,31 +2020,18 @@ module.exports = plugin.defineWindow((ctx) => {
           ]),
           buildConnectionSummary(conns),
         ]),
-        ui.row({ key: "remote-ops-view-switch", gap: 4, align: "center" }, [
-          ui.button({
-            key: "remote-ops-tab-operations",
-            text: t("panel.tabOperations"),
-            icon: "terminal",
-            variant: onConnections ? "ghost" : "primary",
-            size: "small",
-            disabled: !snap,
-            onPress: view.Handler(() => {
-              switchPanelView("operations");
-            }),
+        ui.button({
+          key: "remote-ops-view-toggle",
+          text: onConnections ? t("panel.back") : t("panel.connections"),
+          icon: onConnections ? "arrow-left" : "sliders",
+          variant: "outline",
+          size: "small",
+          disabled: !snap,
+          help: onConnections ? undefined : t("panel.connectionsHelp"),
+          onPress: view.Handler(() => {
+            switchPanelView(onConnections ? "operations" : "connections");
           }),
-          ui.button({
-            key: "remote-ops-tab-connections",
-            text: t("panel.connections"),
-            icon: "sliders",
-            variant: onConnections ? "primary" : "ghost",
-            size: "small",
-            disabled: !snap,
-            help: t("panel.connectionsHelp"),
-            onPress: view.Handler(() => {
-              switchPanelView("connections");
-            }),
-          }),
-        ]),
+        }),
       ]
     );
   }

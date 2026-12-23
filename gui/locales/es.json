@@ -4,7 +4,7 @@
   "panel.waiting": "Esperando al motor de operaciones remotas…",
   "panel.connections": "Conexiones",
   "panel.connectionsHelp": "Crear, editar o eliminar conexiones SSH / base de datos / S3",
-  "panel.tabOperations": "Operaciones",
+  "panel.back": "Volver",
   "panel.summaryEmpty": "No hay conexiones configuradas",
   "summary.connected": "{{count}} conectadas",
   "summary.connecting": "{{count}} conectando",

@@ -417,9 +417,13 @@ function cleanupWindow(host) {
 
 function renderConnections(host, props = panelProps) {
   let tree = host.panel.render(view, props);
-  const tab = findByKey(tree, "remote-ops-tab-connections");
-  if (tab) tab.props.onPress({ kind: "press" });
-  return host.panel.render(view, props);
+  if (!findByKey(tree, "remote-ops-connections-view")) {
+    const toggle = findByKey(tree, "remote-ops-view-toggle");
+    assert.ok(toggle, "view toggle button");
+    toggle.props.onPress({ kind: "press" });
+    tree = host.panel.render(view, props);
+  }
+  return tree;
 }
 
 function formDialog(host) {
@@ -536,7 +540,7 @@ function makeOperation(overrides = {}) {
   };
 }
 
-test("panel switches between operations and connections views with tab-like buttons", async () => {
+test("panel switches between operations and connections views with a single toggle button", async () => {
   const host = startWindow({
     connections: [sshConnection, dbConnection],
     auditCount: 2,
@@ -552,12 +556,15 @@ test("panel switches between operations and connections views with tab-like butt
 
     let tree = host.panel.render(view, { ...panelProps, directory: "/ws/a" });
 
-    // header: title, glanceable status summary and the operations/connections switch
+    // header: title, glanceable status summary and a single view toggle button
     assert.ok(findByText(tree, "远程操作"));
-    assert.ok(findByKey(tree, "remote-ops-tab-operations"));
-    assert.ok(findByKey(tree, "remote-ops-tab-connections"));
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.variant, "primary");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "ghost");
+    const toggle = findByKey(tree, "remote-ops-view-toggle");
+    assert.ok(toggle);
+    assert.equal(toggle.props.text, "连接管理");
+    assert.equal(toggle.props.icon, "sliders");
+    assert.equal(toggle.props.variant, "outline");
+    assert.equal(findByKey(tree, "remote-ops-tab-operations"), null);
+    assert.equal(findByKey(tree, "remote-ops-tab-connections"), null);
     assert.ok(findByText(tree, "1 已连接"));
     assert.ok(findByText(tree, "1 未连接"));
 
@@ -585,12 +592,12 @@ test("panel switches between operations and connections views with tab-like butt
       false
     );
 
-    // switching to the connections view replaces the panel content (tab-like), without a dialog
-    findByKey(tree, "remote-ops-tab-connections").props.onPress({ kind: "press" });
+    // switching to the connections view replaces the panel content, without a dialog
+    toggle.props.onPress({ kind: "press" });
     assert.equal(host.dialogOpens.length, 0);
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.variant, "ghost");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.icon, "arrow-left");
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "app-db"));
     assert.ok(findByKey(tree, "c1-edit"));
@@ -600,10 +607,11 @@ test("panel switches between operations and connections views with tab-like butt
     assert.equal(findByText(tree, "暂无远程操作"), null);
     assert.equal(findByKey(tree, "c1-connect"), null);
 
-    // switching back restores the operation stream
-    findByKey(tree, "remote-ops-tab-operations").props.onPress({ kind: "press" });
+    // the same button switches back and restores the operation stream
+    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "连接管理");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.icon, "sliders");
     assert.ok(findByText(tree, "暂无远程操作"));
     assert.equal(findByText(tree, "prod-web"), null);
 
@@ -611,7 +619,7 @@ test("panel switches between operations and connections views with tab-like butt
     host.commands.connections.run();
     assert.deepEqual(host.panelOpens, ["remote-ops"]);
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
     assert.ok(findByKey(tree, "c1-edit"));
     assert.deepEqual(host.panelToggles, ["remote-ops"]);
   } finally {
@@ -627,8 +635,7 @@ test("connections view lists cards, filters by protocol, and keeps edit/delete i
   try {
     let tree = renderConnections(host);
     assert.equal(host.dialogOpens.length, 0);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "连接管理");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
     assert.equal(findByText(tree, "AI 调用工具时自动连接"), null);
     assert.equal(findByText(tree, "写操作每次都要人工确认"), null);
     assert.ok(findByText(tree, "显示 2 / 2 个连接"));
@@ -710,7 +717,7 @@ test("connections view lists cards, filters by protocol, and keeps edit/delete i
     assert.equal(findByKey(tree, "conn-kind-filter"), null);
     assert.equal(findByKey(tree, "conn-toolbar"), null);
     assert.ok(findByKey(tree, "conn-empty-new"));
-    assert.ok(findByKey(tree, "remote-ops-tab-connections"));
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
   } finally {
     cleanupWindow(host);
   }
@@ -776,8 +783,7 @@ test("connection form dialog creates, validates, edits and cancels connections",
 
     // back on the connections view in the panel
     let panelTree = host.panel.render(view, panelProps);
-    assert.ok(findByKey(panelTree, "remote-ops-tab-connections"));
-    assert.equal(findByKey(panelTree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(panelTree, "remote-ops-view-toggle").props.text, "返回");
     assert.equal(findByKey(panelTree, "form-name"), null);
     assert.ok(findByKey(panelTree, "conn-new"));
     assert.ok(findByText(panelTree, "prod-web"));
@@ -817,7 +823,7 @@ test("connection form dialog creates, validates, edits and cancels connections",
     assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 2);
     panelTree = host.panel.render(view, panelProps);
     assert.ok(findByKey(panelTree, "c1-edit"));
-    assert.equal(findByKey(panelTree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(panelTree, "remote-ops-view-toggle").props.text, "返回");
 
     // the dialog header close button also cancels the form
     findByKey(panelTree, "c1-edit").props.onPress({ kind: "press" });
@@ -1187,7 +1193,7 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
     assert.equal(host.dialogCloses, 1);
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
     assert.ok(findByText(tree, "还没有连接"));
     assert.ok(findByKey(tree, "conn-empty-new"));
 
@@ -1799,9 +1805,10 @@ test("connections view filters by protocol, tags, and search, and remembers filt
     // filters are remembered when switching between the panel views
     findByKey(tree, "conn-kind-s3").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
-    findByKey(tree, "remote-ops-tab-operations").props.onPress({ kind: "press" });
+    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
-    findByKey(tree, "remote-ops-tab-connections").props.onPress({ kind: "press" });
+    assert.ok(findByText(tree, "暂无远程操作"));
+    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
     assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
     assert.ok(findByText(tree, "assets"));
@@ -1916,14 +1923,12 @@ test("window UI follows the OpenCode interface language and updates live", async
     assert.ok(findByText(tree, "Remote Ops"));
     assert.ok(findByText(tree, "No remote operations yet"));
     assert.ok(findByText(tree, "Operations 0 · Audit 2"));
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.text, "Operations");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "Connections");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Connections");
     assert.equal(findByKey(tree, "remote-ops-open-settings").props.text, "Settings");
 
-    findByKey(tree, "remote-ops-tab-connections").props.onPress({ kind: "press" });
+    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "Connections");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Back");
     assert.ok(findByText(tree, "Protocol"));
     assert.ok(findByText(tree, "Showing 1 of 1 connections"));
     assert.equal(findByKey(tree, "manager-count").content, "1 connection");
@@ -1937,32 +1942,29 @@ test("window UI follows the OpenCode interface language and updates live", async
     // Switching the interface language redraws the panel and dialogs immediately.
     host.setLocale("ja");
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "接続管理");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.variant, "primary");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "戻る");
     assert.ok(findByText(tree, "プロトコル"));
     assert.ok(findByText(tree, "1 / 1 件の接続を表示"));
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.text, "操作");
     assert.equal(findByKey(tree, "manager-count").content, "1 件の接続");
     assert.equal(findByKey(tree, "conn-new").props.text, "新規接続");
-    findByKey(tree, "remote-ops-tab-operations").props.onPress({ kind: "press" });
+    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "リモート操作"));
     assert.ok(findByText(tree, "リモート操作はまだありません"));
     assert.ok(findByText(tree, "操作 0 件 · 監査 2 件"));
-    assert.equal(findByKey(tree, "remote-ops-tab-operations").props.text, "操作");
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "接続管理");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "接続管理");
 
     // Additional bundled locales are picked up from the catalogs.
     host.setLocale("de");
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "Noch keine Remote-Vorgänge"));
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "Verbindungen");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Verbindungen");
 
     // Unsupported locales fall back to English.
     host.setLocale("xx");
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "Remote Ops"));
-    assert.equal(findByKey(tree, "remote-ops-tab-connections").props.text, "Connections");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Connections");
   } finally {
     cleanupWindow(host);
   }

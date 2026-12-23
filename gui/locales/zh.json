@@ -4,7 +4,7 @@
   "panel.waiting": "正在等待远程操作引擎…",
   "panel.connections": "连接管理",
   "panel.connectionsHelp": "新建、编辑或删除 SSH / 数据库 / S3 连接",
-  "panel.tabOperations": "操作流",
+  "panel.back": "返回",
   "panel.summaryEmpty": "尚未配置连接",
   "summary.connected": "{{count}} 已连接",
   "summary.connecting": "{{count}} 连接中",

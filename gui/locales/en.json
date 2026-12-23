@@ -4,7 +4,7 @@
   "panel.waiting": "Waiting for the remote ops engine…",
   "panel.connections": "Connections",
   "panel.connectionsHelp": "Create, edit, or delete SSH / database / S3 connections",
-  "panel.tabOperations": "Operations",
+  "panel.back": "Back",
   "panel.summaryEmpty": "No connections configured",
   "summary.connected": "{{count}} connected",
   "summary.connecting": "{{count}} connecting",

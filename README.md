@@ -134,7 +134,7 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 
 ### 3. Panel and audit
 
-- **Main panel**: connection status summary, tab-like switching between the operation stream and Connections, operation filters by connection / writes only, clear display, and Settings entry.
+- **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, operation filters by connection / writes only, clear display, and Settings entry.
 - **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
 - **Settings dialog**: toggle "Save redacted output summary in audit" and clear audit records (with confirmation).
 - **Clear** in the operation stream only clears in-memory display and filters; it does not delete audit entries. Audit retains the latest 500 entries.

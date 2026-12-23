@@ -4,7 +4,7 @@
   "panel.waiting": "Warte auf Remote-Ops-Engine…",
   "panel.connections": "Verbindungen",
   "panel.connectionsHelp": "SSH-/Datenbank-/S3-Verbindungen erstellen, bearbeiten oder löschen",
-  "panel.tabOperations": "Vorgänge",
+  "panel.back": "Zurück",
   "panel.summaryEmpty": "Keine Verbindungen konfiguriert",
   "summary.connected": "{{count}} verbunden",
   "summary.connecting": "{{count}} verbindet",

@@ -134,7 +134,7 @@ Las operaciones de escritura abren un cuadro de confirmación y solo se ejecutan
 
 ### 3. Panel y auditoría
 
-- **Panel principal**: resumen del estado de las conexiones, cambio tipo pestaña entre el flujo de operaciones y Conexiones, filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
+- **Panel principal**: resumen del estado de las conexiones, un único botón para alternar entre el flujo de operaciones y Conexiones, filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
 - **Vista de conexiones**: búsqueda por nombre, host o etiqueta; filtros por protocolo y etiquetas; tarjetas de conexión con etiquetas de tipo, direcciones de destino y etiquetas; editar/eliminar (eliminar pide confirmación), con un diálogo independiente para crear/editar.
 - **Diálogo de configuración**: activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación).
 - **Limpiar** en el flujo de operaciones solo borra la visualización en memoria, no elimina la auditoría; la auditoría conserva como máximo 500 entradas.

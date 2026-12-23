@@ -4,7 +4,7 @@
   "panel.waiting": "원격 작업 엔진을 기다리는 중…",
   "panel.connections": "연결 관리",
   "panel.connectionsHelp": "SSH / 데이터베이스 / S3 연결 생성, 편집, 삭제",
-  "panel.tabOperations": "작업",
+  "panel.back": "뒤로",
   "panel.summaryEmpty": "구성된 연결 없음",
   "summary.connected": "{{count}}개 연결됨",
   "summary.connecting": "{{count}}개 연결 중",

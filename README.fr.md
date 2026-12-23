@@ -134,7 +134,7 @@ Les écritures ouvrent une boîte de confirmation et ne s'exécutent qu'après u
 
 ### 3. Panneau et audit
 
-- **Panneau principal** : résumé de l'état des connexions, bascule par onglets entre le flux d'opérations et Connexions, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
+- **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
 - **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier.
 - **Boîte de paramètres** : activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation).
 - **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire, sans supprimer l'audit ; l'audit conserve au maximum 500 entrées.
