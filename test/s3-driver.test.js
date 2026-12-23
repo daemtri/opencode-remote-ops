@@ -59,6 +59,7 @@ function makeFakeS3Client(spec = {}) {
             bytes() {
               calls.bytes.push({ key, start, end });
               if (spec.hang) return (client._deferred = deferred()).promise;
+              if (spec.bytesError) return Promise.reject(spec.bytesError);
               if (spec.error) return Promise.reject(spec.error);
               const bytes = toBytes(spec.objects ? spec.objects[key] : undefined);
               return Promise.resolve(bytes.slice(start, end));
@@ -539,6 +540,79 @@ test("read returns text ranges, empty reads and offset-past-end reads", async ()
     text: "你好世界",
     truncated: false,
   });
+});
+
+test("read falls back to stat and returns empty text when Bun range fetch fails on empty or past-end objects", async () => {
+  const rangeError = Object.assign(new Error("an unexpected error has occurred"), {
+    code: "UnknownError",
+    name: "S3Error",
+  });
+
+  const emptyClient = makeFakeS3Client({ bytesError: rangeError, statResult: { size: 0 } });
+  const emptyDriver = createS3Driver({ clientFactory: () => emptyClient });
+  const emptyRead = await emptyDriver.runAction({
+    ...BASE,
+    requestId: "empty-416",
+    action: "read",
+    key: "empty",
+    offset: 0,
+    maxBytes: 10,
+  });
+  assert.deepEqual(emptyRead.result, {
+    key: "empty",
+    offset: 0,
+    bytesRead: 0,
+    binary: false,
+    text: "",
+    truncated: false,
+  });
+  assert.deepEqual(emptyClient.calls.stat, ["empty"]);
+
+  const pastClient = makeFakeS3Client({ bytesError: rangeError, statResult: { size: 8 } });
+  const pastDriver = createS3Driver({ clientFactory: () => pastClient });
+  const pastRead = await pastDriver.runAction({
+    ...BASE,
+    requestId: "past-416",
+    action: "read",
+    key: "k",
+    offset: 8,
+    maxBytes: 10,
+  });
+  assert.deepEqual(pastRead.result, {
+    key: "k",
+    offset: 8,
+    bytesRead: 0,
+    binary: false,
+    text: "",
+    truncated: false,
+  });
+
+  const realErrorClient = makeFakeS3Client({ bytesError: rangeError, statResult: { size: 8 } });
+  const realErrorDriver = createS3Driver({ clientFactory: () => realErrorClient });
+  const failed = await realErrorDriver.runAction({
+    ...BASE,
+    requestId: "real-error",
+    action: "read",
+    key: "k",
+    offset: 0,
+    maxBytes: 10,
+  });
+  assert.equal(failed.result, null);
+  assert.match(failed.error, /unexpected error/);
+
+  const noStatClient = makeFakeS3Client({ bytesError: rangeError });
+  noStatClient.stat = undefined;
+  const noStatDriver = createS3Driver({ clientFactory: () => noStatClient });
+  const noStatFailed = await noStatDriver.runAction({
+    ...BASE,
+    requestId: "no-stat",
+    action: "read",
+    key: "empty",
+    offset: 0,
+    maxBytes: 10,
+  });
+  assert.equal(noStatFailed.result, null);
+  assert.match(noStatFailed.error, /unexpected error/);
 });
 
 test("read trims incomplete trailing UTF-8 characters at truncated boundaries instead of returning hex", async () => {

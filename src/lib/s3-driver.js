@@ -380,7 +380,34 @@ async function executeAction(client, action, params) {
     if (!file || typeof file.slice !== "function") throw new Error("S3 驱动客户端无效");
     const sliced = file.slice(params.offset, params.offset + params.maxBytes + 1);
     if (!sliced || typeof sliced.bytes !== "function") throw new Error("S3 驱动客户端无效");
-    const raw = toUint8Array(await sliced.bytes());
+    let raw;
+    try {
+      raw = toUint8Array(await sliced.bytes());
+    } catch (error) {
+      // Bun.S3Client throws an opaque S3Error when the HTTP range request gets
+      // 416 (empty object or offset at/past EOF). Confirm with stat and return
+      // an empty read; otherwise surface the original error.
+      if (typeof client.stat === "function") {
+        let size = null;
+        try {
+          const info = await client.stat(params.key);
+          if (info && typeof info === "object") size = normalizeSize(info.size);
+        } catch {
+          // Keep the original read error when stat itself fails.
+        }
+        if (size !== null && params.offset >= size) {
+          return {
+            key: params.key,
+            offset: params.offset,
+            bytesRead: 0,
+            binary: false,
+            text: "",
+            truncated: false,
+          };
+        }
+      }
+      throw error;
+    }
     const retained = raw.length > params.maxBytes ? raw.slice(0, params.maxBytes) : raw;
     const moreBytes = raw.length > params.maxBytes;
     let bytesRead = retained.length;
