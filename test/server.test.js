@@ -96,7 +96,6 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
     "sshExec",
     "sshProbe",
     "sshTransfer",
-    "sshTransferProgress",
     "sshTunnelStart",
     "sshTunnelStatus",
     "sshTunnelStop",
@@ -584,10 +583,6 @@ test("SSH RPC handlers validate inputs, redact secrets and delegate to the ssh d
       calls.push(["tunnelStatus", id]);
       return { status: "open", error: "" };
     },
-    transferProgress: (id) => {
-      calls.push(["transferProgress", id]);
-      return { ok: true, transferred: 512, total: 1024 };
-    },
     cancelAction: (id) => {
       calls.push(["cancel", id]);
       return true;
@@ -634,16 +629,6 @@ test("SSH RPC handlers validate inputs, redact secrets and delegate to the ssh d
   assert.equal(calls[3][0], "tunnelStart");
   assert.equal((await rpc.handlers.sshTunnelStop({ tunnelId: "t1" }, {})).ok, true);
   assert.equal((await rpc.handlers.sshTunnelStatus({ tunnelId: "t1" }, {})).status, "open");
-  assert.deepEqual(await rpc.handlers.sshTransferProgress({ requestId: "r1" }, {}), {
-    ok: true,
-    transferred: 512,
-    total: 1024,
-  });
-  assert.deepEqual(await rpc.handlers.sshTransferProgress({ requestId: "" }, {}), {
-    ok: false,
-    transferred: 0,
-    total: 0,
-  });
   assert.equal((await rpc.handlers.sshCancel({ requestId: "r1" }, {})).ok, true);
 
   const invalid = await rpc.handlers.sshExec({ ...base, command: "" }, {});

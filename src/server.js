@@ -415,26 +415,6 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
-    sshTransferProgress: {
-      input: {
-        type: "object",
-        properties: {
-          requestId: { type: "string" },
-        },
-        required: ["requestId"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          transferred: { type: "integer" },
-          total: { type: "integer" },
-        },
-        required: ["ok", "transferred", "total"],
-        additionalProperties: false,
-      },
-    },
     sshCancel: {
       input: {
         type: "object",
@@ -1740,26 +1720,6 @@ export async function createRemoteOps(ctx, options = {}) {
           timedOut: false,
           hostKeyLine: "",
         };
-      }
-    },
-    async sshTransferProgress(input) {
-      const data = input && typeof input === "object" ? input : {};
-      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
-      if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
-        return { ok: false, transferred: 0, total: 0 };
-      }
-      try {
-        const p =
-          typeof sshDriver.transferProgress === "function"
-            ? sshDriver.transferProgress(requestId)
-            : null;
-        return {
-          ok: !!(p && p.ok === true),
-          transferred: Math.max(0, Number(p && p.transferred) || 0),
-          total: Math.max(0, Number(p && p.total) || 0),
-        };
-      } catch {
-        return { ok: false, transferred: 0, total: 0 };
       }
     },
     async sshCancel(input) {

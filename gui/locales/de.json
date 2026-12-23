@@ -261,7 +261,5 @@
   "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden",
   "common.copyCommand": "Befehl kopieren",
   "op.menuLabel": "Vorgangsmenü",
-  "common.copyOutput": "Ausgabe kopieren",
-  "op.uploading": "Wird hochgeladen",
-  "op.downloading": "Wird heruntergeladen"
+  "common.copyOutput": "Ausgabe kopieren"
 }

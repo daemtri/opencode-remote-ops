@@ -261,7 +261,5 @@
   "errors.testSubmitFailed": "无法提交连接测试",
   "common.copyCommand": "复制命令",
   "op.menuLabel": "操作菜单",
-  "common.copyOutput": "复制输出",
-  "op.uploading": "上传中",
-  "op.downloading": "下载中"
+  "common.copyOutput": "复制输出"
 }

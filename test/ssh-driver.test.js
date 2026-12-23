@@ -76,27 +76,14 @@ function makeClientClass(behavior = {}) {
         callback(new Error(behavior.sftpError));
         return;
       }
-      const finishTransfer = (optsOrCb, maybeCb, done) => {
-        const options = typeof optsOrCb === "function" ? {} : optsOrCb || {};
-        const cb = typeof optsOrCb === "function" ? optsOrCb : maybeCb;
-        if (behavior.transferPending) {
-          behavior.transferPending.step = (transferred, total) => {
-            if (typeof options.step === "function") options.step(transferred, 0, total);
-          };
-          behavior.transferPending.done = (error) => cb(error || null);
-          return;
-        }
-        if (typeof options.step === "function") options.step(512, 0, 1024);
-        setImmediate(() => cb(behavior.transferError ? new Error(behavior.transferError) : null));
-      };
       const sftp = {
-        fastPut: (localPath, remotePath, optsOrCb, maybeCb) => {
+        fastPut: (localPath, remotePath, cb) => {
           this.sftpCalls.push(["put", localPath, remotePath]);
-          finishTransfer(optsOrCb, maybeCb);
+          setImmediate(() => cb(behavior.transferError ? new Error(behavior.transferError) : null));
         },
-        fastGet: (remotePath, localPath, optsOrCb, maybeCb) => {
+        fastGet: (remotePath, localPath, cb) => {
           this.sftpCalls.push(["get", remotePath, localPath]);
-          finishTransfer(optsOrCb, maybeCb);
+          setImmediate(() => cb(behavior.transferError ? new Error(behavior.transferError) : null));
         },
       };
       callback(null, sftp);
@@ -238,39 +225,6 @@ test("SSH driver transfer uses SFTP for upload and download", async () => {
     remotePath: "/srv/missing",
   });
   assert.match(failed.error, /no such file/);
-});
-
-test("SSH driver transfer reports SFTP progress while active and clears it afterward", async () => {
-  const pending = {};
-  const Client = makeClientClass({ transferPending: pending });
-  const driver = createSshDriver({ Client });
-  const promise = driver.transfer({
-    ...baseInput,
-    requestId: "progress-1",
-    direction: "upload",
-    localPath: "/tmp/a",
-    remotePath: "/srv/a",
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(driver.transferProgress("progress-1"), {
-    ok: true,
-    transferred: 0,
-    total: 0,
-  });
-  pending.step(512, 1024);
-  assert.deepEqual(driver.transferProgress("progress-1"), {
-    ok: true,
-    transferred: 512,
-    total: 1024,
-  });
-  pending.done(null);
-  const result = await promise;
-  assert.equal(result.error, "");
-  assert.deepEqual(driver.transferProgress("progress-1"), {
-    ok: false,
-    transferred: 0,
-    total: 0,
-  });
 });
 
 test("SSH driver tunnel opens a local forwarding port and stops cleanly", async () => {

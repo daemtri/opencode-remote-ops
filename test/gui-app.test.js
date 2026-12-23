@@ -96,7 +96,6 @@ function createHost(options = {}) {
       sshProbeHandler: null,
       sshExecHandler: null,
       sshTransferHandler: null,
-      sshTransferProgressHandler: null,
       sshCancelHandler: null,
       sshTunnelStartHandler: null,
       sshTunnelStopHandler: null,
@@ -422,13 +421,6 @@ function createHost(options = {}) {
           typeof host.rpc.sshTransferHandler === "function"
             ? await host.rpc.sshTransferHandler(input, opts, host)
             : { error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
-        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
-      }
-      if (method === "sshTransferProgress") {
-        const output =
-          typeof host.rpc.sshTransferProgressHandler === "function"
-            ? await host.rpc.sshTransferProgressHandler(input, opts, host)
-            : { ok: false, transferred: 0, total: 0 };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       if (method === "sshCancel") {
@@ -3797,74 +3789,6 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     const cancelCall = host.rpc.calls.find((c) => c.method === "sshCancel");
     assert.ok(cancelCall);
     assert.equal(cancelCall.input.requestId, cancelRequestId);
-  } finally {
-    cleanupHost(host);
-  }
-});
-
-test("SSH transfers report progress while running and stop polling after completion", async () => {
-  const host = start();
-  try {
-    await waitFor(() => host.latest);
-    host.latest.request(
-      "saveConnection",
-      sshPayload(host, { name: "progress-ssh", auth: "password", sshKey: "", sshPassword: "pw" })
-    );
-    await waitFor(() => host.latest.connections.length === 1);
-    const conn = host.latest.connections[0];
-    host.latest.request("connect", { id: conn.id });
-    await waitFor(() => host.latest.connections[0].status === "connected");
-
-    let resolveTransfer = null;
-    let transferInput = null;
-    host.rpc.sshTransferHandler = (input) =>
-      new Promise((resolve) => {
-        transferInput = input;
-        resolveTransfer = resolve;
-      });
-    host.rpc.sshTransferProgressHandler = (input) => {
-      if (transferInput && input.requestId === transferInput.requestId) {
-        return { ok: true, transferred: 512, total: 1024 };
-      }
-      return { ok: false, transferred: 0, total: 0 };
-    };
-
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-progress",
-        action: "ssh_upload",
-        connectionId: conn.id,
-        payload: { localPath: "/tmp/a.bin", remotePath: "/srv/a.bin", timeoutSec: 30 },
-        needsConfirm: true,
-        meta: { readOnly: false },
-      })
-    );
-    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-progress"));
-    host.latest.request("confirm", { jobId: "job-progress", allow: true });
-    await waitFor(() => transferInput !== null);
-    await waitFor(() => {
-      const op = host.latest.operations.find((item) => item.id === "job-progress");
-      return (
-        op &&
-        op.status === "running" &&
-        op.progress &&
-        op.progress.transferred === 512 &&
-        op.progress.total === 1024
-      );
-    });
-    assert.ok(
-      host.rpc.calls.some(
-        (c) => c.method === "sshTransferProgress" && c.input.requestId === transferInput.requestId
-      )
-    );
-    const op = host.latest.operations.find((item) => item.id === "job-progress");
-    assert.deepEqual(op.progress, { transferred: 512, total: 1024 });
-
-    resolveTransfer({ error: "", cancelled: false, timedOut: false, hostKeyLine: "" });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-progress"));
-    await waitFor(() =>
-      host.latest.operations.some((item) => item.id === "job-progress" && item.status === "ok")
-    );
   } finally {
     cleanupHost(host);
   }
