@@ -73,6 +73,49 @@ export function formatExecResult(result, { maxChars = 65536 } = {}) {
   return { text: capped.text, truncated: capped.truncated };
 }
 
+export function formatSshTransferResult({
+  action,
+  localPath,
+  remotePath,
+  result,
+  maxChars = 65536,
+} = {}) {
+  const r = result && typeof result === "object" ? result : {};
+  const upload = action === "ssh_upload";
+  const lp = String(r.localPath || localPath || "");
+  const rp = String(r.remotePath || remotePath || "");
+  const lines = [];
+  if (r.error) lines.push(`error: ${r.error}`);
+  if (r.cancelled) lines.push("status: cancelled");
+  if (r.timedOut) lines.push("status: timed out");
+  if (r.exitCode !== undefined && r.exitCode !== null) lines.push(`exitCode: ${r.exitCode}`);
+  if (r.durationMs !== undefined && r.durationMs !== null) {
+    lines.push(`durationMs: ${r.durationMs}`);
+  }
+  const succeeded =
+    !r.error &&
+    !r.cancelled &&
+    !r.timedOut &&
+    (r.exitCode === 0 || r.exitCode === undefined || r.exitCode === null);
+  if (!r.error && !r.cancelled && !r.timedOut) {
+    if (upload) {
+      lines.push(`${succeeded ? "uploaded" : "upload"}: ${lp} -> ${rp}`);
+    } else {
+      lines.push(`${succeeded ? "downloaded" : "download"}: ${rp} -> ${lp}`);
+    }
+  }
+  if (r.stdout) {
+    lines.push("stdout:");
+    lines.push(String(r.stdout).replace(/\s+$/, ""));
+  }
+  if (r.stderr) {
+    lines.push("stderr:");
+    lines.push(String(r.stderr).replace(/\s+$/, ""));
+  }
+  const capped = capText(lines.join("\n"), maxChars);
+  return { text: capped.text, truncated: capped.truncated };
+}
+
 function redisArgText(arg) {
   const text = String(arg ?? "");
   if (text && !/[\s"\\\x00-\x1f\x7f]/.test(text)) return text;

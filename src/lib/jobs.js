@@ -3,6 +3,8 @@
 
 const ACTIONS = new Set([
   "ssh_exec",
+  "ssh_upload",
+  "ssh_download",
   "db_query",
   "db_schema",
   "redis_command",

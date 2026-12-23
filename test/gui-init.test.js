@@ -1122,6 +1122,52 @@ test("confirmation pump prompts once per pending write job and sends the answer"
   }
 });
 
+test("SSH transfer confirmations use upload and download wording", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingConfirms: [
+      {
+        jobId: "job-upload",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        kind: "ssh",
+        action: "ssh_upload",
+        summary: "ssh upload /ws/a.txt -> /srv/a.txt",
+      },
+    ],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.confirmCalls.length, 1);
+    assert.equal(host.confirmCalls[0].title, "确认上传文件");
+    assert.match(host.confirmCalls[0].body, /请求上传文件/);
+    assert.match(host.confirmCalls[0].body, /ssh upload \/ws\/a\.txt/);
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        pendingConfirms: [
+          {
+            jobId: "job-download",
+            connectionId: "c1",
+            connectionName: "prod-web",
+            kind: "ssh",
+            action: "ssh_download",
+            summary: "ssh download /srv/b.txt -> /ws/b.txt",
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(host.confirmCalls.length, 2);
+    assert.equal(host.confirmCalls[1].title, "确认下载文件");
+    assert.match(host.confirmCalls[1].body, /下载文件到本地/);
+    assert.match(host.confirmCalls[1].body, /ssh download \/srv\/b\.txt/);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("Redis connection form exposes optional auth and database index fields", async () => {
   const host = startWindow({ connections: [sshConnection, redisConnection] });
   try {

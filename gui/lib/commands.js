@@ -55,6 +55,26 @@ function validateName(value) {
   return "";
 }
 
+function validatePathValue(value, label) {
+  const raw = String(value ?? "");
+  if (!raw.trim()) return msg("validation.path.required", "{{label}}必填", { label });
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return msg("validation.path.control", "{{label}}不能包含控制字符", { label });
+  }
+  if (raw.length > 4096) {
+    return msg("validation.path.tooLong", "{{label}}不能超过 4096 个字符", { label });
+  }
+  return "";
+}
+
+function validateLocalPath(value) {
+  return validatePathValue(value, msg("fields.localPath", "本地路径"));
+}
+
+function validateRemotePath(value) {
+  return validatePathValue(value, msg("fields.remotePath", "远端路径"));
+}
+
 function normalizeS3Endpoint(value) {
   return String(value ?? "")
     .trim()
@@ -176,6 +196,78 @@ function buildSshExecArgs(conn, command, opts = {}) {
   if (!cmd.trim()) throw new Error(msg("errors.commandEmpty", "命令不能为空"));
   const args = sshCommonArgs(conn, opts);
   args.push(String(conn.host).trim(), cmd);
+  return args;
+}
+
+function scpCommonArgs(conn, opts = {}) {
+  const hostError = validateHost(conn.host, msg("fields.host", "主机"));
+  if (hostError) throw new Error(hostError);
+  const userError = validateUser(conn.username, msg("fields.username", "用户名"));
+  if (userError) throw new Error(userError);
+  const port = resolvePort(conn.port, 22, msg("fields.port", "端口"));
+  const knownHostsPath = String(opts.knownHostsPath ?? "").trim();
+  if (!knownHostsPath) throw new Error(msg("errors.knownHostsPathMissing", "缺少 known_hosts 路径"));
+
+  const args = [
+    "-q",
+    "-o",
+    "StrictHostKeyChecking=accept-new",
+    "-o",
+    `UserKnownHostsFile=${sshConfigPath(knownHostsPath)}`,
+    "-o",
+    "ConnectTimeout=10",
+  ];
+
+  if (conn.auth === "password") {
+    args.push(
+      "-o",
+      "PubkeyAuthentication=no",
+      "-o",
+      "PreferredAuthentications=password,keyboard-interactive"
+    );
+  } else {
+    const keyPath = String(opts.keyPath ?? "").trim();
+    if (!keyPath) throw new Error(msg("errors.keyPathMissing", "缺少私钥文件路径"));
+    args.push("-o", "IdentitiesOnly=yes", "-i", keyPath);
+    if (!opts.hasPassphrase) args.push("-o", "BatchMode=yes");
+  }
+
+  args.push("-P", port);
+  return args;
+}
+
+function scpSafeLocalArg(localPath) {
+  return localPath.startsWith("-") ? "./" + localPath : localPath;
+}
+
+function scpRemoteTarget(conn, remotePath) {
+  const host = String(conn.host ?? "").trim();
+  const bracketed = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  const safeRemote = remotePath.startsWith("-") ? "./" + remotePath : remotePath;
+  return `${String(conn.username ?? "").trim()}@${bracketed}:${safeRemote}`;
+}
+
+function buildScpUploadArgs(conn, localPath, remotePath, opts = {}) {
+  const local = String(localPath ?? "");
+  const remote = String(remotePath ?? "");
+  const localError = validateLocalPath(local);
+  if (localError) throw new Error(localError);
+  const remoteError = validateRemotePath(remote);
+  if (remoteError) throw new Error(remoteError);
+  const args = scpCommonArgs(conn, opts);
+  args.push(scpSafeLocalArg(local), scpRemoteTarget(conn, remote));
+  return args;
+}
+
+function buildScpDownloadArgs(conn, remotePath, localPath, opts = {}) {
+  const local = String(localPath ?? "");
+  const remote = String(remotePath ?? "");
+  const remoteError = validateRemotePath(remote);
+  if (remoteError) throw new Error(remoteError);
+  const localError = validateLocalPath(local);
+  if (localError) throw new Error(localError);
+  const args = scpCommonArgs(conn, opts);
+  args.push(scpRemoteTarget(conn, remote), scpSafeLocalArg(local));
   return args;
 }
 
@@ -422,10 +514,14 @@ module.exports = {
   validateUser,
   validatePort,
   validateName,
+  validateLocalPath,
+  validateRemotePath,
   normalizeS3Endpoint,
   validateS3Endpoint,
   sshConfigPath,
   buildSshExecArgs,
+  buildScpUploadArgs,
+  buildScpDownloadArgs,
   buildSshTunnelArgs,
   sanitizeConnection,
   findDuplicateConnectionName,

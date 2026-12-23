@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "接続の保存に失敗しました：{{detail}}",
   "errors.requestFailed": "リクエストに失敗しました：{{detail}}",
   "errors.rpcNoResponse": "RPC 応答がありません",
-  "errors.rpcFailed": "RPC に失敗しました（{{status}}）"
+  "errors.rpcFailed": "RPC に失敗しました（{{status}}）",
+  "confirm.uploadTitle": "ファイルアップロードの確認",
+  "confirm.uploadBody": "接続「{{name}}」（{{kind}}）がファイルのアップロードを要求しています：\n\n{{summary}}",
+  "confirm.downloadTitle": "ファイルダウンロードの確認",
+  "confirm.downloadBody": "接続「{{name}}」（{{kind}}）がファイルをローカルにダウンロードするよう要求しています：\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "接続の種類が一致しません：{{action}} は SSH 接続でのみ使用できます。この接続は {{kind}} です。",
+  "errors.localPathWorkspaceRequired": "相対ローカルパスには有効なワークスペースディレクトリが必要です",
+  "errors.transferFailed": "ファイル転送に失敗しました",
+  "fields.localPath": "ローカルパス",
+  "fields.remotePath": "リモートパス",
+  "validation.path.control": "{{label}}に制御文字は使用できません",
+  "validation.path.required": "{{label}}は必須です",
+  "validation.path.tooLong": "{{label}}は 4096 文字以内である必要があります"
 }

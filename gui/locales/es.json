@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "No se pudo guardar la conexión: {{detail}}",
   "errors.requestFailed": "Error en la solicitud: {{detail}}",
   "errors.rpcNoResponse": "Sin respuesta RPC",
-  "errors.rpcFailed": "Error de RPC ({{status}})"
+  "errors.rpcFailed": "Error de RPC ({{status}})",
+  "confirm.uploadTitle": "Confirmar carga de archivo",
+  "confirm.uploadBody": "La conexión \"{{name}}\" ({{kind}}) solicitó subir un archivo:\n\n{{summary}}",
+  "confirm.downloadTitle": "Confirmar descarga de archivo",
+  "confirm.downloadBody": "La conexión \"{{name}}\" ({{kind}}) solicitó descargar un archivo al equipo local:\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "Tipo de conexión incorrecto: {{action}} solo se puede usar en conexiones SSH; esta conexión es {{kind}}.",
+  "errors.localPathWorkspaceRequired": "Las rutas locales relativas requieren un directorio de espacio de trabajo activo",
+  "errors.transferFailed": "Error al transferir el archivo",
+  "fields.localPath": "Ruta local",
+  "fields.remotePath": "Ruta remota",
+  "validation.path.control": "{{label}} no debe contener caracteres de control",
+  "validation.path.required": "{{label}} es obligatorio",
+  "validation.path.tooLong": "{{label}} debe tener como máximo 4096 caracteres"
 }

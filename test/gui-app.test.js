@@ -451,8 +451,9 @@ function createHost(options = {}) {
       if (method === "poll") {
         host.rpc.pollCalls.push({ input: clone(input), options: clone(opts) || null });
         const dir = opts && opts.directory;
-        if (dir && host.slowPollDirs && host.slowPollDirs[dir]) {
-          await new Promise((resolve) => setTimeout(resolve, host.slowPollDirs[dir]));
+        const pollKey = dir || "<default>";
+        if (host.slowPollDirs && host.slowPollDirs[pollKey]) {
+          await new Promise((resolve) => setTimeout(resolve, host.slowPollDirs[pollKey]));
         }
         const requests = host.rpc.incoming.splice(0, host.rpc.incoming.length);
         const cancelled = [];
@@ -3450,6 +3451,232 @@ test("S3 job type checks reject mismatched tools and connections without calling
       host.rpc.calls.some((c) => c.method === "dbRun" || c.method === "redisRun"),
       false
     );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("SSH file upload and download resolve workspace paths, confirm, enforce readonly, cancel and report errors", async () => {
+  const host = start({ platform: "windows" });
+  try {
+    host.spawnHandler = (spec, handle, argsText) => {
+      if (argsText.includes("echo remote-ops-ok")) return undefined;
+      if (spec.program === "scp.exe" && argsText.includes("fail.bin")) {
+        return {
+          stderr: "scp: /srv/fail.bin: No such file or directory\n",
+          exit: { code: 1, timedOut: false, killed: false },
+        };
+      }
+      if (spec.program === "scp.exe" && argsText.includes("hang.bin")) return "pending";
+      return undefined;
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.slowPollDirs = { "<default>": 400 };
+    host.latest.request("watchDirectory", { directory: "/ws" });
+    await waitFor(() => host.rpc.pollCalls.some((c) => c.options && c.options.directory === "/ws"));
+
+    const scpSpawns = () => host.processes.filter((p) => p.spec.program === "scp.exe");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upload",
+        action: "ssh_upload",
+        connectionId: conn.id,
+        payload: { localPath: "upload.txt", remotePath: "/srv/upload.txt", timeoutSec: 45 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload"));
+    const uploadConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-upload");
+    assert.match(uploadConfirm.summary, /ssh upload \/ws\/upload\.txt -> \/srv\/upload\.txt/);
+    assert.equal(scpSpawns().length, 0);
+    host.latest.request("confirm", { jobId: "job-upload", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload"));
+    const uploadFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-upload");
+    assert.equal(uploadFinish.input.result.action, "ssh_upload");
+    assert.equal(uploadFinish.input.result.localPath, "/ws/upload.txt");
+    assert.equal(uploadFinish.input.result.remotePath, "/srv/upload.txt");
+    assert.equal(uploadFinish.input.result.exitCode, 0);
+    const uploadProc = scpSpawns().find((p) => p.spec.args.includes("/ws/upload.txt"));
+    assert.ok(uploadProc);
+    assert.equal(uploadProc.spec.args[uploadProc.spec.args.length - 2], "/ws/upload.txt");
+    assert.equal(uploadProc.spec.args[uploadProc.spec.args.length - 1], "deploy@10.0.0.5:/srv/upload.txt");
+    assert.equal(uploadProc.spec.env.SSH_ASKPASS, "/plugin/askpass");
+    assert.ok(host.dataWrites.some((w) => w.temp && w.rel.startsWith("remoteops-key-")));
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-upload" && op.status === "ok"));
+    const uploadOp = host.latest.operations.find((op) => op.id === "job-upload");
+    assert.equal(uploadOp.write, true);
+    assert.equal(uploadOp.readOnly, false);
+    assert.match(uploadOp.summary, /ssh upload/);
+
+    // Download is allowed on a read-only connection but still requires confirmation.
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { readOnly: true }),
+      id: conn.id,
+      sshKey: "",
+    });
+    await waitFor(
+      () => host.latest.connections[0].readOnly === true && host.latest.connections[0].status === "disconnected"
+    );
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-download",
+        action: "ssh_download",
+        connectionId: conn.id,
+        payload: { remotePath: "/srv/report.txt", localPath: "report.txt", timeoutSec: 60 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-download"));
+    const downloadConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-download");
+    assert.match(downloadConfirm.summary, /ssh download \/srv\/report\.txt -> \/ws\/report\.txt/);
+    host.latest.request("confirm", { jobId: "job-download", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download"));
+    const downloadFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download");
+    assert.equal(downloadFinish.input.result.action, "ssh_download");
+    assert.equal(downloadFinish.input.result.localPath, "/ws/report.txt");
+    assert.equal(downloadFinish.input.result.remotePath, "/srv/report.txt");
+    assert.equal(downloadFinish.input.result.exitCode, 0);
+    const downloadProc = scpSpawns().find((p) => p.spec.args.includes("deploy@10.0.0.5:/srv/report.txt"));
+    assert.ok(downloadProc);
+    assert.equal(downloadProc.spec.args[downloadProc.spec.args.length - 2], "deploy@10.0.0.5:/srv/report.txt");
+    assert.equal(downloadProc.spec.args[downloadProc.spec.args.length - 1], "/ws/report.txt");
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-download" && op.status === "ok"));
+    const downloadOp = host.latest.operations.find((op) => op.id === "job-download");
+    assert.equal(downloadOp.write, false);
+    assert.equal(downloadOp.readOnly, true);
+
+    // Upload on a read-only connection is denied before confirmation/execution.
+    const scpBeforeReadonly = scpSpawns().length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upload-ro",
+        action: "ssh_upload",
+        connectionId: conn.id,
+        payload: { localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload-ro"));
+    const uploadRo = host.rpc.finishCalls.find((f) => f.input.id === "job-upload-ro");
+    assert.equal(uploadRo.input.result.denied, true);
+    assert.match(uploadRo.input.result.error, /只读/);
+    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-upload-ro"), false);
+    assert.equal(scpSpawns().length, scpBeforeReadonly);
+
+    // Non-zero scp exit reports stderr and exitCode.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-download-fail",
+        action: "ssh_download",
+        connectionId: conn.id,
+        payload: { remotePath: "/srv/fail.bin", localPath: "fail.bin", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-download-fail"));
+    host.latest.request("confirm", { jobId: "job-download-fail", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download-fail"));
+    const failFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download-fail");
+    assert.equal(failFinish.input.result.exitCode, 1);
+    assert.match(failFinish.input.result.stderr, /No such file/);
+    await waitFor(
+      () => host.latest.operations.some((op) => op.id === "job-download-fail" && op.status === "error")
+    );
+
+    // Cancelling kills a running scp process and finalizes as cancelled.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-download-cancel",
+        action: "ssh_download",
+        connectionId: conn.id,
+        payload: { remotePath: "/srv/hang.bin", localPath: "/tmp/hang.bin", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-download-cancel"));
+    host.latest.request("confirm", { jobId: "job-download-cancel", allow: true });
+    await waitFor(() =>
+      scpSpawns().some((p) => p.spec.args.some((arg) => String(arg).includes("hang.bin")))
+    );
+    const hangProc = scpSpawns().find((p) =>
+      p.spec.args.some((arg) => String(arg).includes("hang.bin"))
+    );
+    assert.ok(hangProc);
+    host.rpc.cancelSet.add("job-download-cancel");
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download-cancel"));
+    const cancelFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download-cancel");
+    assert.equal(cancelFinish.input.result.cancelled, true);
+    assert.equal(hangProc.killCount > 0, true);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("relative SSH transfer paths require a workspace directory and missing scp is reported", async () => {
+  const host = start();
+  try {
+    host.spawnHandler = (spec, handle, argsText) => {
+      if (argsText.includes("echo remote-ops-ok")) return undefined;
+      if (spec.program === "scp") {
+        return { exit: { code: undefined, error: "ENOENT", timedOut: false, killed: false } };
+      }
+      return undefined;
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => host.latest.connections[0].status === "connected");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upload-rel",
+        action: "ssh_upload",
+        connectionId: conn.id,
+        payload: { localPath: "a.txt", remotePath: "/srv/a.txt", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload-rel"));
+    host.latest.request("confirm", { jobId: "job-upload-rel", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload-rel"));
+    const relFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-upload-rel");
+    assert.match(relFinish.input.result.error, /工作区/);
+    await waitFor(
+      () => host.latest.operations.some((op) => op.id === "job-upload-rel" && op.status === "error")
+    );
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upload-noscp",
+        action: "ssh_upload",
+        connectionId: conn.id,
+        payload: { localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload-noscp"));
+    host.latest.request("confirm", { jobId: "job-upload-noscp", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload-noscp"));
+    const noScp = host.rpc.finishCalls.find((f) => f.input.id === "job-upload-noscp");
+    assert.match(noScp.input.result.error, /scp/);
+    assert.match(noScp.input.result.error, /PATH/);
   } finally {
     cleanupHost(host);
   }

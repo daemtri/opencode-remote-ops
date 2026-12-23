@@ -184,3 +184,20 @@ test("S3 write and delete jobs preserve needsConfirm while read actions stay rea
     assert.equal(job.needsConfirm, true, action);
   }
 });
+
+test("SSH transfer actions are connection-bound jobs and preserve confirmation and meta", () => {
+  const store = createJobStore();
+  for (const action of ["ssh_upload", "ssh_download"]) {
+    const job = store.add({
+      action,
+      connectionId: "c1",
+      payload: { localPath: "a.txt", remotePath: "/srv/a.txt", timeoutSec: 300 },
+      needsConfirm: true,
+      meta: { readOnly: action === "ssh_download" },
+    });
+    assert.equal(job.needsConfirm, true, action);
+    assert.equal(job.meta.readOnly, action === "ssh_download", action);
+  }
+  const res = store.poll("win-a", [], ["c1"]);
+  assert.deepEqual(res.requests.map((r) => r.action).sort(), ["ssh_download", "ssh_upload"]);
+});

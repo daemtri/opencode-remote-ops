@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "Verbindung konnte nicht gespeichert werden: {{detail}}",
   "errors.requestFailed": "Anfrage fehlgeschlagen: {{detail}}",
   "errors.rpcNoResponse": "Keine RPC-Antwort",
-  "errors.rpcFailed": "RPC fehlgeschlagen ({{status}})"
+  "errors.rpcFailed": "RPC fehlgeschlagen ({{status}})",
+  "confirm.uploadTitle": "Datei-Upload bestätigen",
+  "confirm.uploadBody": "Verbindung \"{{name}}\" ({{kind}}) hat das Hochladen einer Datei angefordert:\n\n{{summary}}",
+  "confirm.downloadTitle": "Datei-Download bestätigen",
+  "confirm.downloadBody": "Verbindung \"{{name}}\" ({{kind}}) hat das Herunterladen einer Datei auf den lokalen Rechner angefordert:\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "Verbindungstyp stimmt nicht überein: {{action}} kann nur für SSH-Verbindungen verwendet werden; diese Verbindung ist {{kind}}.",
+  "errors.localPathWorkspaceRequired": "Relative lokale Pfade erfordern ein aktives Arbeitsbereichsverzeichnis",
+  "errors.transferFailed": "Dateiübertragung fehlgeschlagen",
+  "fields.localPath": "Lokaler Pfad",
+  "fields.remotePath": "Remote-Pfad",
+  "validation.path.control": "{{label}} darf keine Steuerzeichen enthalten",
+  "validation.path.required": "{{label}} ist erforderlich",
+  "validation.path.tooLong": "{{label}} darf höchstens 4096 Zeichen enthalten"
 }

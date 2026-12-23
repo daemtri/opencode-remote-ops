@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "Impossible d'enregistrer la connexion : {{detail}}",
   "errors.requestFailed": "Échec de la requête : {{detail}}",
   "errors.rpcNoResponse": "Aucune réponse RPC",
-  "errors.rpcFailed": "Échec RPC ({{status}})"
+  "errors.rpcFailed": "Échec RPC ({{status}})",
+  "confirm.uploadTitle": "Confirmer l'envoi du fichier",
+  "confirm.uploadBody": "La connexion \"{{name}}\" ({{kind}}) demande l'envoi d'un fichier :\n\n{{summary}}",
+  "confirm.downloadTitle": "Confirmer le téléchargement du fichier",
+  "confirm.downloadBody": "La connexion \"{{name}}\" ({{kind}}) demande le téléchargement d'un fichier sur la machine locale :\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "Type de connexion incompatible : {{action}} ne peut être utilisé que sur les connexions SSH ; cette connexion est de type {{kind}}.",
+  "errors.localPathWorkspaceRequired": "Les chemins locaux relatifs nécessitent un répertoire d'espace de travail actif",
+  "errors.transferFailed": "Échec du transfert de fichier",
+  "fields.localPath": "Chemin local",
+  "fields.remotePath": "Chemin distant",
+  "validation.path.control": "{{label}} ne doit pas contenir de caractères de contrôle",
+  "validation.path.required": "{{label}} est obligatoire",
+  "validation.path.tooLong": "{{label}} ne doit pas dépasser 4096 caractères"
 }

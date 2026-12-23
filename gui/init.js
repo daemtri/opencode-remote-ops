@@ -1366,11 +1366,23 @@ module.exports = plugin.defineWindow((ctx) => {
         promptedConfirms[next.jobId] = true;
         const kindLabel =
           KIND_LABEL[next.kind] || next.kind || t("confirm.remoteKind");
+        const confirmTitleKey =
+          next.action === "ssh_upload"
+            ? "confirm.uploadTitle"
+            : next.action === "ssh_download"
+              ? "confirm.downloadTitle"
+              : "confirm.writeTitle";
+        const confirmBodyKey =
+          next.action === "ssh_upload"
+            ? "confirm.uploadBody"
+            : next.action === "ssh_download"
+              ? "confirm.downloadBody"
+              : "confirm.writeBody";
         let allow = false;
         try {
           allow = await Dialog.ConfirmAsync({
-            title: t("confirm.writeTitle"),
-            body: t("confirm.writeBody", {
+            title: t(confirmTitleKey),
+            body: t(confirmBodyKey, {
               name: next.connectionName || next.connectionId,
               kind: kindLabel,
               summary: next.summary || "",

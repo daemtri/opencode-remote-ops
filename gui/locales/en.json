@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "Failed to save connection: {{detail}}",
   "errors.requestFailed": "Request failed: {{detail}}",
   "errors.rpcNoResponse": "No RPC response",
-  "errors.rpcFailed": "RPC failed ({{status}})"
+  "errors.rpcFailed": "RPC failed ({{status}})",
+  "confirm.uploadTitle": "Confirm file upload",
+  "confirm.uploadBody": "Connection \"{{name}}\" ({{kind}}) requested uploading a file:\n\n{{summary}}",
+  "confirm.downloadTitle": "Confirm file download",
+  "confirm.downloadBody": "Connection \"{{name}}\" ({{kind}}) requested downloading a file to the local machine:\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "Connection type mismatch: {{action}} can only be used on SSH connections; this connection is {{kind}}.",
+  "errors.localPathWorkspaceRequired": "Relative local paths require an active workspace directory",
+  "errors.transferFailed": "File transfer failed",
+  "fields.localPath": "Local path",
+  "fields.remotePath": "Remote path",
+  "validation.path.control": "{{label}} must not contain control characters",
+  "validation.path.required": "{{label}} is required",
+  "validation.path.tooLong": "{{label}} must be at most 4096 characters"
 }

@@ -10,7 +10,7 @@
 
 - **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約し、プロトコル別ドロップダウン（接続数付き）で絞り込み。読み取り専用接続と自動接続に対応。
 - **多言語 UI**：OpenCode の言語設定に従い、簡体字中国語・繁体字中国語・English・日本語・한국어・Deutsch・Español・Français のカタログを提供。その他の言語は英語にフォールバックし、言語変更時はパネルとダイアログが即座に更新されます。
-- **AI ツール連携**：SSH コマンド実行、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 11 ツールを提供。
+- **AI ツール連携**：SSH コマンド実行、SSH ファイルアップロード/ダウンロード、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 13 ツールを提供。
 - **サードパーティ実行時依存なし**：server 側は OpenCode Desktop 同梱 Bun ランタイムの `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` を使用。データベースクライアント、Redis CLI、AWS CLI の追加インストールは不要。
 - **認証情報の保護**：秘密鍵、パスワード、S3 Secret Access Key / Session Token は OS キーチェーンにのみ保存。Store、ログ、監査、ツール結果には書き込みません。
 - **書き込み確認**：書き込みコマンド、書き込み SQL、Redis の書き込み/機密コマンド、S3 の書き込み・削除は実行前に確認します。読み取り専用接続では書き込みを即座に拒否します。
@@ -23,6 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | 読み取り専用 | 保存済み接続の安全なメタデータを一覧表示し、AI が `connectionId` を取得します。 |
 | `ssh_exec` | 読み書き | SSH 接続でコマンドを実行。書き込みコマンドは確認が必要。`timeoutSec` 1..3600。 |
+| `ssh_upload` | 書き込み（要確認） | ローカル単一ファイルを SSH リモートパスへアップロード（システム OpenSSH `scp`）。相対ローカルパスは現在のワークスペース基準。読み取り専用接続では拒否。`timeoutSec` 1..3600、既定 300。 |
+| `ssh_download` | 読み取り（ローカル書き込み・要確認） | SSH リモートの単一ファイルをローカルパスへダウンロード。相対ローカルパスは現在のワークスペース基準。読み取り専用接続でも許可されるが確認は必要。`timeoutSec` 1..3600、既定 300。 |
 | `db_query` | 読み書き | MySQL / PostgreSQL 接続で SQL を実行。書き込み SQL は確認が必要。`maxRows` 1..200。 |
 | `db_schema` | 読み取り専用 | MySQL / PostgreSQL のテーブル一覧またはカラム情報を表示。 |
 | `redis_command` | 読み書き | `args`（コマンド名と引数の配列）で Redis コマンドを 1 件実行。ホワイトリストの読み取り専用コマンドは確認不要、その他は確認が必要。購読/ブロッキング/トランザクション系コマンドは拒否。 |
@@ -36,7 +38,7 @@
 ## 動作要件
 
 - **OpenCode Desktop 2.6.x**（プラグイン契約 `1.22`、2.6.7 で検証済み）。
-- **OpenSSH `ssh`**：SSH コマンドおよび MySQL/PostgreSQL/Redis の SSH トンネルで必要。Windows では OS 標準の OpenSSH を利用できます。
+- **OpenSSH `ssh` / `scp`**：SSH コマンド、ファイルのアップロード/ダウンロード、および MySQL/PostgreSQL/Redis の SSH トンネルで必要。Windows では OS 標準の OpenSSH を利用できます。
 - **MySQL / PostgreSQL / Redis / S3**：`mysql.exe`、`psql`、`redis-cli`、`aws`、`mc` のインストールは不要。OpenCode server 同梱の Bun ランタイムで動作します。
 - **Node.js >= 20** は開発・テスト時のみ必要です。
 
@@ -119,6 +121,7 @@ S3 設定のヒント：
 AI はまず `remote_list_connections` を呼び出して `connectionId` を取得し、対応するツールを呼び出します。例：
 
 - SSH：`ssh_exec(connectionId, command, timeoutSec?)`
+- SSH ファイル：`ssh_upload(connectionId, localPath, remotePath, timeoutSec?)`、`ssh_download(connectionId, remotePath, localPath, timeoutSec?)`
 - データベース：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
 - Redis：`redis_command(connectionId, args, timeoutSec?)`（例：`["GET", "key"]`）
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
@@ -142,6 +145,7 @@ AI はまず `remote_list_connections` を呼び出して `connectionId` を取�
 - **Redis**：ホワイトリストの読み取り専用コマンドは確認不要、購読/ブロッキング/トランザクション制御コマンドは拒否、パスワードは空でも可。
 - **S3**：Secret Access Key / Session Token はキーチェーンに保存。S3 認証情報パターンおよび `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` はサマリー/監査でマスクします。`s3_presign` が返す署名付き URL は要求どおりに表示しますが、監査サマリーではマスクされます。S3 クライアントには明示的にオプションを渡し、`S3_*` / `AWS_*` 環境変数やカレントディレクトリの `.env` は読み込みません。
 - **SSH**：`StrictHostKeyChecking=accept-new` とプラグインデータディレクトリの `known_hosts` を使用。一時秘密鍵ファイルは使用後に削除し、パスワード/パスフレーズは Askpass サービス経由で応答します。
+- **SSH ファイル転送**：システム OpenSSH `scp` を使用。アップロードはリモートへ書き込むため確認が必要で読み取り専用接続では拒否、ダウンロードはリモートを読みローカルへ書き込むため確認が必要だが読み取り専用接続でも許可。相対ローカルパスは現在のワークスペース基準で解決し、確認ダイアログにはローカル/リモートのフルパスを表示。単一ファイルのみ対応。
 - **監査マスク**：一般的なパスワード/トークン/URL 認証情報、PEM 秘密鍵ブロック、SQL `IDENTIFIED BY`、Redis 認証引数、AWS/S3 認証情報、署名付き URL のクエリ署名を対象にします。
 
 ## 既知の制限
@@ -174,7 +178,7 @@ gui/
   init.js               window 側：パネル、接続管理、設定、確認ダイアログ
   locales/              zh / zht / en / ja / ko / de / es / fr の UI カタログ（OpenCode の言語設定に追従）
   lib/                  GUI CJS ロジック（secrets/redact/audit/commands/schema/parse/messages）
-test/                   単体テストとホストシミュレーションテスト（237 テスト、18 ファイル）
+test/                   単体テストとホストシミュレーションテスト（243 テスト、18 ファイル）
 test-support/           テスト補助（I18n モック）
 docs/                   設計仕様と実装計画
 ```
@@ -187,7 +191,7 @@ npm test
 node --test
 ```
 
-テストは読み書き分類、内蔵ドライバー（実際の Bun を使った S3 環境分離の回帰テストを含む）、RPC 検証/マスク、GUI 接続モデルとフォーム、多言語 UI とメッセージカタログ、ホストシミュレーションによる実行/確認/キャンセル/監査をカバーしています。現在 `237/237` テスト成功。
+テストは読み書き分類、内蔵ドライバー（実際の Bun を使った S3 環境分離の回帰テストを含む）、RPC 検証/マスク、GUI 接続モデルとフォーム、多言語 UI とメッセージカタログ、ホストシミュレーションによる実行/確認/キャンセル/監査をカバーしています。現在 `243/243` テスト成功。
 
 ```bash
 node --check src/server.js

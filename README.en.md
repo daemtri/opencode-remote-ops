@@ -10,7 +10,7 @@
 
 - **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
-- **AI tool integration**: 11 tools covering SSH commands, SQL queries, schema inspection, Redis commands, and S3 object operations.
+- **AI tool integration**: 13 tools covering SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
 - **Write confirmation**: write commands, write SQL, Redis write/sensitive commands, S3 writes, and S3 deletes require explicit confirmation. Read-only connections reject writes outright.
@@ -23,6 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | Read-only | List safe metadata for saved connections so AI can obtain a `connectionId`. |
 | `ssh_exec` | Read/write | Run a command on an SSH connection; writes require confirmation. `timeoutSec` 1..3600. |
+| `ssh_upload` | Write (confirm) | Upload one local file to a remote SSH path (system OpenSSH `scp`); relative local paths resolve under the current workspace; rejected on read-only connections. `timeoutSec` 1..3600, default 300. |
+| `ssh_download` | Read (writes local, confirm) | Download one remote SSH file to a local path; relative local paths resolve under the current workspace; allowed on read-only connections but still requires confirmation. `timeoutSec` 1..3600, default 300. |
 | `db_query` | Read/write | Run SQL on MySQL / PostgreSQL connections; write SQL requires confirmation. `maxRows` 1..200. |
 | `db_schema` | Read-only | List tables or inspect columns for MySQL / PostgreSQL. |
 | `redis_command` | Read/write | Run one Redis command with `args` as `[command, ...args]`; whitelisted read-only commands skip confirmation, others require it; subscription/blocking/transaction commands are rejected. |
@@ -36,7 +38,7 @@
 ## Requirements
 
 - **OpenCode Desktop 2.6.x** (plugin contract `1.22`; verified on 2.6.7).
-- **OpenSSH `ssh`**: required for SSH commands and SSH tunnels for MySQL/PostgreSQL/Redis. Windows can use the built-in OpenSSH client.
+- **OpenSSH `ssh` / `scp`**: required for SSH commands, file upload/download, and SSH tunnels for MySQL/PostgreSQL/Redis. Windows can use the built-in OpenSSH client.
 - **MySQL / PostgreSQL / Redis / S3**: no `mysql.exe`, `psql`, `redis-cli`, `aws`, or `mc` installation is required; they run on the Bun runtime bundled with OpenCode server.
 - **Node.js >= 20** is required only for development and tests.
 
@@ -119,6 +121,7 @@ Other rules:
 AI first calls `remote_list_connections` to obtain a `connectionId`, then calls the appropriate tool. Examples:
 
 - SSH: `ssh_exec(connectionId, command, timeoutSec?)`
+- SSH files: `ssh_upload(connectionId, localPath, remotePath, timeoutSec?)`, `ssh_download(connectionId, remotePath, localPath, timeoutSec?)`
 - Database: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, e.g. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
@@ -142,6 +145,7 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 - **Redis**: whitelisted read-only commands skip confirmation; subscription/blocking/transaction-control commands are rejected; password may be empty.
 - **S3**: Secret Access Key / Session Token are stored in the keychain; S3 credential patterns and `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` are redacted in summaries/audit; the presigned URL returned by `s3_presign` is shown as requested, while audit summaries still redact it. S3 clients receive explicit options and do not read `S3_*` / `AWS_*` environment variables or `cwd .env`.
 - **SSH**: uses `StrictHostKeyChecking=accept-new` and a `known_hosts` file in the plugin data directory; temporary private key files are deleted after use; passwords/passphrases are answered through the Askpass service.
+- **SSH file transfer**: uses system OpenSSH `scp`; uploads write remotely, require confirmation, and are rejected on read-only connections; downloads read remotely and write locally, require confirmation, and are allowed on read-only connections; relative local paths resolve under the current workspace and the confirmation dialog shows the full local/remote paths; single files only.
 - **Audit redaction**: covers common password/token/URL credentials, PEM key blocks, SQL `IDENTIFIED BY`, Redis auth arguments, AWS/S3 credentials, and presigned URL query signatures.
 
 ## Known limitations
@@ -174,7 +178,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (237 tests, 18 files)
+test/                   unit tests and host simulation tests (243 tests, 18 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -187,7 +191,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `237/237` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `243/243` tests pass.
 
 ```bash
 node --check src/server.js

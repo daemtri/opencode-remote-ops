@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "保存连接失败：{{detail}}",
   "errors.requestFailed": "请求失败：{{detail}}",
   "errors.rpcNoResponse": "RPC 无响应",
-  "errors.rpcFailed": "RPC 失败 ({{status}})"
+  "errors.rpcFailed": "RPC 失败 ({{status}})",
+  "confirm.uploadTitle": "确认上传文件",
+  "confirm.uploadBody": "连接「{{name}}」（{{kind}}）请求上传文件：\n\n{{summary}}",
+  "confirm.downloadTitle": "确认下载文件",
+  "confirm.downloadBody": "连接「{{name}}」（{{kind}}）请求下载文件到本地：\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "连接类型不匹配：{{action}} 只能用于 SSH 连接，该连接是 {{kind}}。",
+  "errors.localPathWorkspaceRequired": "相对本地路径需要当前会话工作区目录",
+  "errors.transferFailed": "文件传输失败",
+  "fields.localPath": "本地路径",
+  "fields.remotePath": "远端路径",
+  "validation.path.control": "{{label}}不能包含控制字符",
+  "validation.path.required": "{{label}}必填",
+  "validation.path.tooLong": "{{label}}不能超过 4096 个字符"
 }

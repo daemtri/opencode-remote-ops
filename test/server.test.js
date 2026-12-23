@@ -63,7 +63,7 @@ function makeToolContext() {
   };
 }
 
-test("setup registers eleven tools and the remoteops RPC", async () => {
+test("setup registers thirteen tools and the remoteops RPC", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
   assert.deepEqual([...tools.keys()].sort(), [
@@ -77,7 +77,9 @@ test("setup registers eleven tools and the remoteops RPC", async () => {
     "s3_read",
     "s3_stat",
     "s3_write",
+    "ssh_download",
     "ssh_exec",
+    "ssh_upload",
   ]);
   assert.equal(rpc.definition.id, "remoteops");
   assert.deepEqual(Object.keys(rpc.definition.methods).sort(), [
@@ -204,6 +206,107 @@ test("ssh_exec write commands require confirmation", async () => {
   await rpc.handlers.finish({ id: req.id, result: { exitCode: 0, stdout: "done", stderr: "" } }, {});
   const result = await pending;
   assert.match(result.content, /done/);
+  await cleanup();
+});
+
+test("ssh_upload and ssh_download queue confirmed transfers and format results", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const upload = tools.get("ssh_upload");
+  const download = tools.get("ssh_download");
+  assert.ok(upload);
+  assert.ok(download);
+
+  const upCtx = makeToolContext();
+  const upPending = upload.execute(
+    { connectionId: "c1", localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", timeoutSec: 120 },
+    upCtx.context
+  );
+  const upPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  const upReq = upPoll.requests[0];
+  assert.equal(upReq.action, "ssh_upload");
+  assert.equal(upReq.needsConfirm, true);
+  assert.equal(upReq.meta.readOnly, false);
+  assert.equal(upReq.payload.localPath, "/tmp/a.txt");
+  assert.equal(upReq.payload.remotePath, "/srv/a.txt");
+  assert.equal(upReq.payload.timeoutSec, 120);
+  assert.deepEqual(upCtx.progressCalls[1], { status: "waiting_confirmation", action: "ssh_upload" });
+  await rpc.handlers.finish(
+    {
+      id: upReq.id,
+      result: {
+        action: "ssh_upload",
+        localPath: "/tmp/a.txt",
+        remotePath: "/srv/a.txt",
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 34,
+      },
+    },
+    {}
+  );
+  const upResult = await upPending;
+  assert.match(upResult.content, /uploaded: \/tmp\/a\.txt -> \/srv\/a\.txt/);
+  assert.match(upResult.content, /durationMs: 34/);
+
+  const downCtx = makeToolContext();
+  const downPending = download.execute(
+    { connectionId: "c1", remotePath: "/srv/b.txt", localPath: "out/b.txt" },
+    downCtx.context
+  );
+  const downPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  const downReq = downPoll.requests[0];
+  assert.equal(downReq.action, "ssh_download");
+  assert.equal(downReq.needsConfirm, true);
+  assert.equal(downReq.meta.readOnly, true);
+  assert.equal(downReq.payload.timeoutSec, 300);
+  assert.deepEqual(downCtx.progressCalls[1], { status: "waiting_confirmation", action: "ssh_download" });
+  await rpc.handlers.finish(
+    {
+      id: downReq.id,
+      result: {
+        action: "ssh_download",
+        localPath: "/ws/out/b.txt",
+        remotePath: "/srv/b.txt",
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 12,
+      },
+    },
+    {}
+  );
+  const downResult = await downPending;
+  assert.match(downResult.content, /downloaded: \/srv\/b\.txt -> \/ws\/out\/b\.txt/);
+
+  const upCancelCtx = makeToolContext();
+  const upCancelPending = upload.execute(
+    { connectionId: "c1", localPath: "a.txt", remotePath: "/srv/a.txt" },
+    upCancelCtx.context
+  );
+  const cancelPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  await rpc.handlers.finish(
+    { id: cancelPoll.requests[0].id, result: { action: "ssh_upload", cancelled: true } },
+    {}
+  );
+  assert.match((await upCancelPending).content, /status: cancelled/);
+
+  const badLocal = await upload.execute(
+    { connectionId: "c1", localPath: "", remotePath: "/srv/a.txt" },
+    makeToolContext().context
+  );
+  assert.match(badLocal.content, /error: .*localPath/);
+  const badRemote = await download.execute(
+    { connectionId: "c1", remotePath: "", localPath: "a.txt" },
+    makeToolContext().context
+  );
+  assert.match(badRemote.content, /error: .*remotePath/);
+  const badTimeout = await upload.execute(
+    { connectionId: "c1", localPath: "a.txt", remotePath: "/srv/a.txt", timeoutSec: 0 },
+    makeToolContext().context
+  );
+  assert.match(badTimeout.content, /error: timeoutSec/);
   await cleanup();
 });
 

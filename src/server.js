@@ -10,13 +10,16 @@ import {
   formatExecResult,
   formatRedisResult,
   formatS3Result,
+  formatSshTransferResult,
   truncateText,
 } from "./lib/parse.js";
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
 
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
+const DEFAULT_SSH_TRANSFER_TIMEOUT_SEC = 300;
 const MAX_SSH_TIMEOUT_SEC = 3600;
+const MAX_TRANSFER_PATH_CHARS = 4096;
 const DEFAULT_DB_TIMEOUT_SEC = 60;
 const TOOL_TIMEOUT_MARGIN_MS = 30000;
 const DEFAULT_DB_MAX_ROWS = 200;
@@ -871,6 +874,46 @@ function formatExecOutcome(outcome) {
   return formatExecResult(o.result, { maxChars: MAX_OUTPUT_CHARS }).text;
 }
 
+function formatSshTransferOutcome(outcome, { action, localPath, remotePath }) {
+  const o = outcome || {};
+  if (o.error) return `error: ${o.error}`;
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  if (!o.result || typeof o.result !== "object") {
+    return "error: GUI 返回了无效结果";
+  }
+  return formatSshTransferResult({
+    action,
+    localPath,
+    remotePath,
+    result: o.result,
+    maxChars: MAX_OUTPUT_CHARS,
+  }).text;
+}
+
+function validateTransferPath(field, value) {
+  const text = String(value ?? "");
+  if (!text.trim()) return `error: ${field} 不能为空。`;
+  if (/[\x00-\x1f\x7f]/.test(text)) {
+    return `error: ${field} 不能包含控制字符。`;
+  }
+  if (text.length > MAX_TRANSFER_PATH_CHARS) {
+    return `error: ${field} 不能超过 ${MAX_TRANSFER_PATH_CHARS} 个字符。`;
+  }
+  return "";
+}
+
+function validateTransferTimeout(value, fallback) {
+  if (value === undefined) return { ok: true, value: fallback };
+  if (!Number.isInteger(value) || value < 1 || value > MAX_SSH_TIMEOUT_SEC) {
+    return {
+      ok: false,
+      error: `error: timeoutSec 必须是 1..${MAX_SSH_TIMEOUT_SEC} 的整数。`,
+    };
+  }
+  return { ok: true, value };
+}
+
 function formatDbOutcome(outcome, { sql, maxRows }) {
   const o = outcome || {};
   if (o.error) return `error: ${o.error}`;
@@ -1334,6 +1377,122 @@ export async function createRemoteOps(ctx, options = {}) {
           context,
           timeoutMs: Number(timeoutSec) * 1000 + toolTimeoutMarginMs,
           format: (outcome) => formatExecOutcome(outcome),
+        });
+      },
+    });
+
+    editor.add({
+      name: "ssh_upload",
+      description:
+        "将本地文件上传到已保存 SSH 连接的远端路径（单文件，使用系统 OpenSSH scp）；连接未连接时会自动连接（失败会返回连接错误）。" +
+        "上传会写远端文件，必须弹窗请求用户确认；只读连接会直接拒绝。localPath 为相对路径时基于当前会话工作区解析；timeoutSec 为 1..3600 秒（默认 300）。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          localPath: { type: "string", description: "本地文件路径（相对路径基于当前会话工作区）" },
+          remotePath: { type: "string", description: "远端目标文件路径" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 300）",
+          },
+        },
+        required: ["connectionId", "localPath", "remotePath"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        const localPath = String(data.localPath ?? "");
+        const remotePath = String(data.remotePath ?? "");
+        const pathError =
+          validateTransferPath("localPath", localPath) ||
+          validateTransferPath("remotePath", remotePath);
+        if (pathError) return { content: pathError };
+        const timeout = validateTransferTimeout(
+          data.timeoutSec,
+          DEFAULT_SSH_TRANSFER_TIMEOUT_SEC
+        );
+        if (!timeout.ok) return { content: timeout.error };
+        return executeJob({
+          action: "ssh_upload",
+          connectionId,
+          payload: { localPath, remotePath, timeoutSec: timeout.value },
+          needsConfirm: true,
+          meta: { readOnly: false },
+          context,
+          timeoutMs: timeout.value * 1000 + toolTimeoutMarginMs,
+          format: (outcome) =>
+            formatSshTransferOutcome(outcome, {
+              action: "ssh_upload",
+              localPath,
+              remotePath,
+            }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "ssh_download",
+      description:
+        "从已保存 SSH 连接的远端路径下载文件到本地路径（单文件，使用系统 OpenSSH scp）；连接未连接时会自动连接（失败会返回连接错误）。" +
+        "下载会读取远端并写入本地文件，必须弹窗请求用户确认；只读连接允许下载。localPath 为相对路径时基于当前会话工作区解析；timeoutSec 为 1..3600 秒（默认 300）。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          remotePath: { type: "string", description: "远端源文件路径" },
+          localPath: { type: "string", description: "本地目标文件路径（相对路径基于当前会话工作区）" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数（1..3600，默认 300）",
+          },
+        },
+        required: ["connectionId", "remotePath", "localPath"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input || {};
+        const connectionId = String(data.connectionId ?? "").trim();
+        if (!connectionId) {
+          return {
+            content: "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        const localPath = String(data.localPath ?? "");
+        const remotePath = String(data.remotePath ?? "");
+        const pathError =
+          validateTransferPath("localPath", localPath) ||
+          validateTransferPath("remotePath", remotePath);
+        if (pathError) return { content: pathError };
+        const timeout = validateTransferTimeout(
+          data.timeoutSec,
+          DEFAULT_SSH_TRANSFER_TIMEOUT_SEC
+        );
+        if (!timeout.ok) return { content: timeout.error };
+        return executeJob({
+          action: "ssh_download",
+          connectionId,
+          payload: { localPath, remotePath, timeoutSec: timeout.value },
+          needsConfirm: true,
+          meta: { readOnly: true },
+          context,
+          timeoutMs: timeout.value * 1000 + toolTimeoutMarginMs,
+          format: (outcome) =>
+            formatSshTransferOutcome(outcome, {
+              action: "ssh_download",
+              localPath,
+              remotePath,
+            }),
         });
       },
     });

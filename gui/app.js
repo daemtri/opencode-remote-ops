@@ -137,6 +137,19 @@ module.exports = plugin.defineApp((ctx) => {
     return a ? a + "/" + b : b;
   }
 
+  function isAbsoluteLocalPath(value) {
+    const text = String(value || "");
+    return /^[A-Za-z]:[\\/]/.test(text) || text.startsWith("\\\\") || text.startsWith("/");
+  }
+
+  function resolveTransferLocalPath(localPath, dir) {
+    const raw = String(localPath ?? "");
+    if (!raw.trim()) return "";
+    if (isAbsoluteLocalPath(raw)) return raw;
+    if (!dir) return "";
+    return joinPath(String(dir), raw);
+  }
+
   function collapse(text, max) {
     const value = String(text === undefined || text === null ? "" : text)
       .replace(/\s+/g, " ")
@@ -1410,6 +1423,12 @@ module.exports = plugin.defineApp((ctx) => {
   function makeSummaryRaw(action, payload) {
     const p = payload && typeof payload === "object" ? payload : {};
     if (action === "ssh_exec") return "ssh: " + collapse(p.command, 180);
+    if (action === "ssh_upload") {
+      return "ssh upload " + collapse(p.localPath, 180) + " -> " + collapse(p.remotePath, 180);
+    }
+    if (action === "ssh_download") {
+      return "ssh download " + collapse(p.remotePath, 180) + " -> " + collapse(p.localPath, 180);
+    }
     if (action === "db_query") return "sql: " + collapse(p.sql, 180);
     if (action === "db_schema") {
       return p.table
@@ -1558,6 +1577,25 @@ module.exports = plugin.defineApp((ctx) => {
           error: errorForResult,
         },
       });
+    } else if (job.action === "ssh_upload" || job.action === "ssh_download") {
+      const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+      await finalizeJob(job, {
+        status: "cancelled",
+        exitCode: null,
+        error: reason,
+        result: {
+          action: job.action,
+          localPath: String(payload.localPath || ""),
+          remotePath: String(payload.remotePath || ""),
+          exitCode: null,
+          stdout: op.stdout,
+          stderr: op.stderr,
+          durationMs,
+          timedOut: false,
+          cancelled: true,
+          error: errorForResult,
+        },
+      });
     } else if (job.action === "redis_command") {
       await finalizeJob(job, {
         status: "cancelled",
@@ -1646,7 +1684,11 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     if (jobs.has(id)) return;
-    const payload = req.payload && typeof req.payload === "object" ? req.payload : {};
+    const payload = req.payload && typeof req.payload === "object" ? { ...req.payload } : {};
+    if ((action === "ssh_upload" || action === "ssh_download") && payload.localPath !== undefined) {
+      const resolved = resolveTransferLocalPath(payload.localPath, dir || "");
+      if (resolved) payload.localPath = resolved;
+    }
     const conn = readConnections().find((c) => c.id === String(req.connectionId || ""));
     const rawSummary = makeSummaryRaw(action, payload);
     const op = createOp(req, conn, rawSummary);
@@ -1700,6 +1742,16 @@ module.exports = plugin.defineApp((ctx) => {
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
+    if ((job.action === "ssh_upload" || job.action === "ssh_download") && conn.kind !== "ssh") {
+      const msg = t("errors.kindMismatchSshAction", {
+        action: job.action,
+        kind: conn.kind,
+      });
+      op.status = "error";
+      op.error = msg;
+      finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
+      return;
+    }
     if (
       (job.action === "db_query" || job.action === "db_schema") &&
       conn.kind !== "mysql" &&
@@ -1728,7 +1780,7 @@ module.exports = plugin.defineApp((ctx) => {
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
-    if (job.needsConfirm && conn.readOnly === true) {
+    if (job.needsConfirm && conn.readOnly === true && job.write === true) {
       op.status = "denied";
       op.error = t("errors.readOnlyDenied");
       finalizeJob(job, {
@@ -1784,7 +1836,9 @@ module.exports = plugin.defineApp((ctx) => {
     task.spawn(async () => {
       try {
         if (job.action === "ssh_exec") await executeSshJob(job);
-        else if (job.action === "redis_command") await executeRedisJob(job);
+        else if (job.action === "ssh_upload" || job.action === "ssh_download") {
+          await executeSshTransferJob(job);
+        } else if (job.action === "redis_command") await executeRedisJob(job);
         else if (job.action.startsWith("s3_")) await executeS3Job(job);
         else if (job.action === "db_query" || job.action === "db_schema") await executeDbJob(job);
         else {
@@ -1800,17 +1854,24 @@ module.exports = plugin.defineApp((ctx) => {
         if (job.finished) return;
         const msg = errorText(e);
         const cancelled = job.cancelRequested === true;
+        const sshErrorBase = {
+          exitCode: null,
+          stdout: job.op.stdout,
+          stderr: job.op.stderr,
+          durationMs: job.op.startedAt > 0 ? Math.max(0, System.Now() - job.op.startedAt) : 0,
+          timedOut: false,
+          cancelled,
+          error: msg,
+        };
+        if (job.action === "ssh_upload" || job.action === "ssh_download") {
+          const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+          sshErrorBase.action = job.action;
+          sshErrorBase.localPath = String(payload.localPath || "");
+          sshErrorBase.remotePath = String(payload.remotePath || "");
+        }
         const result =
-          job.action === "ssh_exec"
-            ? {
-                exitCode: null,
-                stdout: job.op.stdout,
-                stderr: job.op.stderr,
-                durationMs: job.op.startedAt > 0 ? Math.max(0, System.Now() - job.op.startedAt) : 0,
-                timedOut: false,
-                cancelled,
-                error: msg,
-              }
+          job.action === "ssh_exec" || job.action === "ssh_upload" || job.action === "ssh_download"
+            ? sshErrorBase
             : job.action === "redis_command"
               ? redisErrorResult(job, msg, null, job.op, { cancelled })
               : job.action.startsWith("s3_")
@@ -1986,6 +2047,172 @@ module.exports = plugin.defineApp((ctx) => {
             error: msg,
           },
         });
+      }
+    } finally {
+      if (job.handle === handle) job.handle = null;
+      if (tempKey) await deleteTempKey(tempKey.rel);
+    }
+  }
+
+  async function executeSshTransferJob(job) {
+    const op = job.op;
+    const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+    const localRaw = String(payload.localPath ?? "");
+    const remotePath = String(payload.remotePath ?? "");
+    const localPath = resolveTransferLocalPath(localRaw, job.dir || "");
+    const duration = () =>
+      op.startedAt > 0 ? Math.max(0, System.Now() - op.startedAt) : 0;
+    const resultBase = (extra) => ({
+      action: job.action,
+      localPath: localPath || localRaw,
+      remotePath,
+      exitCode: null,
+      stdout: op.stdout,
+      stderr: op.stderr,
+      durationMs: duration(),
+      timedOut: false,
+      cancelled: false,
+      error: "",
+      ...(extra || {}),
+    });
+    const failEarly = async (msg) => {
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: resultBase({ error: msg }),
+      });
+    };
+
+    const localError = commands.validateLocalPath(localRaw);
+    if (localError) {
+      await failEarly(localError);
+      return;
+    }
+    const remoteError = commands.validateRemotePath(remotePath);
+    if (remoteError) {
+      await failEarly(remoteError);
+      return;
+    }
+    if (!localPath) {
+      await failEarly(t("errors.localPathWorkspaceRequired"));
+      return;
+    }
+
+    const conn = readConnections().find((c) => c.id === job.connectionId);
+    if (!conn) {
+      await failEarly(t("errors.connectionDeletedGeneric"));
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (ready) {
+      await failEarly(ready);
+      return;
+    }
+    const rt = runtime.get(job.connectionId);
+    if (!rt || rt.status !== "connected" || !rt.listener || !rt.secrets) {
+      await failEarly(t("errors.connectionNotOpenReconnect"));
+      return;
+    }
+    if (job.cancelRequested) {
+      await finalizeCancelled(job);
+      return;
+    }
+
+    const program = commands.programFor("scp", platform);
+    const timeoutSec = Math.max(1, Number(payload.timeoutSec) || 300);
+    let tempKey = null;
+    let handle = null;
+    try {
+      let keyPath = "";
+      if (conn.auth === "key") {
+        tempKey = await writeTempKey(rt.secrets.sshKey || "");
+        keyPath = tempKey.path;
+      }
+      if (job.cancelRequested) {
+        await finalizeCancelled(job);
+        return;
+      }
+      const opts = {
+        keyPath,
+        knownHostsPath: knownHostsPath(),
+        hasPassphrase: conn.auth === "key" && !!rt.secrets.sshPassphrase,
+      };
+      const args =
+        job.action === "ssh_upload"
+          ? commands.buildScpUploadArgs(conn, localPath, remotePath, opts)
+          : commands.buildScpDownloadArgs(conn, remotePath, localPath, opts);
+      try {
+        handle = Process.Spawn({
+          program,
+          args,
+          env: rt.listener.Env || {},
+          timeout: timeoutSec,
+          stderrFile: true,
+        });
+      } catch (e) {
+        throw new Error(missingClientMessage("scp", program, errorText(e)));
+      }
+      job.handle = handle;
+      if (job.cancelRequested) killHandle(handle);
+      handle.Output.Connect((stream, text) => {
+        if (stream === "stderr") op.stderr = appendCapped(op.stderr, String(text));
+        else op.stdout = appendCapped(op.stdout, String(text));
+        publishSoon();
+      });
+      let exit;
+      try {
+        exit = await handle.WaitAsync();
+      } catch (e) {
+        exit = { error: errorText(e), timedOut: false, killed: true };
+      }
+      if (job.handle === handle) job.handle = null;
+      const e = exit || {};
+      const cancelled = job.cancelRequested === true;
+      const timedOut = e.timedOut === true && !cancelled;
+      let errorMsg = "";
+      if (e.error) errorMsg = missingClientMessage("scp", program, e.error);
+      if (job.cancelReason) errorMsg = job.cancelReason;
+      const exitCode = e.code !== undefined && e.code !== null ? e.code : null;
+      let status;
+      if (cancelled) status = "cancelled";
+      else if (timedOut) status = "timeout";
+      else if (e.error) status = "error";
+      else if (exitCode === 0) status = "ok";
+      else status = "error";
+      const durationMs = duration();
+      const stderrText = String(op.stderr || "").trim();
+      const auditError =
+        errorMsg ||
+        (status === "error"
+          ? stderrText
+            ? stderrText.slice(0, 500)
+            : t("errors.transferFailed")
+          : "");
+      await finalizeJob(job, {
+        status,
+        exitCode,
+        error: auditError,
+        result: resultBase({
+          exitCode,
+          stdout: op.stdout,
+          stderr: op.stderr,
+          durationMs,
+          timedOut,
+          cancelled,
+          error: errorMsg,
+        }),
+      });
+    } catch (e) {
+      const msg = errorText(e);
+      if (job.cancelRequested) {
+        await finalizeCancelled(job);
+      } else {
+        await failEarly(msg);
       }
     } finally {
       if (job.handle === handle) job.handle = null;

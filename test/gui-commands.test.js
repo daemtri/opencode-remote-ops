@@ -6,12 +6,16 @@ const {
   programFor,
   buildSshExecArgs,
   buildSshTunnelArgs,
+  buildScpUploadArgs,
+  buildScpDownloadArgs,
   sanitizeConnection,
   connectionTarget,
   validateConnectionInput,
   validateHost,
   validateUser,
   validatePort,
+  validateLocalPath,
+  validateRemotePath,
   sshConfigPath,
   findDuplicateConnectionName,
 } = commands;
@@ -467,4 +471,53 @@ test("validateConnectionInput validates S3 endpoints, tokens, secrets and boolea
     s3VirtualHostedStyle: true,
   });
   assert.equal(full.ok, true, full.errors.join("; "));
+});
+
+test("scp upload/download args reuse SSH auth options and validate transfer paths", () => {
+  const upload = buildScpUploadArgs(sshConn, "/tmp/a b.txt", "/srv/remote a.txt", keyOpts);
+  assert.equal(upload[upload.indexOf("-P") + 1], "2222");
+  assert.ok(upload.includes("StrictHostKeyChecking=accept-new"));
+  assert.ok(upload.includes("UserKnownHostsFile=/data/known_hosts"));
+  assert.ok(upload.includes("IdentitiesOnly=yes"));
+  assert.ok(upload.includes("-i"));
+  assert.ok(upload.includes("BatchMode=yes"));
+  assert.ok(upload.includes("-q"));
+  assert.equal(upload[upload.length - 2], "/tmp/a b.txt");
+  assert.equal(upload[upload.length - 1], "deploy@10.0.0.5:/srv/remote a.txt");
+  assert.equal(upload.includes("-p"), false);
+
+  const download = buildScpDownloadArgs(sshConn, "/srv/a.txt", "/tmp/local.txt", {
+    ...keyOpts,
+    hasPassphrase: true,
+  });
+  assert.ok(!download.includes("BatchMode=yes"));
+  assert.equal(download[download.length - 2], "deploy@10.0.0.5:/srv/a.txt");
+  assert.equal(download[download.length - 1], "/tmp/local.txt");
+
+  const passwordUpload = buildScpUploadArgs(
+    { ...sshConn, auth: "password" },
+    "a.txt",
+    "-rf",
+    keyOpts
+  );
+  assert.ok(passwordUpload.includes("PubkeyAuthentication=no"));
+  assert.ok(passwordUpload.includes("PreferredAuthentications=password,keyboard-interactive"));
+  assert.ok(!passwordUpload.includes("-i"));
+  assert.equal(passwordUpload[passwordUpload.length - 1], "deploy@10.0.0.5:./-rf");
+
+  const ipv6Download = buildScpDownloadArgs(
+    { ...sshConn, host: "2001:db8::1" },
+    "/srv/a.txt",
+    "/tmp/a.txt",
+    keyOpts
+  );
+  assert.equal(ipv6Download[ipv6Download.length - 2], "deploy@[2001:db8::1]:/srv/a.txt");
+
+  assert.equal(validateLocalPath("ok/path.txt"), "");
+  assert.match(validateLocalPath(""), /必填/);
+  assert.match(validateLocalPath("bad\npath"), /控制字符/);
+  assert.equal(validateRemotePath("/srv/a b.txt"), "");
+  assert.match(validateRemotePath("   "), /必填/);
+  assert.throws(() => buildScpUploadArgs(sshConn, "", "/x", keyOpts), /必填/);
+  assert.throws(() => buildScpDownloadArgs(sshConn, "/x", "bad\nlocal", keyOpts), /控制字符/);
 });

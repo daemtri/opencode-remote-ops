@@ -10,7 +10,7 @@
 
 - **Einheitliche Verbindungsverwaltung**: SSH, MySQL, PostgreSQL, Redis und S3 zentral im Dialog „Verbindungsverwaltung“ speichern, mit Protokoll-Dropdown-Filter (inkl. Verbindungsanzahl), Unterstützung für schreibgeschützte Verbindungen und automatisches Verbinden.
 - **Mehrsprachige Oberfläche**: Oberflächentexte folgen der Spracheinstellung von OpenCode; enthalten sind vereinfachtes Chinesisch, traditionelles Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Spanisch und Französisch; andere Sprachen fallen auf Englisch zurück, bei Sprachwechsel werden Panel und Dialoge sofort aktualisiert.
-- **KI-Tool-Integration**: 11 Tools für SSH-Ausführung, SQL-Abfragen, Tabellenstrukturansicht, Redis-Befehle und S3-Objektoperationen.
+- **KI-Tool-Integration**: 13 Tools für SSH-Ausführung, SSH-Datei-Upload/Download, SQL-Abfragen, Tabellenstrukturansicht, Redis-Befehle und S3-Objektoperationen.
 - **Keine Laufzeitabhängigkeiten von Drittanbietern**: Die Server-Seite nutzt `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` aus der in OpenCode Desktop mitgelieferten Bun-Laufzeit; Datenbank-Clients, Redis-Clients oder AWS CLI müssen nicht installiert werden.
 - **Sichere Zugangsdaten**: Private Schlüssel, Passwörter und S3 Secret Access Key / Session Token werden nur im OS-Schlüsselbund gespeichert; sie werden nicht in Stores, Logs, Audits oder Tool-Ergebnissen geschrieben.
 - **Bestätigung für Schreibvorgänge**: Schreibbefehle, schreibendes SQL, Redis-Schreib-/sensible Befehle sowie S3-Schreib- und Löschvorgänge erfordern standardmäßig eine manuelle Bestätigung; schreibgeschützte Verbindungen lehnen Schreibvorgänge direkt ab.
@@ -23,6 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | Schreibgeschützt | Sichere Metadaten gespeicherter Verbindungen auflisten, damit die KI eine `connectionId` erhält. |
 | `ssh_exec` | Lesen/Schreiben | Befehl auf einer SSH-Verbindung ausführen; Schreibbefehle erfordern Bestätigung. `timeoutSec` 1..3600. |
+| `ssh_upload` | Schreiben (Bestätigung) | Eine einzelne lokale Datei auf einen entfernten SSH-Pfad hochladen (System-OpenSSH `scp`); relative lokale Pfade werden unter dem aktuellen Arbeitsbereich aufgelöst; bei schreibgeschützten Verbindungen abgelehnt. `timeoutSec` 1..3600, Standard 300. |
+| `ssh_download` | Lesen (schreibt lokal, Bestätigung) | Eine einzelne entfernte SSH-Datei auf einen lokalen Pfad herunterladen; relative lokale Pfade werden unter dem aktuellen Arbeitsbereich aufgelöst; bei schreibgeschützten Verbindungen erlaubt, erfordert aber weiterhin Bestätigung. `timeoutSec` 1..3600, Standard 300. |
 | `db_query` | Lesen/Schreiben | SQL auf MySQL-/PostgreSQL-Verbindungen ausführen; schreibendes SQL erfordert Bestätigung. `maxRows` 1..200. |
 | `db_schema` | Schreibgeschützt | Tabellenliste oder Tabellenspalten für MySQL / PostgreSQL anzeigen. |
 | `redis_command` | Lesen/Schreiben | Einen einzelnen Redis-Befehl ausführen; `args` ist das Array aus Befehlsname und Argumenten; lesende Whitelist-Befehle ohne Bestätigung, alle anderen mit Bestätigung; Abonnement-/Blockier-/Transaktionsbefehle werden abgelehnt. |
@@ -36,7 +38,7 @@
 ## Voraussetzungen
 
 - **OpenCode Desktop 2.6.x** (Plugin-Vertrag `1.22`, verifiziert mit 2.6.7).
-- **OpenSSH `ssh`**: erforderlich für die SSH-Ausführung und SSH-Tunnel für MySQL/PostgreSQL/Redis; unter Windows kann das mitgelieferte OpenSSH verwendet werden.
+- **OpenSSH `ssh` / `scp`**: erforderlich für die SSH-Ausführung, Datei-Upload/-Download sowie SSH-Tunnel für MySQL/PostgreSQL/Redis; unter Windows kann das mitgelieferte OpenSSH verwendet werden.
 - **MySQL / PostgreSQL / Redis / S3**: keine Installation von `mysql.exe`, `psql`, `redis-cli`, `aws` oder `mc` erforderlich; dies übernimmt die Bun-Laufzeit, die im OpenCode-Server enthalten ist.
 - **Node.js >= 20** wird nur für Entwicklung und Tests benötigt.
 
@@ -119,6 +121,7 @@ Weitere Regeln:
 Die KI ruft zuerst `remote_list_connections` auf, um die `connectionId` zu erhalten, und dann das passende Tool. Beispiele:
 
 - SSH: `ssh_exec(connectionId, command, timeoutSec?)`
+- SSH-Dateien: `ssh_upload(connectionId, localPath, remotePath, timeoutSec?)`, `ssh_download(connectionId, remotePath, localPath, timeoutSec?)`
 - Datenbank: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, z. B. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
@@ -142,6 +145,7 @@ Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick au
 - **Redis**: Lesende Whitelist-Befehle ohne Bestätigung, alle übrigen mit Bestätigung; Abonnement-/Blockier-/Transaktionssteuerungsbefehle werden direkt abgelehnt; das Passwort darf leer sein.
 - **S3**: Secret Access Key / Session Token werden im Schlüsselbund gespeichert; S3-Zugangsdatenmuster sowie `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` werden in Zusammenfassungen/Audits redigiert; die von `s3_presign` zurückgegebene vorab signierte URL wird unverändert wie angefordert angezeigt, die Audit-Zusammenfassung bleibt jedoch redigiert. Der S3-Client erhält Verbindungsparameter explizit und liest weder `S3_*`- / `AWS_*`-Umgebungsvariablen noch `.env` im Arbeitsverzeichnis (cwd).
 - **SSH**: Verwendet `StrictHostKeyChecking=accept-new` und eine `known_hosts`-Datei im Plugin-Datenverzeichnis; temporäre Dateien für den privaten Schlüssel werden nach der Nutzung gelöscht; Passwörter/Passphrasen werden über den Askpass-Dienst beantwortet.
+- **SSH-Dateiübertragung**: Verwendet System-OpenSSH `scp`; Uploads schreiben remote, erfordern eine Bestätigung und werden bei schreibgeschützten Verbindungen abgelehnt; Downloads lesen remote und schreiben lokal, erfordern eine Bestätigung und sind bei schreibgeschützten Verbindungen erlaubt; relative lokale Pfade werden unter dem aktuellen Arbeitsbereich aufgelöst und der Bestätigungsdialog zeigt die vollständigen lokalen/entfernten Pfade; nur einzelne Dateien.
 - **Audit-Redaktion**: Umfasst gängige Passwort-/Token-/URL-Zugangsdaten, PEM-Schlüsselblöcke, SQL `IDENTIFIED BY`, Redis-Authentifizierungsparameter, AWS/S3-Zugangsdaten und Signaturen in vorab signierten Abfrage-URLs.
 
 ## Bekannte Einschränkungen
@@ -174,7 +178,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (237 Tests, 18 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (243 Tests, 18 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -187,7 +191,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `237/237` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `243/243` Tests.
 
 ```bash
 node --check src/server.js

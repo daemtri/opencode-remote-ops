@@ -10,7 +10,7 @@
 
 - **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
-- **AI 工具集成**：提供 SSH 执行、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 11 个工具。
+- **AI 工具集成**：提供 SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 13 个工具。
 - **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
 - **写操作确认**：写命令、写 SQL、Redis 写/敏感命令、S3 写入和删除默认弹出人工确认；只读连接直接拒绝写操作。
@@ -23,6 +23,8 @@
 |---|---|---|
 | `remote_list_connections` | 只读 | 列出已保存连接的安全元数据，供 AI 获取 `connectionId`。 |
 | `ssh_exec` | 读/写 | 在 SSH 连接执行命令；写命令需确认。`timeoutSec` 1..3600。 |
+| `ssh_upload` | 写（需确认） | 将本地单文件上传到 SSH 远端路径（系统 OpenSSH `scp`）；相对本地路径基于当前工作区；只读连接拒绝。`timeoutSec` 1..3600，默认 300。 |
+| `ssh_download` | 读（写本地，需确认） | 将 SSH 远端单文件下载到本地路径；相对本地路径基于当前工作区；只读连接允许但仍需确认。`timeoutSec` 1..3600，默认 300。 |
 | `db_query` | 读/写 | 在 MySQL / PostgreSQL 连接执行 SQL；写 SQL 需确认。`maxRows` 1..200。 |
 | `db_schema` | 只读 | 查看 MySQL / PostgreSQL 表列表或表字段。 |
 | `redis_command` | 读/写 | 执行单条 Redis 命令，`args` 为命令名与参数数组；白名单只读命令免确认，其余需确认；拒绝订阅/阻塞/事务命令。 |
@@ -36,7 +38,7 @@
 ## 环境要求
 
 - **OpenCode Desktop 2.6.x**（插件契约 `1.22`，已在 2.6.7 上验证）。
-- **OpenSSH `ssh`**：SSH 执行以及 MySQL/PostgreSQL/Redis 的 SSH 隧道需要；Windows 可使用系统自带 OpenSSH。
+- **OpenSSH `ssh` / `scp`**：SSH 执行、文件上传/下载以及 MySQL/PostgreSQL/Redis 的 SSH 隧道需要；Windows 可使用系统自带 OpenSSH。
 - **MySQL / PostgreSQL / Redis / S3**：无需安装 `mysql.exe`、`psql`、`redis-cli`、`aws` 或 `mc`；由 OpenCode server 自带的 Bun 运行时驱动。
 - 仅开发和测试需要 **Node.js >= 20**。
 
@@ -119,6 +121,7 @@ S3 配置提示：
 AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对应工具。例如：
 
 - SSH：`ssh_exec(connectionId, command, timeoutSec?)`
+- SSH 文件：`ssh_upload(connectionId, localPath, remotePath, timeoutSec?)`、`ssh_download(connectionId, remotePath, localPath, timeoutSec?)`
 - 数据库：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
@@ -142,6 +145,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **Redis**：白名单只读命令免确认，其余命令确认；订阅/阻塞/事务控制命令直接拒绝；密码可为空。
 - **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
 - **SSH**：使用 `StrictHostKeyChecking=accept-new` 和插件数据目录下的 `known_hosts`；临时私钥文件用后即删；密码/私钥口令通过 Askpass 服务回答。
+- **SSH 文件传输**：使用系统 OpenSSH `scp`；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
 - **审计脱敏**：覆盖常见密码/Token/URL 凭据、私钥块、SQL `IDENTIFIED BY`、Redis 认证参数、AWS/S3 凭据与预签名查询签名。
 
 ## 已知限制
@@ -174,7 +178,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（237 个测试，18 个文件）
+test/                   单元测试与宿主模拟测试（243 个测试，18 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -187,7 +191,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `237/237` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `243/243` 测试通过。
 
 ```bash
 node --check src/server.js

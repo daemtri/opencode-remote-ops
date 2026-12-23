@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "儲存連線失敗：{{detail}}",
   "errors.requestFailed": "要求失敗：{{detail}}",
   "errors.rpcNoResponse": "RPC 無回應",
-  "errors.rpcFailed": "RPC 失敗 ({{status}})"
+  "errors.rpcFailed": "RPC 失敗 ({{status}})",
+  "confirm.uploadTitle": "確認上傳檔案",
+  "confirm.uploadBody": "連線「{{name}}」（{{kind}}）請求上傳檔案：\n\n{{summary}}",
+  "confirm.downloadTitle": "確認下載檔案",
+  "confirm.downloadBody": "連線「{{name}}」（{{kind}}）請求下載檔案到本機：\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "連線類型不符：{{action}} 只能用於 SSH 連線，此連線為 {{kind}}。",
+  "errors.localPathWorkspaceRequired": "相對本機路徑需要目前工作區目錄",
+  "errors.transferFailed": "檔案傳輸失敗",
+  "fields.localPath": "本機路徑",
+  "fields.remotePath": "遠端路徑",
+  "validation.path.control": "{{label}}不能包含控制字元",
+  "validation.path.required": "{{label}}必填",
+  "validation.path.tooLong": "{{label}}不能超過 4096 個字元"
 }

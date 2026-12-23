@@ -240,5 +240,17 @@
   "errors.saveConnectionFailed": "연결 저장 실패: {{detail}}",
   "errors.requestFailed": "요청 실패: {{detail}}",
   "errors.rpcNoResponse": "RPC 응답 없음",
-  "errors.rpcFailed": "RPC 실패({{status}})"
+  "errors.rpcFailed": "RPC 실패({{status}})",
+  "confirm.uploadTitle": "파일 업로드 확인",
+  "confirm.uploadBody": "연결 \"{{name}}\" ({{kind}})에서 파일 업로드를 요청했습니다:\n\n{{summary}}",
+  "confirm.downloadTitle": "파일 다운로드 확인",
+  "confirm.downloadBody": "연결 \"{{name}}\" ({{kind}})에서 파일을 로컬로 다운로드하도록 요청했습니다:\n\n{{summary}}",
+  "errors.kindMismatchSshAction": "연결 유형이 일치하지 않습니다: {{action}}은(는) SSH 연결에서만 사용할 수 있으며 이 연결은 {{kind}}입니다.",
+  "errors.localPathWorkspaceRequired": "상대 로컬 경로에는 활성 작업 공간 디렉터리가 필요합니다",
+  "errors.transferFailed": "파일 전송에 실패했습니다",
+  "fields.localPath": "로컬 경로",
+  "fields.remotePath": "원격 경로",
+  "validation.path.control": "{{label}}에는 제어 문자를 사용할 수 없습니다",
+  "validation.path.required": "{{label}}은(는) 필수입니다",
+  "validation.path.tooLong": "{{label}}은(는) 4096자 이하여야 합니다"
 }
