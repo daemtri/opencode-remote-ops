@@ -41,6 +41,37 @@ function validateName(value) {
   return "";
 }
 
+function normalizeS3Endpoint(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+}
+
+function validateS3Endpoint(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  if (/[\x00-\x1f\x7f\s]/.test(raw)) return "Endpoint 不能包含空白或控制字符";
+  const scheme = raw.indexOf("://");
+  if (scheme < 0) return "Endpoint 必须是 http:// 或 https:// URL";
+  const authority = raw.slice(scheme + 3).split(/[/?#]/)[0];
+  if (authority.includes("@")) return "Endpoint 不能包含用户名或密码";
+  if (raw.includes("?") || raw.includes("#")) return "Endpoint 不能包含查询参数或片段";
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (e) {
+    return "Endpoint 必须是 http:// 或 https:// URL";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return "Endpoint 必须是 http:// 或 https:// URL";
+  }
+  if (!url.hostname) return "Endpoint 必须包含主机";
+  if (url.username || url.password) return "Endpoint 不能包含用户名或密码";
+  if (url.search) return "Endpoint 不能包含查询参数或片段";
+  if (url.hash) return "Endpoint 不能包含查询参数或片段";
+  return "";
+}
+
 function resolvePort(value, fallback, label = "端口") {
   const raw = value === undefined || value === null || value === "" ? fallback : value;
   const error = validatePort(raw, label);
@@ -141,14 +172,20 @@ function buildSshTunnelArgs(conn, tunnel, opts = {}) {
 function sanitizeConnection(conn) {
   const c = conn || {};
   const kind =
-    c.kind === "ssh" || c.kind === "mysql" || c.kind === "postgres" || c.kind === "redis"
+    c.kind === "ssh" ||
+    c.kind === "mysql" ||
+    c.kind === "postgres" ||
+    c.kind === "redis" ||
+    c.kind === "s3"
       ? c.kind
       : String(c.kind ?? "");
   const isSsh = kind === "ssh";
   const isDb = kind === "mysql" || kind === "postgres" || kind === "redis";
+  const isS3 = kind === "s3";
   const port = Number(c.port);
   const dbPort = Number(c.dbPort);
   const dbNameRaw = isDb ? String(c.dbName ?? "") : "";
+  const s3RegionRaw = isS3 ? String(c.s3Region ?? "").trim() : "";
   return {
     id: String(c.id ?? ""),
     name: String(c.name ?? ""),
@@ -164,6 +201,11 @@ function sanitizeConnection(conn) {
     dbPort: isDb ? (Number.isInteger(dbPort) && dbPort > 0 ? dbPort : defaultPortFor(kind)) : 0,
     dbName: isDb ? (kind === "redis" ? dbNameRaw.trim() || "0" : dbNameRaw) : "",
     dbUser: isDb ? String(c.dbUser ?? "") : "",
+    s3Endpoint: isS3 ? normalizeS3Endpoint(c.s3Endpoint) : "",
+    s3Region: isS3 ? s3RegionRaw || "us-east-1" : "",
+    s3Bucket: isS3 ? String(c.s3Bucket ?? "").trim() : "",
+    s3AccessKeyId: isS3 ? String(c.s3AccessKeyId ?? "").trim() : "",
+    s3VirtualHostedStyle: isS3 ? c.s3VirtualHostedStyle === true : false,
   };
 }
 
@@ -192,6 +234,12 @@ function connectionTarget(conn) {
     const port = Number(c.port) > 0 ? Number(c.port) : 22;
     return `${String(c.username ?? "")}@${String(c.host ?? "")}:${port}`;
   }
+  if (c.kind === "s3") {
+    const bucket = String(c.s3Bucket ?? "").trim();
+    const endpoint = normalizeS3Endpoint(c.s3Endpoint);
+    const region = String(c.s3Region ?? "").trim() || "us-east-1";
+    return `${bucket} @ ${endpoint || region}`;
+  }
   const port = Number(c.dbPort) > 0 ? Number(c.dbPort) : defaultPortFor(c.kind);
   const user = String(c.dbUser ?? "");
   const host = String(c.dbHost ?? "");
@@ -207,8 +255,14 @@ function validateConnectionInput(input, existing = null) {
   if (nameError) errors.push(nameError);
 
   const kind = form.kind;
-  if (kind !== "ssh" && kind !== "mysql" && kind !== "postgres" && kind !== "redis") {
-    errors.push("连接类型必须是 ssh、mysql、postgres 或 redis");
+  if (
+    kind !== "ssh" &&
+    kind !== "mysql" &&
+    kind !== "postgres" &&
+    kind !== "redis" &&
+    kind !== "s3"
+  ) {
+    errors.push("连接类型必须是 ssh、mysql、postgres、redis 或 s3");
     return { ok: false, errors };
   }
 
@@ -242,6 +296,31 @@ function validateConnectionInput(input, existing = null) {
       if (!hasStoredPassword && !String(form.sshPassword ?? "")) {
         errors.push("SSH 密码必填");
       }
+    }
+  } else if (kind === "s3") {
+    const endpointError = validateS3Endpoint(form.s3Endpoint);
+    if (endpointError) errors.push(endpointError);
+
+    const regionRaw = String(form.s3Region ?? "").trim();
+    const regionError = validateToken(regionRaw || "us-east-1", "Region");
+    if (regionError) errors.push(regionError);
+
+    const bucketError = validateToken(form.s3Bucket, "Bucket");
+    if (bucketError) errors.push(bucketError);
+    const accessKeyError = validateToken(form.s3AccessKeyId, "Access Key ID");
+    if (accessKeyError) errors.push(accessKeyError);
+
+    const secret = String(form.s3SecretAccessKey ?? "");
+    const hasStoredSecret = !!prev && prev.kind === "s3";
+    if (!hasStoredSecret && !secret.trim()) {
+      errors.push("Secret Access Key 必填");
+    }
+
+    if (
+      form.s3VirtualHostedStyle !== undefined &&
+      typeof form.s3VirtualHostedStyle !== "boolean"
+    ) {
+      errors.push("Virtual Hosted Style 必须是布尔值");
     }
   } else {
     const hostError = validateHost(form.dbHost, "数据库主机");
@@ -288,6 +367,8 @@ module.exports = {
   validateUser,
   validatePort,
   validateName,
+  normalizeS3Endpoint,
+  validateS3Endpoint,
   sshConfigPath,
   buildSshExecArgs,
   buildSshTunnelArgs,

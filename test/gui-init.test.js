@@ -1129,6 +1129,7 @@ test("Redis connection form exposes optional auth and database index fields", as
         { value: "mysql", label: "MySQL" },
         { value: "postgres", label: "PostgreSQL" },
         { value: "redis", label: "Redis" },
+        { value: "s3", label: "S3" },
       ]
     );
     kindSelect.props.onChange({ value: "redis" });
@@ -1175,7 +1176,153 @@ test("Redis connection form exposes optional auth and database index fields", as
     findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
     host.setSnapshot(makeSnapshot(host, { connections: [] }));
     dialogTree = dialog.render(view, {});
-    assert.ok(findByText(dialogTree, "添加 SSH、MySQL / PostgreSQL 或 Redis 连接"));
+    assert.ok(findByText(dialogTree, "添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+const s3Connection = {
+  id: "c4",
+  name: "assets",
+  kind: "s3",
+  readOnly: false,
+  host: "",
+  port: 0,
+  username: "",
+  auth: "",
+  sshKeyChunks: 0,
+  sshTunnel: "",
+  dbHost: "",
+  dbPort: 0,
+  dbName: "",
+  dbUser: "",
+  s3Endpoint: "https://s3.example.com",
+  s3Region: "us-east-1",
+  s3Bucket: "my-bucket",
+  s3AccessKeyId: "AKIA123",
+  s3VirtualHostedStyle: false,
+  status: "disconnected",
+  connected: false,
+  error: "",
+  target: "my-bucket @ https://s3.example.com",
+};
+
+test("S3 connection form exposes S3 fields, validates and saves without legacy controls", async () => {
+  const host = startWindow({ connections: [sshConnection, s3Connection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "assets"));
+    assert.equal(findByKey(dialogTree, "c4-kind").props.text, "S3");
+    assert.ok(findByText(dialogTree, "my-bucket @ https://s3.example.com"));
+
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    const kindSelect = findByKey(dialogTree, "form-kind");
+    assert.deepEqual(
+      kindSelect.props.options.map((o) => ({ value: o.value, label: o.label })),
+      [
+        { value: "ssh", label: "SSH" },
+        { value: "mysql", label: "MySQL" },
+        { value: "postgres", label: "PostgreSQL" },
+        { value: "redis", label: "Redis" },
+        { value: "s3", label: "S3" },
+      ]
+    );
+    kindSelect.props.onChange({ value: "s3" });
+    dialogTree = dialog.render(view, {});
+    for (const label of [
+      "Endpoint",
+      "Region",
+      "Bucket",
+      "Access Key ID",
+      "Secret Access Key",
+      "Session Token",
+      "Virtual Hosted Style",
+    ]) {
+      assert.ok(findByText(dialogTree, label), label);
+    }
+    for (const text of ["SSH 隧道", "端口", "数据库驱动", "内置驱动", "执行引擎", "系统客户端"]) {
+      assert.equal(findByText(dialogTree, text), null, text);
+    }
+    const fields = () => allNodes(dialog.render(view, {})).filter((node) => node.type === "field");
+    const field = (key) => fields().find((f) => f.props.key === key);
+    const editorFor = (key) => field(key).props.editor;
+    assert.equal(editorFor("form-s3region").Text(), "us-east-1");
+    assert.equal(field("form-s3endpoint").props.placeholder, "https://s3.example.com 或留空");
+    assert.equal(field("form-s3secretaccesskey").props.secure, true);
+    assert.equal(field("form-s3sessiontoken").props.secure, true);
+
+    const vhostSwitch = findByKey(dialogTree, "form-s3virtualhostedstyle-switch");
+    assert.ok(vhostSwitch);
+    assert.equal(vhostSwitch.props.checked, false);
+    vhostSwitch.props.onChange({ checked: true });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-s3virtualhostedstyle-switch").props.checked, true);
+
+    editorFor("form-name").SetText("assets-new");
+    editorFor("form-s3endpoint").SetText("https://minio.local:9000/");
+    editorFor("form-s3region").SetText("us-west-2");
+    editorFor("form-s3bucket").SetText("data-bucket");
+    editorFor("form-s3accesskeyid").SetText("AKIA999");
+    editorFor("form-s3secretaccesskey").SetText("SECRET999");
+    editorFor("form-s3sessiontoken").SetText("TOKEN999");
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    const payload = saves[0].payload;
+    assert.equal(payload.name, "assets-new");
+    assert.equal(payload.kind, "s3");
+    assert.equal(payload.s3Endpoint, "https://minio.local:9000");
+    assert.equal(payload.s3Region, "us-west-2");
+    assert.equal(payload.s3Bucket, "data-bucket");
+    assert.equal(payload.s3AccessKeyId, "AKIA999");
+    assert.equal(payload.s3SecretAccessKey, "SECRET999");
+    assert.equal(payload.s3SessionToken, "TOKEN999");
+    assert.equal(payload.s3VirtualHostedStyle, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(payload, "driver"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(payload, "dbPassword"), false);
+
+    // Edit the saved S3 connection: metadata is prefilled, secrets stay blank and show a keep placeholder.
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "c4-edit").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    const editFields = () => allNodes(dialog.render(view, {})).filter((node) => node.type === "field");
+    const editField = (key) => editFields().find((f) => f.props.key === key);
+    const editEditor = (key) => editField(key).props.editor;
+    assert.equal(editEditor("form-name").Text(), "assets");
+    assert.equal(editEditor("form-s3endpoint").Text(), "https://s3.example.com");
+    assert.equal(editEditor("form-s3region").Text(), "us-east-1");
+    assert.equal(editEditor("form-s3bucket").Text(), "my-bucket");
+    assert.equal(editEditor("form-s3accesskeyid").Text(), "AKIA123");
+    assert.equal(editEditor("form-s3secretaccesskey").Text(), "");
+    assert.equal(editEditor("form-s3sessiontoken").Text(), "");
+    assert.match(editField("form-s3secretaccesskey").props.placeholder, /已保存，留空保持不变/);
+    assert.match(editField("form-s3sessiontoken").props.placeholder, /已保存，留空保持不变/);
+    assert.equal(findByKey(dialogTree, "form-s3virtualhostedstyle-switch").props.checked, false);
+    assert.equal(findByText(dialogTree, "SSH 隧道"), null);
+    assert.equal(findByText(dialogTree, "端口"), null);
+
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const editSaves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(editSaves.length, 2);
+    assert.equal(editSaves[1].payload.id, "c4");
+    assert.equal(editSaves[1].payload.kind, "s3");
+    assert.equal(editSaves[1].payload.s3Endpoint, "https://s3.example.com");
+    assert.equal(editSaves[1].payload.s3SecretAccessKey, "");
+    assert.equal(editSaves[1].payload.s3SessionToken, "");
+    assert.equal(editSaves[1].payload.s3VirtualHostedStyle, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(editSaves[1].payload, "dbPassword"), false);
+
+    // Empty state mentions S3.
+    host.setSnapshot(makeSnapshot(host, { connections: [] }));
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "S3"));
+    assert.ok(findByText(dialogTree, "添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接"));
   } finally {
     cleanupWindow(host);
   }

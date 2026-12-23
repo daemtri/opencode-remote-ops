@@ -172,6 +172,11 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
     dbPort: 0,
     dbName: "",
     dbUser: "",
+    s3Endpoint: "",
+    s3Region: "",
+    s3Bucket: "",
+    s3AccessKeyId: "",
+    s3VirtualHostedStyle: false,
   });
   assert.ok(!JSON.stringify(safe).includes("secret"));
   assert.ok(!JSON.stringify(safe).includes("passphrase"));
@@ -349,4 +354,117 @@ test("validateConnectionInput accepts optional Redis auth and validates database
   assert.equal(missingHost.ok, false);
   const badPort = validateConnectionInput({ ...base, dbPort: "0" });
   assert.equal(badPort.ok, false);
+});
+
+const s3Conn = {
+  id: "c-s3",
+  name: "assets",
+  kind: "s3",
+  readOnly: false,
+  s3Endpoint: "https://s3.example.com",
+  s3Region: "us-east-1",
+  s3Bucket: "my-bucket",
+  s3AccessKeyId: "AKIA123",
+  s3VirtualHostedStyle: true,
+};
+
+test("sanitizeConnection supports S3 metadata and never keeps secrets", () => {
+  const safe = sanitizeConnection({
+    ...s3Conn,
+    secretAccessKey: "secret",
+    sessionToken: "tok",
+    s3SecretAccessKey: "secret2",
+    s3SessionToken: "tok2",
+  });
+  assert.equal(safe.kind, "s3");
+  assert.equal(safe.s3Endpoint, "https://s3.example.com");
+  assert.equal(safe.s3Region, "us-east-1");
+  assert.equal(safe.s3Bucket, "my-bucket");
+  assert.equal(safe.s3AccessKeyId, "AKIA123");
+  assert.equal(safe.s3VirtualHostedStyle, true);
+  assert.equal(safe.host, "");
+  assert.equal(safe.port, 0);
+  assert.equal(safe.dbHost, "");
+  assert.equal(safe.dbPort, 0);
+  assert.equal(safe.dbName, "");
+  assert.equal(safe.dbUser, "");
+  assert.equal(safe.secretAccessKey, undefined);
+  assert.equal(safe.sessionToken, undefined);
+  assert.equal(safe.s3SecretAccessKey, undefined);
+  assert.equal(safe.s3SessionToken, undefined);
+  assert.equal(JSON.stringify(safe).includes("secret"), false);
+
+  const defaults = sanitizeConnection({ id: "c", kind: "s3" });
+  assert.equal(defaults.s3Endpoint, "");
+  assert.equal(defaults.s3Region, "us-east-1");
+  assert.equal(defaults.s3Bucket, "");
+  assert.equal(defaults.s3AccessKeyId, "");
+  assert.equal(defaults.s3VirtualHostedStyle, false);
+
+  const stripped = sanitizeConnection({ ...s3Conn, s3Endpoint: "https://s3.example.com/" });
+  assert.equal(stripped.s3Endpoint, "https://s3.example.com");
+
+  const nonS3 = sanitizeConnection(mysqlConn);
+  assert.equal(nonS3.s3Endpoint, "");
+  assert.equal(nonS3.s3Region, "");
+  assert.equal(nonS3.s3Bucket, "");
+  assert.equal(nonS3.s3AccessKeyId, "");
+  assert.equal(nonS3.s3VirtualHostedStyle, false);
+});
+
+test("connectionTarget formats S3 with bucket and endpoint or region only", () => {
+  assert.equal(connectionTarget(s3Conn), "my-bucket @ https://s3.example.com");
+  assert.equal(connectionTarget({ ...s3Conn, s3Endpoint: "" }), "my-bucket @ us-east-1");
+  assert.equal(connectionTarget({ ...s3Conn, s3Endpoint: "", s3Region: "" }), "my-bucket @ us-east-1");
+  assert.equal(connectionTarget({ ...s3Conn, s3Endpoint: "https://s3.example.com/" }), "my-bucket @ https://s3.example.com");
+  assert.equal(connectionTarget(s3Conn).includes("AKIA123"), false);
+  assert.equal(connectionTarget({ ...s3Conn, s3SecretAccessKey: "topsecret" }).includes("topsecret"), false);
+});
+
+test("validateConnectionInput validates S3 endpoints, tokens, secrets and boolean style", () => {
+  const base = {
+    name: "assets",
+    kind: "s3",
+    s3Endpoint: "",
+    s3Region: "us-east-1",
+    s3Bucket: "assets",
+    s3AccessKeyId: "AK",
+    s3SecretAccessKey: "SK",
+    s3SessionToken: "",
+    s3VirtualHostedStyle: false,
+  };
+  const ok = validateConnectionInput({
+    ...base,
+    s3Endpoint: "https://minio.local:9000/",
+    s3Region: "",
+  });
+  assert.equal(ok.ok, true, ok.errors.join("; "));
+  assert.equal(validateConnectionInput({ ...base, s3Endpoint: "ftp://x" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Endpoint: "https://u:p@x" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Endpoint: "https://x/path?q=1" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Endpoint: "https://x/path#frag" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Endpoint: "http://" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Bucket: "bad bucket" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3AccessKeyId: "-bad" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Bucket: "" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3AccessKeyId: "" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3Region: "bad region" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3SecretAccessKey: "" }).ok, false);
+  assert.equal(validateConnectionInput({ ...base, s3VirtualHostedStyle: "yes" }).ok, false);
+  const editBlank = validateConnectionInput({ ...base, s3SecretAccessKey: "", s3SessionToken: "" }, { id: "c-s3", kind: "s3" });
+  assert.equal(editBlank.ok, true, editBlank.errors.join("; "));
+  const editOtherKind = validateConnectionInput(
+    { ...base, s3SecretAccessKey: "" },
+    { id: "c-mysql", kind: "mysql" }
+  );
+  assert.equal(editOtherKind.ok, false);
+
+  const full = validateConnectionInput({
+    ...base,
+    s3Endpoint: "http://localhost:9000/api/v1",
+    s3Region: "ap-southeast-1",
+    s3SessionToken: "token",
+    s3VirtualHostedStyle: true,
+  });
+  assert.equal(full.ok, true, full.errors.join("; "));
 });

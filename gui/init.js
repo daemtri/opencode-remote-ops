@@ -16,7 +16,7 @@ const PANEL_ID = "remote-ops";
 const MANAGER_DIALOG_ID = "remote-ops-connections";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
 
-const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis" };
+const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
 const OP_STATUS_LABEL = {
   queued: "排队中",
   waiting_confirm: "等待确认",
@@ -56,6 +56,12 @@ module.exports = plugin.defineWindow((ctx) => {
     dbName: ctx.CreateEditor(""),
     dbUser: ctx.CreateEditor(""),
     dbPassword: ctx.CreateEditor(""),
+    s3Endpoint: ctx.CreateEditor(""),
+    s3Region: ctx.CreateEditor("us-east-1"),
+    s3Bucket: ctx.CreateEditor(""),
+    s3AccessKeyId: ctx.CreateEditor(""),
+    s3SecretAccessKey: ctx.CreateEditor(""),
+    s3SessionToken: ctx.CreateEditor(""),
   };
   const editorList = [
     ed.name,
@@ -70,6 +76,12 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.dbName,
     ed.dbUser,
     ed.dbPassword,
+    ed.s3Endpoint,
+    ed.s3Region,
+    ed.s3Bucket,
+    ed.s3AccessKeyId,
+    ed.s3SecretAccessKey,
+    ed.s3SessionToken,
   ];
   for (const editor of editorList) {
     editor.Changed.Connect(() => rev.Fire());
@@ -84,6 +96,7 @@ module.exports = plugin.defineWindow((ctx) => {
     auth: "key",
     readOnly: false,
     sshTunnel: "",
+    s3VirtualHostedStyle: false,
     error: "",
   };
   let lastReportedDir = "";
@@ -160,6 +173,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (kind === "postgres") return 5432;
     if (kind === "redis") return 6379;
     if (kind === "mysql") return 3306;
+    if (kind === "s3") return 0;
     return 22;
   }
 
@@ -232,6 +246,7 @@ module.exports = plugin.defineWindow((ctx) => {
     form.auth = conn && conn.kind === "ssh" ? (conn.auth === "password" ? "password" : "key") : "key";
     form.readOnly = conn ? conn.readOnly === true : false;
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
+    form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
     form.error = "";
 
     ed.name.SetText(conn ? conn.name || "" : "");
@@ -241,13 +256,19 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.sshKey.SetText("");
     ed.sshPassphrase.SetText("");
     ed.sshPassword.SetText("");
-    ed.dbHost.SetText(conn && conn.kind !== "ssh" ? conn.dbHost || "" : "");
-    ed.dbPort.SetText(
-      conn && conn.kind !== "ssh" ? String(conn.dbPort || defaultPortForKind(conn.kind)) : "3306"
-    );
-    ed.dbName.SetText(conn && conn.kind !== "ssh" ? conn.dbName || "" : "");
-    ed.dbUser.SetText(conn && conn.kind !== "ssh" ? conn.dbUser || "" : "");
+    const isDbConn = conn && conn.kind !== "ssh" && conn.kind !== "s3";
+    ed.dbHost.SetText(isDbConn ? conn.dbHost || "" : "");
+    ed.dbPort.SetText(isDbConn ? String(conn.dbPort || defaultPortForKind(conn.kind)) : "3306");
+    ed.dbName.SetText(isDbConn ? conn.dbName || "" : "");
+    ed.dbUser.SetText(isDbConn ? conn.dbUser || "" : "");
     ed.dbPassword.SetText("");
+    const isS3Conn = conn && conn.kind === "s3";
+    ed.s3Endpoint.SetText(isS3Conn ? conn.s3Endpoint || "" : "");
+    ed.s3Region.SetText(isS3Conn ? conn.s3Region || "us-east-1" : "us-east-1");
+    ed.s3Bucket.SetText(isS3Conn ? conn.s3Bucket || "" : "");
+    ed.s3AccessKeyId.SetText(isS3Conn ? conn.s3AccessKeyId || "" : "");
+    ed.s3SecretAccessKey.SetText("");
+    ed.s3SessionToken.SetText("");
   }
 
   function resetManager() {
@@ -306,10 +327,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function setFormKind(kind) {
     if (form.editingId) return;
-    form.kind = kind === "mysql" || kind === "postgres" || kind === "redis" ? kind : "ssh";
+    form.kind =
+      kind === "mysql" || kind === "postgres" || kind === "redis" || kind === "s3" ? kind : "ssh";
     if (form.kind === "ssh") {
       const port = ed.port.Text().trim();
       if (!port || port === "3306" || port === "5432" || port === "6379") ed.port.SetText("22");
+    } else if (form.kind === "s3") {
+      if (!ed.s3Region.Text().trim()) ed.s3Region.SetText("us-east-1");
     } else {
       ed.dbPort.SetText(String(defaultPortForKind(form.kind)));
     }
@@ -332,24 +356,38 @@ module.exports = plugin.defineWindow((ctx) => {
     const editing = form.editingId
       ? snap.connections.find((c) => c.id === form.editingId) || null
       : null;
-    const payload = {
-      name: ed.name.Text(),
-      kind: form.kind,
-      readOnly: form.readOnly === true,
-      host: ed.host.Text(),
-      port: ed.port.Text(),
-      username: ed.username.Text(),
-      auth: form.auth,
-      sshKey: ed.sshKey.Text(),
-      sshPassphrase: ed.sshPassphrase.Text(),
-      sshPassword: ed.sshPassword.Text(),
-      dbHost: ed.dbHost.Text(),
-      dbPort: ed.dbPort.Text(),
-      dbName: ed.dbName.Text(),
-      dbUser: ed.dbUser.Text(),
-      dbPassword: ed.dbPassword.Text(),
-      sshTunnel: form.sshTunnel || "",
-    };
+    const payload =
+      form.kind === "s3"
+        ? {
+            name: ed.name.Text(),
+            kind: "s3",
+            readOnly: form.readOnly === true,
+            s3Endpoint: commands.normalizeS3Endpoint(ed.s3Endpoint.Text()),
+            s3Region: String(ed.s3Region.Text()).trim() || "us-east-1",
+            s3Bucket: String(ed.s3Bucket.Text()).trim(),
+            s3AccessKeyId: String(ed.s3AccessKeyId.Text()).trim(),
+            s3SecretAccessKey: ed.s3SecretAccessKey.Text(),
+            s3SessionToken: ed.s3SessionToken.Text(),
+            s3VirtualHostedStyle: form.s3VirtualHostedStyle === true,
+          }
+        : {
+            name: ed.name.Text(),
+            kind: form.kind,
+            readOnly: form.readOnly === true,
+            host: ed.host.Text(),
+            port: ed.port.Text(),
+            username: ed.username.Text(),
+            auth: form.auth,
+            sshKey: ed.sshKey.Text(),
+            sshPassphrase: ed.sshPassphrase.Text(),
+            sshPassword: ed.sshPassword.Text(),
+            dbHost: ed.dbHost.Text(),
+            dbPort: ed.dbPort.Text(),
+            dbName: ed.dbName.Text(),
+            dbUser: ed.dbUser.Text(),
+            dbPassword: ed.dbPassword.Text(),
+            sshTunnel: form.sshTunnel || "",
+          };
     if (form.editingId) payload.id = form.editingId;
 
     const validation = commands.validateConnectionInput(payload, editing);
@@ -515,6 +553,7 @@ module.exports = plugin.defineWindow((ctx) => {
               { value: "mysql", label: "MySQL" },
               { value: "postgres", label: "PostgreSQL" },
               { value: "redis", label: "Redis" },
+              { value: "s3", label: "S3" },
             ],
             onChange: view.Handler((ev) => {
               if (ev && ev.value) setFormKind(ev.value);
@@ -654,6 +693,103 @@ module.exports = plugin.defineWindow((ctx) => {
           ])
         );
       }
+    } else if (form.kind === "s3") {
+      const savedS3 = editing && editing.kind === "s3";
+      body.push(
+        ui.col({ key: "form-s3endpoint-col", w: "full", gap: 4 }, [
+          formLabel("Endpoint"),
+          ui.field({
+            key: "form-s3endpoint",
+            editor: ed.s3Endpoint,
+            placeholder: "https://s3.example.com 或留空",
+            w: "full",
+            mono: true,
+            dir: "ltr",
+          }),
+        ])
+      );
+      body.push(
+        ui.row({ key: "form-s3-location", w: "full", gap: 8, align: "end" }, [
+          ui.col({ key: "form-s3region-col", w: 160, gap: 4 }, [
+            formLabel("Region"),
+            ui.field({
+              key: "form-s3region",
+              editor: ed.s3Region,
+              placeholder: "us-east-1",
+              w: "full",
+              mono: true,
+              dir: "ltr",
+            }),
+          ]),
+          ui.col({ key: "form-s3bucket-col", grow: 1, minW: 0, gap: 4 }, [
+            formLabel("Bucket"),
+            ui.field({
+              key: "form-s3bucket",
+              editor: ed.s3Bucket,
+              placeholder: "my-bucket",
+              w: "full",
+              mono: true,
+              dir: "ltr",
+            }),
+          ]),
+        ])
+      );
+      body.push(
+        ui.col({ key: "form-s3accesskeyid-col", w: "full", gap: 4 }, [
+          formLabel("Access Key ID"),
+          ui.field({
+            key: "form-s3accesskeyid",
+            editor: ed.s3AccessKeyId,
+            placeholder: "AKIAIOSFODNN7EXAMPLE",
+            w: "full",
+            mono: true,
+            dir: "ltr",
+          }),
+        ])
+      );
+      body.push(
+        ui.col({ key: "form-s3secretaccesskey-col", w: "full", gap: 4 }, [
+          formLabel("Secret Access Key"),
+          ui.field({
+            key: "form-s3secretaccesskey",
+            editor: ed.s3SecretAccessKey,
+            placeholder: savedS3 ? "已保存，留空保持不变" : "输入 Secret Access Key",
+            secure: true,
+            w: "full",
+            dir: "ltr",
+          }),
+        ])
+      );
+      body.push(
+        ui.col({ key: "form-s3sessiontoken-col", w: "full", gap: 4 }, [
+          formLabel("Session Token"),
+          ui.field({
+            key: "form-s3sessiontoken",
+            editor: ed.s3SessionToken,
+            placeholder: savedS3 ? "已保存，留空保持不变" : "可选，使用临时凭据时填写",
+            secure: true,
+            w: "full",
+            dir: "ltr",
+          }),
+        ])
+      );
+      body.push(
+        ui.row({ key: "form-s3virtualhostedstyle", w: "full", gap: 8, align: "center" }, [
+          ui.switch({
+            key: "form-s3virtualhostedstyle-switch",
+            checked: form.s3VirtualHostedStyle === true,
+            onChange: view.Handler((ev) => {
+              form.s3VirtualHostedStyle = !!(ev && ev.checked);
+              form.error = "";
+              rev.Fire();
+            }),
+          }),
+          ui.col({ key: "form-s3virtualhostedstyle-text", gap: 1, grow: 1, minW: 0 }, [
+            ui.text("Virtual Hosted Style", { size: 12, weight: "medium", color: "text-base" }),
+            ui.text("使用 bucket.host 形式访问", { size: 11, color: "text-weaker", wrap: true }),
+          ]),
+        ])
+      );
     } else {
       body.push(
         ui.row({ key: "form-db-address", w: "full", gap: 8, align: "end" }, [
@@ -901,7 +1037,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "conn-empty", w: "full", center: true, gap: 8, py: 24, px: 12 }, [
           ui.icon("server", { size: 22, color: "icon-weaker" }),
           ui.text("还没有连接", { size: 13, weight: "semibold", color: "text-strong" }),
-          ui.text("添加 SSH、MySQL / PostgreSQL 或 Redis 连接。", {
+          ui.text("添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接。", {
             size: 11,
             color: "text-weak",
             textAlign: "center",
@@ -1205,7 +1341,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "outline",
           size: "small",
           disabled: !snap,
-          help: "新建、编辑或删除 SSH / 数据库连接",
+          help: "新建、编辑或删除 SSH / 数据库 / S3 连接",
           onPress: view.Handler(() => {
             openManager("list");
           }),
@@ -1440,7 +1576,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.icon("terminal", { size: 22, color: "icon-weaker" }),
       ui.text("暂无远程操作", { size: 13, weight: "semibold", color: "text-strong" }),
       ui.text(
-        noConnections ? "添加一个 SSH 或数据库连接。" : "操作记录会显示在这里。",
+        noConnections ? "添加一个 SSH、数据库或 S3 连接。" : "操作记录会显示在这里。",
         { size: 11, color: "text-weaker", textAlign: "center", wrap: true, maxW: 320 }
       ),
       noConnections
@@ -1575,7 +1711,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddPanel({
     id: PANEL_ID,
     title: "远程操作",
-    description: "SSH / 数据库远程操作与审计",
+    description: "SSH / 数据库 / S3 远程操作与审计",
     icon: "server",
     order: 32,
     width: 540,
@@ -1622,6 +1758,7 @@ module.exports = plugin.defineWindow((ctx) => {
         form.auth,
         form.readOnly ? "1" : "0",
         form.sshTunnel,
+        form.s3VirtualHostedStyle ? "1" : "0",
         form.error,
       ].join("|");
       return view.Memo("remote-ops-connections-dialog", version, () => buildManagerDialog(view));
@@ -1648,8 +1785,8 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "open",
     title: "Remote Ops: 切换面板",
-    description: "SSH / 数据库远程操作与审计",
-    keywords: "remote ssh mysql postgres redis database panel",
+    description: "SSH / 数据库 / S3 远程操作与审计",
+    keywords: "remote ssh mysql postgres redis s3 database panel",
     slash: { name: "remote-ops" },
     requiresSession: true,
     run: () => {
@@ -1660,8 +1797,8 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "connections",
     title: "Remote Ops: 管理连接",
-    description: "新建、编辑或删除 SSH / 数据库连接",
-    keywords: "remote ssh mysql postgres redis database connection manage",
+    description: "新建、编辑或删除 SSH / 数据库 / S3 连接",
+    keywords: "remote ssh mysql postgres redis s3 database connection manage",
     requiresSession: true,
     run: () => {
       openManager("list");
