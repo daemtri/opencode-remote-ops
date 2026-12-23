@@ -7,7 +7,7 @@
   "author": "duanquanyong",
   "repository": {
     "type": "git",
-    "url": "https://github.com/daemtri/opencode-remote-ops.git"
+    "url": "git+https://github.com/daemtri/opencode-remote-ops.git"
   },
   "homepage": "https://github.com/daemtri/opencode-remote-ops#readme",
   "bugs": {
