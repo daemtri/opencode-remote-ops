@@ -184,7 +184,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (255 tests, 19 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (256 tests, 19 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -197,7 +197,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `255/255` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `256/256` tests passent.
 
 ```bash
 node --check src/server.js

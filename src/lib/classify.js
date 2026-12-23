@@ -4,7 +4,52 @@
 
 // ------------------------------------------------------------------ shell
 
-const SHELL_META = /[;&<>\n\r`]|\$\(|\|\|/;
+// Splits a shell pipeline at unquoted | characters and rejects other shell
+// operators/redirections. Quote-aware so literals such as grep -E 'a|b' stay
+// part of the grep arguments instead of becoming separate pipeline commands.
+function splitPipeline(text) {
+  const segments = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      cur += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < text.length) {
+        cur += text[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      cur += ch + text[++i];
+      continue;
+    }
+    if (ch === "|") {
+      if (text[i + 1] === "|") {
+        return { ok: false, reason: "command uses shell operators or redirection" };
+      }
+      segments.push(cur);
+      cur = "";
+      continue;
+    }
+    if (/[;&<>\n\r`]/.test(ch) || (ch === "$" && text[i + 1] === "(")) {
+      return { ok: false, reason: "command uses shell operators or redirection" };
+    }
+    cur += ch;
+  }
+  if (quote) {
+    return { ok: false, reason: "command has an unterminated quote" };
+  }
+  segments.push(cur);
+  return { ok: true, segments };
+}
 
 const SIMPLE_READ_ONLY = new Set([
   "ls",
@@ -320,11 +365,9 @@ function classifySegment(segment) {
 export function classifyCommand(command) {
   const text = String(command ?? "").trim();
   if (!text) return { readOnly: false, reason: "empty command" };
-  if (SHELL_META.test(text)) {
-    return { readOnly: false, reason: "command uses shell operators or redirection" };
-  }
-  const segments = text.split("|");
-  for (const segment of segments) {
+  const parsed = splitPipeline(text);
+  if (!parsed.ok) return { readOnly: false, reason: parsed.reason };
+  for (const segment of parsed.segments) {
     const verdict = classifySegment(segment);
     if (!verdict.readOnly) return verdict;
   }

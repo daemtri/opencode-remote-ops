@@ -38,6 +38,20 @@ test("writing or unknown shell commands require confirmation", () => {
   assert.equal(classifyCommand("git branch -D old").readOnly, false);
 });
 
+test("quoted pipeline separators and operators stay literal arguments", () => {
+  const cmd =
+    "journalctl -u short-admin --since '2026-12-23 12:30:00' --no-pager -o short-iso | grep -n -E 'deletePt|代理不存在|promotion/link|Error|450' | tail -60";
+  assert.equal(classifyCommand(cmd).readOnly, true);
+  assert.equal(classifyCommand("grep -E 'a|b' file").readOnly, true);
+  assert.equal(classifyCommand('grep "a|b" file').readOnly, true);
+  assert.equal(classifyCommand("grep 'a;b>c' file").readOnly, true);
+  assert.equal(classifyCommand("grep 'a|b' file; rm x").readOnly, false);
+  assert.equal(classifyCommand("grep 'a|b' file && rm x").readOnly, false);
+  assert.equal(classifyCommand("grep 'a|b' file || rm x").readOnly, false);
+  assert.equal(classifyCommand("grep 'a|b' file > out").readOnly, false);
+  assert.equal(classifyCommand("grep 'unterminated file").readOnly, false);
+});
+
 test("SQL classification separates reads from writes", () => {
   assert.equal(classifySql("SELECT * FROM users").readOnly, true);
   assert.equal(classifySql("  -- comment\n SELECT 1;").readOnly, true);
