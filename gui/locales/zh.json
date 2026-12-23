@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}}必填",
   "validation.path.tooLong": "{{label}}不能超过 4096 个字符",
   "errors.sshDriverUnavailable": "内置 SSH 驱动不可用：当前 OpenCode server 不支持 ssh2 或不是本机 server。",
-  "errors.sshProbeCancelled": "SSH 连接探测已取消"
+  "errors.sshProbeCancelled": "SSH 连接探测已取消",
+  "common.testConnection": "测试连接",
+  "form.testing": "正在测试连接…",
+  "form.testSuccess": "连接成功",
+  "errors.testSubmitFailed": "无法提交连接测试"
 }

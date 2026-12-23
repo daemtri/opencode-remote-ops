@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}}必填",
   "validation.path.tooLong": "{{label}}不能超過 4096 個字元",
   "errors.sshDriverUnavailable": "內建 SSH 驅動程式不可用：目前 OpenCode server 不支援 ssh2 或不是本機 server。",
-  "errors.sshProbeCancelled": "SSH 連線探測已取消"
+  "errors.sshProbeCancelled": "SSH 連線探測已取消",
+  "common.testConnection": "測試連線",
+  "form.testing": "正在測試連線…",
+  "form.testSuccess": "連線成功",
+  "errors.testSubmitFailed": "無法提交連線測試"
 }

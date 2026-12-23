@@ -110,7 +110,10 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3SessionToken,
   ];
   for (const editor of editorList) {
-    editor.Changed.Connect(() => rev.Fire());
+    editor.Changed.Connect(() => {
+      if (form.testId) form.testId = "";
+      rev.Fire();
+    });
   }
 
   // Local UI state. The panel only keeps filters and the expanded row; the
@@ -124,7 +127,9 @@ module.exports = plugin.defineWindow((ctx) => {
     sshTunnel: "",
     s3VirtualHostedStyle: false,
     error: "",
+    testId: "",
   };
+  let formTestSeq = 0;
   let lastReportedDir = "";
   let latestDirectory = "";
   let lastLiveState = "pending";
@@ -306,6 +311,7 @@ module.exports = plugin.defineWindow((ctx) => {
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
     form.error = "";
+    form.testId = "";
 
     ed.name.SetText(conn ? conn.name || "" : "");
     ed.host.SetText(conn && conn.kind === "ssh" ? conn.host || "" : "");
@@ -329,10 +335,17 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3SessionToken.SetText("");
   }
 
+  function clearFormTest(notifyApp) {
+    const testId = form.testId || "";
+    form.testId = "";
+    if (notifyApp && testId) send("clearConnectionTest", { testId });
+  }
+
   function resetManager() {
     manager.mode = "list";
     form.editingId = "";
     form.error = "";
+    form.testId = "";
   }
 
   function openManagerDialog() {
@@ -352,6 +365,7 @@ module.exports = plugin.defineWindow((ctx) => {
       engineNotReady();
       return;
     }
+    clearFormTest(true);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     manager.mode = mode === "form" ? "form" : "list";
     if (!isConnectionKind(manager.kind)) manager.kind = activeManagerKind(conns);
@@ -370,6 +384,7 @@ module.exports = plugin.defineWindow((ctx) => {
       engineNotReady();
       return;
     }
+    clearFormTest(true);
     const kind = conn
       ? connectionKindOf(conn)
       : activeManagerKind(Array.isArray(snap.connections) ? snap.connections : []);
@@ -381,12 +396,14 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function backToList() {
+    clearFormTest(true);
     if (isConnectionKind(form.kind)) manager.kind = form.kind;
     resetManager();
     rev.Fire();
   }
 
   function closeManager() {
+    clearFormTest(true);
     resetManager();
     rev.Fire();
     Dialog.Close();
@@ -394,6 +411,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function setFormKind(kind) {
     if (form.editingId) return;
+    clearFormTest(true);
     form.kind =
       kind === "mysql" || kind === "postgres" || kind === "redis" || kind === "s3" ? kind : "ssh";
     if (form.kind === "ssh") {
@@ -408,21 +426,7 @@ module.exports = plugin.defineWindow((ctx) => {
     rev.Fire();
   }
 
-  function submitConnectionForm() {
-    const snap = apiNow();
-    if (!snap) {
-      form.error = t("errors.engineNotReady");
-      rev.Fire();
-      return;
-    }
-    if (form.editingId && !snap.connections.some((c) => c.id === form.editingId)) {
-      form.error = t("errors.editMissing");
-      rev.Fire();
-      return;
-    }
-    const editing = form.editingId
-      ? snap.connections.find((c) => c.id === form.editingId) || null
-      : null;
+  function buildConnectionFormPayload() {
     const payload =
       form.kind === "s3"
         ? {
@@ -456,49 +460,91 @@ module.exports = plugin.defineWindow((ctx) => {
             sshTunnel: form.sshTunnel || "",
           };
     if (form.editingId) payload.id = form.editingId;
+    return payload;
+  }
 
+  function validateConnectionForm(options) {
+    const opts = options || {};
+    const snap = apiNow();
+    if (!snap) {
+      form.error = t("errors.engineNotReady");
+      rev.Fire();
+      return null;
+    }
+    if (form.editingId && !snap.connections.some((c) => c.id === form.editingId)) {
+      form.error = t("errors.editMissing");
+      rev.Fire();
+      return null;
+    }
+    const editing = form.editingId
+      ? snap.connections.find((c) => c.id === form.editingId) || null
+      : null;
+    const payload = buildConnectionFormPayload();
     const validation = commands.validateConnectionInput(payload, editing);
     if (!validation.ok) {
       form.error = validation.errors.join(t("common.listSeparator"));
       rev.Fire();
-      return;
+      return null;
     }
-    const duplicate = commands.findDuplicateConnectionName(
-      snap.connections || [],
-      payload,
-      form.editingId || ""
-    );
-    if (duplicate) {
-      form.error = t("errors.duplicateName", {
-        name: duplicate.name || duplicate.id,
-        kind: duplicate.kind,
-      });
-      rev.Fire();
-      return;
+    if (opts.checkDuplicate !== false) {
+      const duplicate = commands.findDuplicateConnectionName(
+        snap.connections || [],
+        payload,
+        form.editingId || ""
+      );
+      if (duplicate) {
+        form.error = t("errors.duplicateName", {
+          name: duplicate.name || duplicate.id,
+          kind: duplicate.kind,
+        });
+        rev.Fire();
+        return null;
+      }
     }
     if (!snap.secretsAvailable) {
       form.error = t("errors.secretsUnavailable");
       rev.Fire();
-      return;
+      return null;
     }
     if (payload.kind !== "ssh" && payload.sshTunnel) {
       const exists = snap.connections.some((c) => c.kind === "ssh" && c.id === payload.sshTunnel);
       if (!exists) {
         form.error = t("errors.tunnelMissing");
         rev.Fire();
-        return;
+        return null;
       }
     }
     form.error = "";
-    if (!send("saveConnection", payload)) {
+    return { snap, payload, editing };
+  }
+
+  function submitConnectionForm() {
+    const checked = validateConnectionForm();
+    if (!checked) return;
+    if (!send("saveConnection", checked.payload)) {
       form.error = t("errors.saveSubmitFailed");
       rev.Fire();
       return;
     }
     // Back to the list: the saved connection shows up there once the app half
     // publishes, and a failed save surfaces as a notice inside this dialog.
+    clearFormTest(false);
     if (isConnectionKind(form.kind)) manager.kind = form.kind;
     resetManager();
+    rev.Fire();
+  }
+
+  function testConnectionForm() {
+    const checked = validateConnectionForm({ checkDuplicate: false });
+    if (!checked) return;
+    const testId = "form-test-" + Date.now().toString(36) + "-" + ++formTestSeq;
+    form.testId = testId;
+    if (!send("testConnection", { testId, payload: checked.payload })) {
+      form.testId = "";
+      form.error = t("errors.testSubmitFailed");
+      rev.Fire();
+      return;
+    }
     rev.Fire();
   }
 
@@ -636,6 +682,7 @@ module.exports = plugin.defineWindow((ctx) => {
           checked: form.readOnly === true,
           onChange: view.Handler((ev) => {
             form.readOnly = !!(ev && ev.checked);
+            clearFormTest(true);
             form.error = "";
             rev.Fire();
           }),
@@ -703,6 +750,7 @@ module.exports = plugin.defineWindow((ctx) => {
             onChange: view.Handler((ev) => {
               if (!ev || !ev.value) return;
               form.auth = ev.value === "password" ? "password" : "key";
+              clearFormTest(true);
               form.error = "";
               rev.Fire();
             }),
@@ -854,6 +902,7 @@ module.exports = plugin.defineWindow((ctx) => {
             checked: form.s3VirtualHostedStyle === true,
             onChange: view.Handler((ev) => {
               form.s3VirtualHostedStyle = !!(ev && ev.checked);
+              clearFormTest(true);
               form.error = "";
               rev.Fire();
             }),
@@ -955,6 +1004,7 @@ module.exports = plugin.defineWindow((ctx) => {
             options: tunnelOptions,
             onChange: view.Handler((ev) => {
               form.sshTunnel = ev && ev.value ? ev.value : "";
+              clearFormTest(true);
               form.error = "";
               rev.Fire();
             }),
@@ -975,6 +1025,33 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
 
+    const testState =
+      form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
+        ? snap.connectionTest
+        : null;
+    if (testState) {
+      const testing = testState.status === "testing";
+      const ok = testState.status === "ok";
+      body.push(
+        ui.text(
+          testing
+            ? t("form.testing")
+            : ok
+              ? t("form.testSuccess")
+              : t("common.errorPrefix", {
+                  message: testState.message || t("errors.connectFailed"),
+                }),
+          {
+            key: "form-test-result",
+            size: 11,
+            color: testing ? "text-weak" : ok ? "status-success" : "status-danger",
+            wrap: true,
+            role: "status",
+          }
+        )
+      );
+    }
+
     return body;
   }
 
@@ -983,6 +1060,11 @@ module.exports = plugin.defineWindow((ctx) => {
       ? snap.connections.find((c) => c.id === form.editingId) || null
       : null;
     const isEdit = !!form.editingId;
+    const testState =
+      form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
+        ? snap.connectionTest
+        : null;
+    const testing = !!(testState && testState.status === "testing");
     return ui.col({ key: "remote-ops-connection-form", w: "full", gap: 0 }, [
       buildDialogHeader(
         view,
@@ -1006,6 +1088,16 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         }),
         ui.spacer(),
+        ui.button({
+          key: "dialog-test",
+          text: t("common.testConnection"),
+          variant: "outline",
+          size: "small",
+          disabled: testing,
+          onPress: view.Handler(() => {
+            testConnectionForm();
+          }),
+        }),
         ui.button({
           key: "dialog-save",
           text: t("common.save"),
@@ -1958,10 +2050,12 @@ module.exports = plugin.defineWindow((ctx) => {
         form.sshTunnel,
         form.s3VirtualHostedStyle ? "1" : "0",
         form.error,
+        form.testId,
       ].join("|");
       return view.Memo("remote-ops-connections-dialog", version, () => buildManagerDialog(view));
     },
     onDismiss: () => {
+      clearFormTest(true);
       resetManager();
       rev.Fire();
     },

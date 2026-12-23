@@ -83,6 +83,8 @@ module.exports = plugin.defineApp((ctx) => {
   let opsList = [];
   let notice = null;
   let noticeSeq = 0;
+  let connectionTest = null;
+  let activeConnectionTest = null;
   let requestSeq = 0;
   let attemptSeq = 0;
   let idCounter = 0;
@@ -416,6 +418,7 @@ module.exports = plugin.defineApp((ctx) => {
       settings: readSettings(),
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
+      connectionTest: connectionTest ? { ...connectionTest } : null,
       auditCount: readAudit().length,
       request: (kind, payload) => request(kind, payload),
     };
@@ -1221,6 +1224,367 @@ module.exports = plugin.defineApp((ctx) => {
     rt.status = "connected";
     rt.error = "";
     bump(true);
+  }
+
+  // ------------------------------------------------------ connection test
+
+  function redactTestSecrets(message, secrets) {
+    let text = redactSecrets(String(message || ""));
+    if (secrets && typeof secrets === "object") {
+      const values = [
+        secrets.sshKey,
+        secrets.sshPassphrase,
+        secrets.sshPassword,
+        secrets.dbPassword,
+        secrets.s3SecretAccessKey,
+        secrets.s3SessionToken,
+      ]
+        .filter((value) => typeof value === "string" && value.length >= 4)
+        .sort((a, b) => b.length - a.length);
+      for (const value of values) text = text.split(value).join("[REDACTED]");
+    }
+    return text;
+  }
+
+  function cancelTestProbe(testState) {
+    if (!testState || !testState.probeRequestId) return;
+    const requestId = testState.probeRequestId;
+    const kind = testState.probeKind;
+    testState.probeRequestId = "";
+    testState.probeKind = "";
+    const method =
+      kind === "redis"
+        ? "redisCancel"
+        : kind === "s3"
+          ? "s3Cancel"
+          : kind === "ssh"
+            ? "sshCancel"
+            : "dbCancel";
+    rpcCall(method, { requestId }, null).catch((e) => {
+      logWarn("[remote-ops] " + method + " test probe failed: " + errorText(e));
+    });
+  }
+
+  function stopTestTunnel(testState) {
+    if (!testState || !testState.tunnelId) return;
+    const tunnelId = testState.tunnelId;
+    testState.tunnelId = "";
+    rpcCall("sshTunnelStop", { tunnelId }, null).catch((e) => {
+      logWarn("[remote-ops] sshTunnelStop test tunnel failed: " + errorText(e));
+    });
+  }
+
+  async function loadTestSecrets(payload, prev) {
+    const kind = payload.kind;
+    const out = {
+      sshKey: "",
+      sshPassphrase: "",
+      sshPassword: "",
+      dbPassword: "",
+      s3SecretAccessKey: "",
+      s3SessionToken: "",
+    };
+    if (kind === "ssh") {
+      const auth = payload.auth === "password" ? "password" : "key";
+      if (auth === "password") {
+        out.sshPassword = String(payload.sshPassword || "");
+        if (
+          !out.sshPassword &&
+          prev &&
+          prev.kind === "ssh" &&
+          prev.auth === "password"
+        ) {
+          out.sshPassword = await readSecret(secretKey(prev.id, "sshPassword"));
+        }
+        if (!out.sshPassword) throw new Error(t("validation.sshPassword.required"));
+      } else {
+        out.sshKey = String(payload.sshKey || "");
+        if (!out.sshKey.trim() && prev && prev.kind === "ssh" && prev.auth === "key") {
+          const count = Math.max(0, Math.floor(Number(prev.sshKeyChunks) || 0));
+          const chunks = [];
+          for (let i = 0; i < count; i++) {
+            const value = await readSecret(sshKeyKey(prev.id, i));
+            if (!value) throw new Error(t("errors.keychainSshKeyIncomplete"));
+            chunks.push(value);
+          }
+          if (!chunks.length) throw new Error(t("errors.keychainSshKey"));
+          out.sshKey = secretsLib.joinSecret(chunks);
+        }
+        if (!out.sshKey.trim()) throw new Error(t("validation.key.required"));
+        out.sshPassphrase = String(payload.sshPassphrase || "");
+        if (
+          !out.sshPassphrase &&
+          prev &&
+          prev.kind === "ssh" &&
+          prev.auth === "key"
+        ) {
+          out.sshPassphrase = await readSecret(secretKey(prev.id, "sshPassphrase"));
+        }
+      }
+    } else if (kind === "s3") {
+      out.s3SecretAccessKey = String(payload.s3SecretAccessKey || "");
+      if (!out.s3SecretAccessKey.trim() && prev && prev.kind === "s3") {
+        out.s3SecretAccessKey = await readSecret(secretKey(prev.id, "s3SecretAccessKey"));
+      }
+      if (!out.s3SecretAccessKey.trim()) throw new Error(t("validation.secret.required"));
+      out.s3SessionToken = String(payload.s3SessionToken || "");
+      if (!out.s3SessionToken.trim() && prev && prev.kind === "s3") {
+        out.s3SessionToken = await readSecret(secretKey(prev.id, "s3SessionToken"));
+      }
+    } else {
+      out.dbPassword = String(payload.dbPassword || "");
+      if (!out.dbPassword && prev && prev.kind === kind) {
+        out.dbPassword = await readSecret(secretKey(prev.id, "dbPassword"));
+      }
+      if (!out.dbPassword && kind !== "redis") {
+        throw new Error(t("validation.dbPassword.required"));
+      }
+    }
+    return out;
+  }
+
+  async function testSshConnection(conn, secrets, testState) {
+    await ensureSshReady();
+    if (testState.cancelled) return;
+    const requestId = "test-" + testState.id + "-" + safeRandomId().slice(0, 8);
+    testState.probeRequestId = requestId;
+    testState.probeKind = "ssh";
+    let res;
+    try {
+      res = await rpcCall(
+        "sshProbe",
+        {
+          requestId,
+          ...sshSessionInput(conn, secrets),
+          knownHosts: await readKnownHostsText(),
+          timeoutSec: SSH_CONNECT_TIMEOUT_SEC,
+        },
+        null,
+        SSH_CONNECT_TIMEOUT_SEC + 5
+      );
+    } catch (e) {
+      throw new Error(errorText(e));
+    } finally {
+      if (testState.probeRequestId === requestId) {
+        testState.probeRequestId = "";
+        testState.probeKind = "";
+      }
+    }
+    if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+    if (testState.cancelled) return;
+    if (res && res.cancelled === true) {
+      throw new Error(t("errors.sshProbeCancelled"));
+    }
+    if (res && res.timedOut === true) {
+      throw new Error(t("errors.sshTimeout", { seconds: SSH_CONNECT_TIMEOUT_SEC }));
+    }
+    if (!res || res.ok !== true) {
+      throw new Error((res && res.error) || t("errors.connectFailed"));
+    }
+  }
+
+  async function testS3Connection(conn, secrets, testState) {
+    await ensureBuiltinDbReady(conn);
+    if (testState.cancelled) return;
+    const requestId = "test-" + testState.id + "-" + safeRandomId().slice(0, 8);
+    testState.probeRequestId = requestId;
+    testState.probeKind = "s3";
+    let res;
+    try {
+      res = await rpcCall(
+        "s3Run",
+        {
+          requestId,
+          action: "list",
+          endpoint: conn.s3Endpoint || "",
+          region: conn.s3Region || "us-east-1",
+          bucket: conn.s3Bucket || "",
+          accessKeyId: conn.s3AccessKeyId || "",
+          secretAccessKey: secrets.s3SecretAccessKey || "",
+          sessionToken: secrets.s3SessionToken || "",
+          virtualHostedStyle: conn.s3VirtualHostedStyle === true,
+          maxKeys: 1,
+          timeoutSec: DB_PROBE_TIMEOUT_SEC,
+        },
+        null,
+        DB_PROBE_TIMEOUT_SEC + 5
+      );
+    } catch (e) {
+      throw new Error(errorText(e));
+    } finally {
+      if (testState.probeRequestId === requestId) {
+        testState.probeRequestId = "";
+        testState.probeKind = "";
+      }
+    }
+    if (testState.cancelled) return;
+    if (!res || typeof res !== "object") throw new Error(t("errors.s3ProbeFailed"));
+    if (res.cancelled === true) throw new Error(t("errors.s3ProbeCancelled"));
+    if (res.timedOut === true) throw new Error(t("errors.s3ProbeTimeout"));
+    if (res.error) throw new Error(String(res.error));
+  }
+
+  async function testDbConnection(conn, secrets, testState) {
+    await ensureBuiltinDbReady(conn);
+    if (testState.cancelled) return;
+    const defaultPort = conn.kind === "postgres" ? 5432 : conn.kind === "redis" ? 6379 : 3306;
+    let host = conn.dbHost;
+    let port = Number(conn.dbPort || defaultPort);
+    if (conn.sshTunnel) {
+      const tunnelConn = readConnections().find(
+        (c) => c.id === conn.sshTunnel && c.kind === "ssh"
+      );
+      if (!tunnelConn) throw new Error(t("errors.tunnelMissing"));
+      await ensureSshReady();
+      if (testState.cancelled) return;
+      const tunnelSecrets = await loadSecrets(tunnelConn);
+      testState.secrets = { ...(testState.secrets || {}), ...tunnelSecrets };
+      if (testState.cancelled) return;
+      const requestId = "test-" + testState.id + "-" + safeRandomId().slice(0, 8);
+      testState.probeRequestId = requestId;
+      testState.probeKind = "ssh";
+      let res;
+      try {
+        res = await rpcCall(
+          "sshTunnelStart",
+          {
+            requestId,
+            ...sshSessionInput(tunnelConn, tunnelSecrets),
+            knownHosts: await readKnownHostsText(),
+            targetHost: conn.dbHost,
+            targetPort: Number(conn.dbPort || defaultPort),
+            timeoutSec: 15,
+          },
+          null,
+          20
+        );
+      } catch (e) {
+        throw new Error(errorText(e));
+      } finally {
+        if (testState.probeRequestId === requestId) {
+          testState.probeRequestId = "";
+          testState.probeKind = "";
+        }
+      }
+      if (res && res.hostKeyLine) await persistKnownHostsLine(res.hostKeyLine);
+      if (testState.cancelled) {
+        if (res && res.tunnelId) {
+          rpcCall("sshTunnelStop", { tunnelId: res.tunnelId }, null).catch(() => {});
+        }
+        return;
+      }
+      if (!res || res.ok !== true) {
+        throw new Error((res && res.error) || t("errors.connectFailed"));
+      }
+      const localPort = Number(res.port) || 0;
+      if (!localPort) {
+        if (res.tunnelId) {
+          rpcCall("sshTunnelStop", { tunnelId: res.tunnelId }, null).catch(() => {});
+        }
+        throw new Error(t("errors.localPortFailed"));
+      }
+      testState.tunnelId = res.tunnelId;
+      host = "127.0.0.1";
+      port = localPort;
+    }
+
+    const isRedis = conn.kind === "redis";
+    const deadline = System.Now() + (conn.sshTunnel ? TUNNEL_PROBE_DEADLINE_MS : 0);
+    let lastFailure = "";
+    let firstProbe = true;
+    while (!testState.cancelled) {
+      const remainingMs = deadline - System.Now();
+      if (!firstProbe && (!conn.sshTunnel || remainingMs <= 0)) break;
+      firstProbe = false;
+      const probeTimeoutSec = conn.sshTunnel
+        ? Math.max(1, Math.min(DB_PROBE_TIMEOUT_SEC, Math.ceil(Math.max(remainingMs, 1000) / 1000)))
+        : Math.min(DB_PROBE_TIMEOUT_SEC, 5);
+      const requestId = "test-" + testState.id + "-" + safeRandomId().slice(0, 8);
+      testState.probeRequestId = requestId;
+      testState.probeKind = isRedis ? "redis" : "db";
+      let res;
+      try {
+        res = await rpcCall(
+          isRedis ? "redisRun" : "dbRun",
+          isRedis
+            ? {
+                requestId,
+                host,
+                port: Number(port),
+                username: conn.dbUser || "",
+                password: secrets.dbPassword || "",
+                database: conn.dbName || "0",
+                args: ["PING"],
+                timeoutSec: probeTimeoutSec,
+              }
+            : {
+                requestId,
+                kind: conn.kind,
+                host,
+                port: Number(port),
+                username: conn.dbUser,
+                password: secrets.dbPassword || "",
+                database: conn.dbName,
+                sql: "SELECT 1",
+                timeoutSec: probeTimeoutSec,
+              },
+          null,
+          probeTimeoutSec + 5
+        );
+      } catch (e) {
+        throw new Error(errorText(e));
+      } finally {
+        if (testState.probeRequestId === requestId) {
+          testState.probeRequestId = "";
+          testState.probeKind = "";
+        }
+      }
+      if (testState.cancelled) return;
+      if (!res || typeof res !== "object") {
+        lastFailure = isRedis ? t("errors.redisProbeFailed") : t("errors.dbProbeFailed");
+      } else if (res.cancelled === true) {
+        throw new Error(
+          isRedis ? t("errors.redisProbeCancelled") : t("errors.dbProbeCancelled")
+        );
+      } else if (res.timedOut === true) {
+        lastFailure = isRedis ? t("errors.redisProbeTimeout") : t("errors.dbProbeTimeout");
+      } else if (res.error) {
+        lastFailure = String(res.error);
+      } else {
+        return;
+      }
+      if (!conn.sshTunnel) break;
+      if (System.Now() >= deadline) break;
+      await task.wait(0.3);
+    }
+    if (testState.cancelled) return;
+    throw new Error(
+      lastFailure ||
+        (isRedis ? t("errors.cannotConnectRedis") : t("errors.cannotConnectDb"))
+    );
+  }
+
+  async function runConnectionTest(payload, prev, testState) {
+    await knownHostsReady;
+    if (knownHostsError) throw new Error(knownHostsError);
+    if (testState.cancelled) return;
+    const secrets = await loadTestSecrets(payload, prev);
+    testState.secrets = { ...(testState.secrets || {}), ...secrets };
+    if (testState.cancelled) return;
+    const chunkCount =
+      payload.kind === "ssh" && payload.auth !== "password"
+        ? secrets.sshKey.trim()
+          ? secretsLib.chunkSecret(secrets.sshKey).length
+          : Math.max(0, Number(prev && prev.sshKeyChunks) || 0)
+        : 0;
+    const conn = buildConnectionMeta(payload, prev ? prev.id : "test-connection", chunkCount);
+    if (conn.kind === "ssh") {
+      await testSshConnection(conn, secrets, testState);
+    } else if (conn.kind === "s3") {
+      await testS3Connection(conn, secrets, testState);
+    } else {
+      await testDbConnection(conn, secrets, testState);
+    }
   }
 
   // ------------------------------------------------------------ operations
@@ -2625,6 +2989,110 @@ module.exports = plugin.defineApp((ctx) => {
 
   // -------------------------------------------------------------- requests
 
+  function handleTestConnection(payload) {
+    const testId = String((payload && payload.testId) || "");
+    const testPayload =
+      payload && payload.payload && typeof payload.payload === "object" ? payload.payload : {};
+    if (!testId) return;
+    if (activeConnectionTest) {
+      const previous = activeConnectionTest;
+      activeConnectionTest = null;
+      previous.cancel();
+    }
+    const fail = (message) => {
+      connectionTest = {
+        id: testId,
+        status: "error",
+        message: redactSecrets(String(message || t("errors.connectFailed"))).slice(0, 600),
+      };
+      bump(true);
+    };
+    const existingId = testPayload.id ? String(testPayload.id) : "";
+    const prev = existingId ? readConnections().find((c) => c.id === existingId) || null : null;
+    if (existingId && !prev) {
+      fail(t("errors.editMissingApp"));
+      return;
+    }
+    if (prev && testPayload.kind !== prev.kind) {
+      fail(t("errors.kindImmutable"));
+      return;
+    }
+    const validation = commands.validateConnectionInput(testPayload, prev);
+    if (!validation.ok) {
+      fail(
+        t("errors.invalidConnection", {
+          errors: validation.errors.join(t("common.listSeparator")),
+        })
+      );
+      return;
+    }
+    if (!secretsAvailable()) {
+      fail(t("errors.keychainRetry"));
+      return;
+    }
+    if (testPayload.kind !== "ssh" && testPayload.kind !== "s3") {
+      const tunnelId = String(testPayload.sshTunnel || "").trim();
+      if (tunnelId) {
+        const tunnelConn = readConnections().find((c) => c.id === tunnelId);
+        if (!tunnelConn || tunnelConn.kind !== "ssh") {
+          fail(t("errors.tunnelMissing"));
+          return;
+        }
+      }
+    }
+    const testState = {
+      id: testId,
+      cancelled: false,
+      probeRequestId: "",
+      probeKind: "",
+      tunnelId: "",
+      secrets: null,
+      cancel() {
+        if (this.cancelled) return;
+        this.cancelled = true;
+        cancelTestProbe(this);
+        stopTestTunnel(this);
+      },
+    };
+    connectionTest = { id: testId, status: "testing", message: "" };
+    activeConnectionTest = testState;
+    bump(true);
+    task.spawn(async () => {
+      try {
+        await runConnectionTest(testPayload, prev, testState);
+        if (!testState.cancelled && connectionTest && connectionTest.id === testId) {
+          connectionTest = { id: testId, status: "ok", message: t("form.testSuccess") };
+        }
+      } catch (e) {
+        if (!testState.cancelled && connectionTest && connectionTest.id === testId) {
+          connectionTest = {
+            id: testId,
+            status: "error",
+            message: redactTestSecrets(errorText(e), testState.secrets).slice(0, 600),
+          };
+        }
+      } finally {
+        stopTestTunnel(testState);
+        testState.secrets = null;
+        if (activeConnectionTest === testState) activeConnectionTest = null;
+        bump(true);
+      }
+    });
+  }
+
+  function handleClearConnectionTest(payload) {
+    const testId = String((payload && payload.testId) || "");
+    if (activeConnectionTest && (!testId || activeConnectionTest.id === testId)) {
+      const active = activeConnectionTest;
+      activeConnectionTest = null;
+      active.cancel();
+    }
+    if (connectionTest && (!testId || connectionTest.id === testId)) {
+      connectionTest = null;
+      bump(true);
+    }
+  }
+
   function handleSaveConnection(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
     const existingId = p.id ? String(p.id) : "";
@@ -2738,6 +3206,8 @@ module.exports = plugin.defineApp((ctx) => {
     try {
       const p = payload && typeof payload === "object" ? payload : {};
       if (kind === "saveConnection") handleSaveConnection(p);
+      else if (kind === "testConnection") handleTestConnection(p);
+      else if (kind === "clearConnectionTest") handleClearConnectionTest(p);
       else if (kind === "deleteConnection") handleDeleteConnection(p);
       else if (kind === "connect") {
         if (p.id) connectConnection(String(p.id));
@@ -2903,6 +3373,12 @@ module.exports = plugin.defineApp((ctx) => {
   // --------------------------------------------------------------- cleanup
 
   function cleanupAll() {
+    if (activeConnectionTest) {
+      const active = activeConnectionTest;
+      activeConnectionTest = null;
+      active.cancel();
+    }
+    connectionTest = null;
     for (const job of jobs.values()) {
       job.cancelRequested = true;
       job.cancelReason = t("errors.pluginUnloaded");

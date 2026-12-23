@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}} ist erforderlich",
   "validation.path.tooLong": "{{label}} darf höchstens 4096 Zeichen enthalten",
   "errors.sshDriverUnavailable": "Integrierter SSH-Treiber nicht verfügbar: Dieser OpenCode-Server unterstützt ssh2 nicht oder ist kein lokaler Server.",
-  "errors.sshProbeCancelled": "SSH-Verbindungsprüfung abgebrochen"
+  "errors.sshProbeCancelled": "SSH-Verbindungsprüfung abgebrochen",
+  "common.testConnection": "Verbindung testen",
+  "form.testing": "Verbindung wird getestet…",
+  "form.testSuccess": "Verbindung erfolgreich",
+  "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden"
 }

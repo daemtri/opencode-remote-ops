@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}} est obligatoire",
   "validation.path.tooLong": "{{label}} ne doit pas dépasser 4096 caractères",
   "errors.sshDriverUnavailable": "Pilote SSH intégré indisponible : ce serveur OpenCode ne prend pas en charge ssh2 ou n'est pas un serveur local.",
-  "errors.sshProbeCancelled": "Test de connexion SSH annulé"
+  "errors.sshProbeCancelled": "Test de connexion SSH annulé",
+  "common.testConnection": "Tester la connexion",
+  "form.testing": "Test de la connexion…",
+  "form.testSuccess": "Connexion réussie",
+  "errors.testSubmitFailed": "Impossible de démarrer le test de connexion"
 }

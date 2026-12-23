@@ -704,6 +704,98 @@ test("connection form inside the manager creates, validates and edits connection
   }
 });
 
+test("connection form test button sends current payload and shows testing, success and error states", async () => {
+  const host = startWindow({ connections: [sshConnection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+
+    // Empty required fields are rejected locally without sending a test request.
+    findByKey(dialogTree, "dialog-test").props.onPress({ kind: "press" });
+    assert.equal(host.requests.filter((r) => r.kind === "testConnection").length, 0);
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByKey(dialogTree, "form-error"));
+
+    const fields = allNodes(dialogTree).filter((node) => node.type === "field");
+    const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+    editorFor("form-name").SetText("probe-ssh");
+    editorFor("form-host").SetText("10.0.0.9");
+    editorFor("form-username").SetText("root");
+    editorFor("form-sshkey").SetText(
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+    );
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "dialog-test").props.text, "测试连接");
+    assert.equal(findByKey(dialogTree, "dialog-test").props.disabled, false);
+    findByKey(dialogTree, "dialog-test").props.onPress({ kind: "press" });
+    const tests = host.requests.filter((r) => r.kind === "testConnection");
+    assert.equal(tests.length, 1);
+    const testId = tests[0].payload.testId;
+    assert.ok(testId);
+    assert.equal(tests[0].payload.payload.name, "probe-ssh");
+    assert.equal(tests[0].payload.payload.host, "10.0.0.9");
+    assert.equal(tests[0].payload.payload.username, "root");
+    assert.match(tests[0].payload.payload.sshKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(host.requests.some((r) => r.kind === "saveConnection"), false);
+
+    host.setSnapshot({
+      ...makeSnapshot(host, { connections: [sshConnection] }),
+      connectionTest: { id: testId, status: "testing", message: "" },
+    });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "dialog-test").props.disabled, true);
+    assert.ok(findByText(dialogTree, "正在测试连接"));
+
+    host.setSnapshot({
+      ...makeSnapshot(host, { connections: [sshConnection] }),
+      connectionTest: { id: testId, status: "ok", message: "连接成功" },
+    });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "dialog-test").props.disabled, false);
+    assert.ok(findByText(dialogTree, "连接成功"));
+
+    // Back to list clears the test state in the app half.
+    findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.ok(
+      host.requests.some((r) => r.kind === "clearConnectionTest" && r.payload.testId === testId)
+    );
+
+    // Editing sends the saved id with blank secrets; the app half reuses stored credentials.
+    findByKey(dialogTree, "c1-edit").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-test").props.onPress({ kind: "press" });
+    const editTests = host.requests.filter((r) => r.kind === "testConnection");
+    assert.equal(editTests.length, 2);
+    assert.equal(editTests[1].payload.payload.id, "c1");
+    assert.equal(editTests[1].payload.payload.sshKey, "");
+    const editTestId = editTests[1].payload.testId;
+
+    host.setSnapshot({
+      ...makeSnapshot(host, { connections: [sshConnection] }),
+      connectionTest: { id: editTestId, status: "error", message: "认证失败" },
+    });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByKey(dialogTree, "form-test-result"));
+    assert.ok(findByText(dialogTree, "认证失败"));
+
+    // Editing a field hides the stale test result.
+    const editFields = allNodes(dialogTree).filter((node) => node.type === "field");
+    editFields
+      .find((f) => f.props.key === "form-host")
+      .props.editor.SetText("10.0.0.10");
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-test-result"), null);
+    assert.equal(findByText(dialogTree, "认证失败"), null);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("connection form rejects same-kind duplicate names and allows other kinds", async () => {
   const host = startWindow({ connections: [sshConnection, dbConnection] });
   try {

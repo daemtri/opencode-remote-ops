@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}}は必須です",
   "validation.path.tooLong": "{{label}}は 4096 文字以内である必要があります",
   "errors.sshDriverUnavailable": "内蔵 SSH ドライバーが利用できません：この OpenCode server は ssh2 をサポートしていないか、ローカル server ではありません。",
-  "errors.sshProbeCancelled": "SSH 接続プローブがキャンセルされました"
+  "errors.sshProbeCancelled": "SSH 接続プローブがキャンセルされました",
+  "common.testConnection": "接続テスト",
+  "form.testing": "接続をテストしています…",
+  "form.testSuccess": "接続に成功しました",
+  "errors.testSubmitFailed": "接続テストを開始できませんでした"
 }

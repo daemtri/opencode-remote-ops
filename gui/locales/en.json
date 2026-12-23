@@ -254,5 +254,9 @@
   "validation.path.required": "{{label}} is required",
   "validation.path.tooLong": "{{label}} must be at most 4096 characters",
   "errors.sshDriverUnavailable": "Built-in SSH driver unavailable: this OpenCode server does not support ssh2 or is not a local server.",
-  "errors.sshProbeCancelled": "SSH connection probe cancelled"
+  "errors.sshProbeCancelled": "SSH connection probe cancelled",
+  "common.testConnection": "Test connection",
+  "form.testing": "Testing connection...",
+  "form.testSuccess": "Connection successful",
+  "errors.testSubmitFailed": "Failed to start the connection test"
 }

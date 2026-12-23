@@ -3835,6 +3835,273 @@ test("relative SSH transfer paths require a workspace and SSH driver availabilit
   }
 });
 
+test("testConnection probes current form values, reuses saved secrets and redacts failures", async () => {
+  const host = start();
+  try {
+    await waitFor(() => host.latest);
+    host.latest.request("testConnection", {
+      testId: "test-ssh-new",
+      payload: sshPayload(host, { name: "probe-only", host: "10.0.0.9", port: "2222" }),
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-ssh-new" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    assert.equal(host.latest.connectionTest.message, "连接成功");
+    assert.equal(host.latest.connections.length, 0);
+    assert.equal(host.storeValues.connections.length, 0);
+    const probe = host.rpc.calls.find((c) => c.method === "sshProbe");
+    assert.ok(probe);
+    assert.equal(probe.input.host, "10.0.0.9");
+    assert.equal(probe.input.port, 2222);
+    assert.equal(probe.input.username, "deploy");
+    assert.match(probe.input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(probe.input.timeoutSec, 15);
+
+    host.latest.request(
+      "saveConnection",
+      sshPayload(host, { name: "saved", auth: "password", sshKey: "", sshPassword: "saved-pw" })
+    );
+    await waitFor(() => host.latest.connections.length === 1);
+    const saved = host.latest.connections[0];
+    const probesBefore = host.rpc.calls.filter((c) => c.method === "sshProbe").length;
+    host.latest.request("testConnection", {
+      testId: "test-ssh-edit",
+      payload: {
+        ...sshPayload(host, { name: "saved", auth: "password", sshKey: "", sshPassword: "" }),
+        id: saved.id,
+      },
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-ssh-edit" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    const probes = host.rpc.calls.filter((c) => c.method === "sshProbe");
+    assert.equal(probes.length, probesBefore + 1);
+    assert.equal(probes[probes.length - 1].input.password, "saved-pw");
+    assert.equal(probes[probes.length - 1].input.privateKey, "");
+    assert.equal(host.latest.connections[0].status, "disconnected");
+    assert.equal(Object.prototype.hasOwnProperty.call(host.latest.connections[0], "password"), false);
+
+    host.rpc.sshProbeHandler = () => ({
+      ok: false,
+      error: "auth rejected supersecret",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.latest.request("testConnection", {
+      testId: "test-ssh-fail",
+      payload: sshPayload(host, {
+        name: "bad",
+        auth: "password",
+        sshKey: "",
+        sshPassword: "supersecret",
+      }),
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-ssh-fail" &&
+        host.latest.connectionTest.status === "error"
+    );
+    assert.match(host.latest.connectionTest.message, /\[REDACTED\]/);
+    assert.equal(host.latest.connectionTest.message.includes("supersecret"), false);
+
+    const probesNow = host.rpc.calls.filter((c) => c.method === "sshProbe").length;
+    host.latest.request("testConnection", {
+      testId: "test-invalid",
+      payload: { name: "", kind: "ssh" },
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-invalid" &&
+        host.latest.connectionTest.status === "error"
+    );
+    assert.match(host.latest.connectionTest.message, /连接信息有误/);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshProbe").length, probesNow);
+    assert.equal(host.latest.connections.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("testConnection probes S3 and tunneled databases with temporary tunnels cleaned up", async () => {
+  const host = start({
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      redis: true,
+      s3: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.redisRunHandler = () => ({
+      resultText: '"PONG"',
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.s3RunHandler = () => ({
+      resultText: "ok",
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.latest.request("saveConnection", sshPayload(host, { name: "bastion" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const bastion = host.latest.connections[0];
+
+    host.latest.request("testConnection", {
+      testId: "test-mysql",
+      payload: {
+        name: "db-probe",
+        kind: "mysql",
+        readOnly: false,
+        dbHost: "db.internal",
+        dbPort: "3306",
+        dbName: "app",
+        dbUser: "app",
+        dbPassword: "dbpw",
+        sshTunnel: bastion.id,
+      },
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-mysql" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    const tunnelStart = host.rpc.calls.find((c) => c.method === "sshTunnelStart");
+    assert.ok(tunnelStart);
+    assert.equal(tunnelStart.input.targetHost, "db.internal");
+    assert.equal(tunnelStart.input.targetPort, 3306);
+    assert.equal(tunnelStart.input.username, "deploy");
+    assert.match(tunnelStart.input.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    const dbCall = host.rpc.calls.find((c) => c.method === "dbRun");
+    assert.ok(dbCall);
+    assert.equal(dbCall.input.host, "127.0.0.1");
+    assert.equal(dbCall.input.port, 40001);
+    assert.equal(dbCall.input.sql, "SELECT 1");
+    assert.equal(dbCall.input.password, "dbpw");
+    const tunnelStop = host.rpc.calls.find((c) => c.method === "sshTunnelStop");
+    assert.ok(tunnelStop);
+    assert.equal(tunnelStop.input.tunnelId, "tunnel-1");
+    assert.equal(host.latest.connections.length, 1);
+
+    host.latest.request("testConnection", {
+      testId: "test-redis",
+      payload: {
+        name: "cache-probe",
+        kind: "redis",
+        readOnly: false,
+        dbHost: "redis.internal",
+        dbPort: "6379",
+        dbName: "2",
+        dbUser: "",
+        dbPassword: "",
+        sshTunnel: bastion.id,
+      },
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-redis" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    const redisCall = host.rpc.calls.find((c) => c.method === "redisRun");
+    assert.ok(redisCall);
+    assert.deepEqual(redisCall.input.args, ["PING"]);
+    assert.equal(redisCall.input.host, "127.0.0.1");
+    assert.equal(redisCall.input.port, 40002);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "sshTunnelStop").length, 2);
+
+    host.latest.request("testConnection", {
+      testId: "test-s3",
+      payload: {
+        name: "bucket-probe",
+        kind: "s3",
+        readOnly: false,
+        s3Endpoint: "https://s3.example.com",
+        s3Region: "us-east-1",
+        s3Bucket: "bucket",
+        s3AccessKeyId: "AKIA",
+        s3SecretAccessKey: "s3-secret",
+        s3SessionToken: "",
+        s3VirtualHostedStyle: false,
+      },
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-s3" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    const s3Call = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.bucket === "bucket"
+    );
+    assert.ok(s3Call);
+    assert.equal(s3Call.input.action, "list");
+    assert.equal(s3Call.input.maxKeys, 1);
+    assert.equal(s3Call.input.secretAccessKey, "s3-secret");
+    assert.equal(host.latest.connections.length, 1);
+
+    let resolveProbe = null;
+    host.rpc.sshProbeHandler = () =>
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      });
+    host.rpc.sshCancelHandler = () => {
+      if (resolveProbe) {
+        const finish = resolveProbe;
+        resolveProbe = null;
+        finish({ ok: false, error: "", cancelled: true, timedOut: false, hostKeyLine: "" });
+      }
+      return { ok: true };
+    };
+    host.latest.request("testConnection", {
+      testId: "test-cancel",
+      payload: sshPayload(host, {
+        name: "cancel-probe",
+        host: "10.0.0.8",
+        auth: "password",
+        sshKey: "",
+        sshPassword: "pw-cancel",
+      }),
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-cancel" &&
+        host.latest.connectionTest.status === "testing"
+    );
+    await waitFor(() => resolveProbe !== null);
+    host.latest.request("clearConnectionTest", { testId: "test-cancel" });
+    await waitFor(() => host.rpc.calls.some((c) => c.method === "sshCancel"));
+    assert.equal(host.latest.connectionTest, null);
+    assert.equal(host.latest.connections.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("app half user-facing errors follow the OpenCode interface language", async () => {
   const host = start({ locale: "zh" });
   try {
