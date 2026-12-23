@@ -541,6 +541,135 @@ test("read returns text ranges, empty reads and offset-past-end reads", async ()
   });
 });
 
+test("read trims incomplete trailing UTF-8 characters at truncated boundaries instead of returning hex", async () => {
+  const objects = {
+    cjk: "a你b好c",
+    emoji: "x😀y",
+    invalid: new Uint8Array([0x61, 0xff, 0x62]),
+  };
+  const fake = makeFakeS3Client({ objects });
+  const driver = createS3Driver({ clientFactory: () => fake });
+
+  const cutInsideYou = await driver.runAction({
+    ...BASE,
+    action: "read",
+    key: "cjk",
+    offset: 0,
+    maxBytes: 2,
+  });
+  assert.deepEqual(cutInsideYou.result, {
+    key: "cjk",
+    offset: 0,
+    bytesRead: 1,
+    binary: false,
+    text: "a",
+    truncated: true,
+  });
+  assert.equal(cutInsideYou.truncated, true);
+
+  const cutInsideYouAgain = await driver.runAction({
+    ...BASE,
+    requestId: "cjk-3",
+    action: "read",
+    key: "cjk",
+    offset: 0,
+    maxBytes: 3,
+  });
+  assert.deepEqual(cutInsideYouAgain.result, {
+    key: "cjk",
+    offset: 0,
+    bytesRead: 1,
+    binary: false,
+    text: "a",
+    truncated: true,
+  });
+
+  const cutCompleteChar = await driver.runAction({
+    ...BASE,
+    requestId: "cjk-4",
+    action: "read",
+    key: "cjk",
+    offset: 0,
+    maxBytes: 4,
+  });
+  assert.deepEqual(cutCompleteChar.result, {
+    key: "cjk",
+    offset: 0,
+    bytesRead: 4,
+    binary: false,
+    text: "a你",
+    truncated: true,
+  });
+
+  const cutInsideHao = await driver.runAction({
+    ...BASE,
+    requestId: "cjk-6",
+    action: "read",
+    key: "cjk",
+    offset: 0,
+    maxBytes: 6,
+  });
+  assert.deepEqual(cutInsideHao.result, {
+    key: "cjk",
+    offset: 0,
+    bytesRead: 5,
+    binary: false,
+    text: "a你b",
+    truncated: true,
+  });
+
+  const cutInsideEmoji2 = await driver.runAction({
+    ...BASE,
+    requestId: "emoji-2",
+    action: "read",
+    key: "emoji",
+    offset: 0,
+    maxBytes: 3,
+  });
+  assert.deepEqual(cutInsideEmoji2.result, {
+    key: "emoji",
+    offset: 0,
+    bytesRead: 1,
+    binary: false,
+    text: "x",
+    truncated: true,
+  });
+
+  const cutInsideEmoji3 = await driver.runAction({
+    ...BASE,
+    requestId: "emoji-3",
+    action: "read",
+    key: "emoji",
+    offset: 0,
+    maxBytes: 4,
+  });
+  assert.deepEqual(cutInsideEmoji3.result, {
+    key: "emoji",
+    offset: 0,
+    bytesRead: 1,
+    binary: false,
+    text: "x",
+    truncated: true,
+  });
+
+  const stillBinary = await driver.runAction({
+    ...BASE,
+    requestId: "invalid",
+    action: "read",
+    key: "invalid",
+    offset: 0,
+    maxBytes: 2,
+  });
+  assert.deepEqual(stillBinary.result, {
+    key: "invalid",
+    offset: 0,
+    bytesRead: 2,
+    binary: true,
+    hex: "0x61ff",
+    truncated: true,
+  });
+});
+
 test("read handles binary objects with hex preview, truncation and 256-byte preview limit", async () => {
   const large = new Uint8Array(1025);
   large.set([0x00, 0x01, 0xff, 0xfe]);

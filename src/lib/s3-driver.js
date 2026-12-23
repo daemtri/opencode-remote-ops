@@ -314,6 +314,35 @@ function normalizeSize(value) {
   return Number.isFinite(size) && size >= 0 ? size : 0;
 }
 
+function decodeUtf8(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+// Returns the length of a trailing incomplete UTF-8 sequence (lead byte plus
+// partial continuation bytes) when `bytes` ends inside a multi-byte character.
+function trailingIncompleteUtf8Length(bytes) {
+  if (!bytes.length) return 0;
+  let continuations = 0;
+  let index = bytes.length - 1;
+  while (index >= 0 && continuations < 3 && bytes[index] >= 0x80 && bytes[index] <= 0xbf) {
+    continuations += 1;
+    index -= 1;
+  }
+  if (index < 0) return 0;
+  const lead = bytes[index];
+  let expected = 0;
+  if (lead >= 0xc2 && lead <= 0xdf) expected = 2;
+  else if (lead >= 0xe0 && lead <= 0xef) expected = 3;
+  else if (lead >= 0xf0 && lead <= 0xf4) expected = 4;
+  if (!expected) return 0;
+  const available = continuations + 1;
+  return available < expected ? available : 0;
+}
+
 async function executeAction(client, action, params) {
   if (action === "list") {
     const options = { maxKeys: params.maxKeys };
@@ -354,18 +383,24 @@ async function executeAction(client, action, params) {
     const raw = toUint8Array(await sliced.bytes());
     const retained = raw.length > params.maxBytes ? raw.slice(0, params.maxBytes) : raw;
     const moreBytes = raw.length > params.maxBytes;
-    let text = "";
-    let binary = false;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(retained);
-    } catch {
-      binary = true;
+    let bytesRead = retained.length;
+    let text = decodeUtf8(retained);
+    if (text === null && moreBytes) {
+      const trim = trailingIncompleteUtf8Length(retained);
+      if (trim > 0) {
+        const candidate = retained.slice(0, retained.length - trim);
+        const decoded = decodeUtf8(candidate);
+        if (decoded !== null) {
+          text = decoded;
+          bytesRead = candidate.length;
+        }
+      }
     }
-    if (!binary) {
+    if (text !== null) {
       return {
         key: params.key,
         offset: params.offset,
-        bytesRead: retained.length,
+        bytesRead,
         binary: false,
         text,
         truncated: moreBytes,
