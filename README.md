@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，支持只读连接和自动连接。
+- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，按协议 Tab 分组显示（含连接数），支持只读连接和自动连接。
 - **AI 工具集成**：提供 SSH 执行、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 11 个工具。
 - **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
@@ -151,7 +151,7 @@ gui/
   app.js                app 半边：连接/隧道/Askpass/凭据/审计/RPC 轮询/内置驱动
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse）
-test/                   单元测试与宿主模拟测试（230 个测试，17 个文件）
+test/                   单元测试与宿主模拟测试（233 个测试，17 个文件）
 docs/                   设计规格与实现计划
 ```
 
@@ -163,7 +163,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、宿主模拟执行/确认/取消/审计等。当前 `230/230` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、宿主模拟执行/确认/取消/审计等。当前 `233/233` 测试通过。
 
 ```bash
 node --check src/server.js

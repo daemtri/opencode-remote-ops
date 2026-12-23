@@ -556,10 +556,7 @@ test("connection manager dialog lists connections and keeps edit/delete out of t
     assert.ok(findByText(dialogTree, "deploy@10.0.0.5:22"));
     assert.ok(findByText(dialogTree, "未连接"));
     assert.equal(findByText(dialogTree, "AI 操作时自动连接"), null);
-    assert.ok(findByText(dialogTree, "app-db"));
-    assert.ok(findByText(dialogTree, "已连接"));
-    assert.equal(findByText(dialogTree, "可供 AI 操作"), null);
-    assert.ok(findByKey(dialogTree, "c2-readonly"));
+    assert.equal(findByText(dialogTree, "app-db"), null);
     assert.ok(findByText(dialogTree, "2 个连接"));
 
     // edit / delete live in the dialog, and there is still no connect button
@@ -575,7 +572,16 @@ test("connection manager dialog lists connections and keeps edit/delete out of t
     assert.ok(host.confirmCalls.some((c) => /删除连接/.test(c.title)));
     assert.ok(host.requests.some((r) => r.kind === "deleteConnection" && r.payload.id === "c1"));
 
-    // a refused delete sends nothing
+    // switch to the MySQL tab: its row shows readonly, and a refused delete sends nothing
+    findByKey(dialogTree, "manager-tab-mysql").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "app-db"));
+    assert.ok(findByText(dialogTree, "已连接"));
+    assert.equal(findByText(dialogTree, "可供 AI 操作"), null);
+    assert.ok(findByKey(dialogTree, "c2-readonly"));
+    assert.ok(findByKey(dialogTree, "c2-edit"));
+    assert.ok(findByKey(dialogTree, "c2-delete"));
+    assert.equal(findByText(dialogTree, "prod-web"), null);
     const before = host.requests.filter((r) => r.kind === "deleteConnection").length;
     host.confirmQueue.push(false);
     findByKey(dialogTree, "c2-delete").props.onPress({ kind: "press" });
@@ -586,10 +592,11 @@ test("connection manager dialog lists connections and keeps edit/delete out of t
     findByKey(dialogTree, "manager-close").props.onPress({ kind: "press" });
     assert.equal(host.dialogCloses, 1);
 
-    // no connections: the dialog shows its own empty state with a create action
+    // no connections: the dialog shows its own empty state with a create action, no tabs
     host.setSnapshot(makeSnapshot(host, { connections: [] }));
     dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "还没有连接"));
+    assert.equal(findByKey(dialogTree, "manager-tabs"), null);
     assert.ok(findByKey(dialogTree, "conn-empty-new"));
   } finally {
     cleanupWindow(host);
@@ -1115,13 +1122,17 @@ test("Redis connection form exposes optional auth and database index fields", as
     const tree = host.panel.render(view, panelProps);
     findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
     let dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-tab-redis").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-redis").props.text, "Redis (1)");
+    assert.equal(findByKey(dialogTree, "c3-kind"), null);
     assert.ok(findByText(dialogTree, "cache"));
-    assert.equal(findByKey(dialogTree, "c3-kind").props.text, "Redis");
     assert.ok(findByText(dialogTree, "acl@redis.local:6379/2"));
 
     findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     const kindSelect = findByKey(dialogTree, "form-kind");
+    assert.equal(kindSelect.props.value, "redis");
     assert.deepEqual(
       kindSelect.props.options.map((o) => ({ value: o.value, label: o.label })),
       [
@@ -1215,13 +1226,17 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     const tree = host.panel.render(view, panelProps);
     findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
     let dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-tab-s3").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-s3").props.text, "S3 (1)");
+    assert.equal(findByKey(dialogTree, "c4-kind"), null);
     assert.ok(findByText(dialogTree, "assets"));
-    assert.equal(findByKey(dialogTree, "c4-kind").props.text, "S3");
     assert.ok(findByText(dialogTree, "my-bucket @ https://s3.example.com"));
 
     findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     const kindSelect = findByKey(dialogTree, "form-kind");
+    assert.equal(kindSelect.props.value, "s3");
     assert.deepEqual(
       kindSelect.props.options.map((o) => ({ value: o.value, label: o.label })),
       [
@@ -1323,6 +1338,120 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "S3"));
     assert.ok(findByText(dialogTree, "添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("connection manager organizes connections into protocol tabs with counts and empty states", async () => {
+  const host = startWindow({ connections: [sshConnection, dbConnection, s3Connection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+
+    assert.equal(findByKey(dialogTree, "manager-tab-ssh").props.text, "SSH (1)");
+    assert.equal(findByKey(dialogTree, "manager-tab-mysql").props.text, "MySQL (1)");
+    assert.equal(findByKey(dialogTree, "manager-tab-postgres").props.text, "PostgreSQL (0)");
+    assert.equal(findByKey(dialogTree, "manager-tab-redis").props.text, "Redis (0)");
+    assert.equal(findByKey(dialogTree, "manager-tab-s3").props.text, "S3 (1)");
+    assert.equal(findByKey(dialogTree, "manager-tab-ssh").props.variant, "primary");
+    assert.equal(findByKey(dialogTree, "manager-tab-mysql").props.variant, "ghost");
+
+    // Only the active protocol's rows are rendered, without a redundant kind badge.
+    assert.ok(findByText(dialogTree, "prod-web"));
+    assert.equal(findByText(dialogTree, "app-db"), null);
+    assert.equal(findByText(dialogTree, "assets"), null);
+    assert.equal(findByKey(dialogTree, "c1-kind"), null);
+
+    findByKey(dialogTree, "manager-tab-mysql").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-mysql").props.variant, "primary");
+    assert.equal(findByKey(dialogTree, "manager-tab-ssh").props.variant, "ghost");
+    assert.ok(findByText(dialogTree, "app-db"));
+    assert.equal(findByText(dialogTree, "prod-web"), null);
+    assert.equal(findByKey(dialogTree, "c2-kind"), null);
+
+    findByKey(dialogTree, "manager-tab-postgres").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "暂无 PostgreSQL 连接"));
+    assert.equal(findByText(dialogTree, "app-db"), null);
+    assert.equal(findByText(dialogTree, "还没有连接"), null);
+
+    // The selected tab is remembered when the manager is closed and reopened.
+    findByKey(dialogTree, "manager-tab-s3").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "assets"));
+    findByKey(dialogTree, "manager-close").props.onPress({ kind: "press" });
+    const panelTree = host.panel.render(view, panelProps);
+    findByKey(panelTree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-s3").props.variant, "primary");
+    assert.ok(findByText(dialogTree, "assets"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("connection manager defaults to the first protocol that has connections", async () => {
+  const host = startWindow({ connections: [redisConnection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    const dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-redis").props.variant, "primary");
+    assert.equal(findByKey(dialogTree, "manager-tab-ssh").props.variant, "ghost");
+    assert.ok(findByText(dialogTree, "cache"));
+    assert.equal(findByText(dialogTree, "prod-web"), null);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("connection manager new connection follows the selected protocol tab", async () => {
+  const host = startWindow({ connections: [sshConnection, s3Connection] });
+  try {
+    const dialog = host.dialogs["remote-ops-connections"];
+    const tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = dialog.render(view, {});
+
+    // Creating from the S3 tab pre-fills the S3 kind and returns to that tab on cancel.
+    findByKey(dialogTree, "manager-tab-s3").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-kind").props.value, "s3");
+    assert.ok(findByText(dialogTree, "Bucket"));
+    findByKey(dialogTree, "form-back").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-s3").props.variant, "primary");
+    assert.ok(findByText(dialogTree, "assets"));
+
+    // Creating from an empty protocol tab pre-fills that protocol and stays there after saving.
+    findByKey(dialogTree, "manager-tab-mysql").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "暂无 MySQL 连接"));
+    findByKey(dialogTree, "manager-new").props.onPress({ kind: "press" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-kind").props.value, "mysql");
+    const fields = allNodes(dialogTree).filter((node) => node.type === "field");
+    const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+    editorFor("form-name").SetText("new-mysql");
+    editorFor("form-dbhost").SetText("db.local");
+    editorFor("form-dbname").SetText("app");
+    editorFor("form-dbuser").SetText("root");
+    editorFor("form-dbpassword").SetText("pw");
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].payload.kind, "mysql");
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "manager-tab-mysql").props.variant, "primary");
+    assert.ok(findByText(dialogTree, "暂无 MySQL 连接"));
   } finally {
     cleanupWindow(host);
   }

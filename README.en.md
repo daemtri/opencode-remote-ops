@@ -8,7 +8,7 @@
 
 ## Features
 
-- **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, with read-only connections and automatic connection handling.
+- **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, grouped into protocol tabs with connection counts, with read-only connections and automatic connection handling.
 - **AI tool integration**: 11 tools covering SSH commands, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
@@ -151,7 +151,7 @@ gui/
   app.js                app half: connections/tunnels/Askpass/credentials/audit/RPC polling/drivers
   init.js               window half: panel, connection manager, settings, confirm dialogs
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse)
-test/                   unit tests and host simulation tests (230 tests, 17 files)
+test/                   unit tests and host simulation tests (233 tests, 17 files)
 docs/                   design specs and implementation plans
 ```
 
@@ -163,7 +163,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, and host-simulated execution/confirmation/cancellation/audit. Currently `230/230` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions), RPC validation/redaction, GUI connection model and forms, and host-simulated execution/confirmation/cancellation/audit. Currently `233/233` tests pass.
 
 ```bash
 node --check src/server.js

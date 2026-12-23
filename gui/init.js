@@ -17,6 +17,7 @@ const MANAGER_DIALOG_ID = "remote-ops-connections";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
 
 const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
+const CONNECTION_KINDS = ["ssh", "mysql", "postgres", "redis", "s3"];
 const OP_STATUS_LABEL = {
   queued: "排队中",
   waiting_confirm: "等待确认",
@@ -89,7 +90,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // Local UI state. The panel only keeps filters and the expanded row; the
   // connection manager dialog keeps its own view mode and form state.
-  const manager = { mode: "list" };
+  const manager = { mode: "list", kind: "" };
   const form = {
     editingId: "",
     kind: "ssh",
@@ -240,9 +241,36 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ------------------------------------------------------- connection dialog
 
-  function resetFormFor(conn) {
+  function isConnectionKind(kind) {
+    return CONNECTION_KINDS.indexOf(kind) >= 0;
+  }
+
+  function connectionKindOf(conn) {
+    return conn && isConnectionKind(conn.kind) ? conn.kind : "ssh";
+  }
+
+  function activeManagerKind(conns) {
+    if (isConnectionKind(manager.kind)) return manager.kind;
+    const list = Array.isArray(conns) ? conns : [];
+    for (const kind of CONNECTION_KINDS) {
+      if (list.some((c) => connectionKindOf(c) === kind)) return kind;
+    }
+    return "ssh";
+  }
+
+  function setManagerKind(kind) {
+    if (!isConnectionKind(kind) || manager.kind === kind) return;
+    manager.kind = kind;
+    rev.Fire();
+  }
+
+  function resetFormFor(conn, defaultKind) {
     form.editingId = conn ? conn.id : "";
-    form.kind = conn ? conn.kind : "ssh";
+    form.kind = conn
+      ? connectionKindOf(conn)
+      : isConnectionKind(defaultKind)
+        ? defaultKind
+        : "ssh";
     form.auth = conn && conn.kind === "ssh" ? (conn.auth === "password" ? "password" : "key") : "key";
     form.readOnly = conn ? conn.readOnly === true : false;
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
@@ -289,13 +317,16 @@ module.exports = plugin.defineWindow((ctx) => {
   // Opens the connection manager. `mode` "form" jumps straight to a blank form
   // (first-run flow from the panel's empty state).
   function openManager(mode) {
-    if (!apiNow()) {
+    const snap = apiNow();
+    if (!snap) {
       engineNotReady();
       return;
     }
+    const conns = Array.isArray(snap.connections) ? snap.connections : [];
     manager.mode = mode === "form" ? "form" : "list";
+    if (!isConnectionKind(manager.kind)) manager.kind = activeManagerKind(conns);
     if (manager.mode === "form") {
-      resetFormFor(null);
+      resetFormFor(null, manager.kind);
     } else {
       resetManager();
     }
@@ -304,17 +335,23 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function openConnectionForm(conn) {
-    if (!apiNow()) {
+    const snap = apiNow();
+    if (!snap) {
       engineNotReady();
       return;
     }
-    resetFormFor(conn);
+    const kind = conn
+      ? connectionKindOf(conn)
+      : activeManagerKind(Array.isArray(snap.connections) ? snap.connections : []);
+    resetFormFor(conn, kind);
+    manager.kind = kind;
     manager.mode = "form";
     rev.Fire();
     openManagerDialog();
   }
 
   function backToList() {
+    if (isConnectionKind(form.kind)) manager.kind = form.kind;
     resetManager();
     rev.Fire();
   }
@@ -432,6 +469,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     // Back to the list: the saved connection shows up there once the app half
     // publishes, and a failed save surfaces as a notice inside this dialog.
+    if (isConnectionKind(form.kind)) manager.kind = form.kind;
     resetManager();
     rev.Fire();
   }
@@ -951,7 +989,6 @@ module.exports = plugin.defineWindow((ctx) => {
         minW: 0,
         truncate: true,
       }),
-      ui.badge({ key: c.id + "-kind", text: KIND_LABEL[c.kind] || c.kind, variant: "neutral" }),
     ];
     if (c.readOnly) {
       top.push(ui.badge({ key: c.id + "-readonly", text: "只读", variant: "warning", icon: "lock" }));
@@ -1026,7 +1063,27 @@ module.exports = plugin.defineWindow((ctx) => {
     ]));
   }
 
-  function buildManagerList(view, snap) {
+  function buildManagerTabs(view, conns, activeKind) {
+    const counts = {};
+    for (const kind of CONNECTION_KINDS) counts[kind] = 0;
+    for (const c of conns) counts[connectionKindOf(c)] += 1;
+    return ui.row(
+      { key: "manager-tabs", w: "full", px: 16, pt: 10, pb: 0, gap: 4, align: "center" },
+      CONNECTION_KINDS.map((kind) =>
+        ui.button({
+          key: "manager-tab-" + kind,
+          text: KIND_LABEL[kind] + " (" + counts[kind] + ")",
+          variant: kind === activeKind ? "primary" : "ghost",
+          size: "small",
+          onPress: view.Handler(() => {
+            setManagerKind(kind);
+          }),
+        })
+      )
+    );
+  }
+
+  function buildManagerList(view, snap, activeKind) {
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     const body = [];
     if (!snap.secretsAvailable) body.push(buildSecretsBanner(view, "manager-secrets-warning"));
@@ -1059,8 +1116,30 @@ module.exports = plugin.defineWindow((ctx) => {
       return body;
     }
 
+    const visible = conns.filter((c) => connectionKindOf(c) === activeKind);
+    if (!visible.length) {
+      body.push(
+        ui.col({ key: "conn-empty-tab", w: "full", center: true, gap: 6, py: 22, px: 12 }, [
+          ui.icon("server", { size: 20, color: "icon-weaker" }),
+          ui.text("暂无 " + KIND_LABEL[activeKind] + " 连接", {
+            size: 12,
+            weight: "semibold",
+            color: "text-strong",
+          }),
+          ui.text("点击「新建连接」添加 " + KIND_LABEL[activeKind] + " 连接。", {
+            size: 11,
+            color: "text-weak",
+            textAlign: "center",
+            wrap: true,
+            maxW: 340,
+          }),
+        ])
+      );
+      return body;
+    }
+
     const rows = ui.each(
-      conns,
+      visible,
       "id",
       (c) =>
         [
@@ -1071,9 +1150,8 @@ module.exports = plugin.defineWindow((ctx) => {
           c.error,
           c.readOnly ? "1" : "0",
           c.target,
-          c.kind,
         ].join("|"),
-      (c, index) => buildConnectionRow(view, c, index < conns.length - 1)
+      (c, index) => buildConnectionRow(view, c, index < visible.length - 1)
     );
     body.push(
       ui.col(
@@ -1088,11 +1166,14 @@ module.exports = plugin.defineWindow((ctx) => {
     const snap = apiNow() || { connections: [], secretsAvailable: true, notice: null };
     if (manager.mode === "form") return buildConnectionFormView(view, snap);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
-    return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, [
+    const activeKind = activeManagerKind(conns);
+    const showTabs = conns.length > 0;
+    return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, kids([
       buildDialogHeader(view, "manager", "连接管理", ""),
+      showTabs ? buildManagerTabs(view, conns, activeKind) : null,
       ui.col(
-        { key: "manager-body", w: "full", px: 16, pt: 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
-        buildManagerList(view, snap)
+        { key: "manager-body", w: "full", px: 16, pt: showTabs ? 8 : 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
+        buildManagerList(view, snap, activeKind)
       ),
       ui.row({ key: "manager-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
         ui.text(conns.length + " 个连接", {
@@ -1114,7 +1195,7 @@ module.exports = plugin.defineWindow((ctx) => {
           }),
         }),
       ]),
-    ]);
+    ]));
   }
 
   function buildSettingsDialog(view) {
@@ -1753,6 +1834,7 @@ module.exports = plugin.defineWindow((ctx) => {
         rev.Version(),
         editorVersion,
         manager.mode,
+        manager.kind,
         form.editingId,
         form.kind,
         form.auth,
