@@ -924,6 +924,7 @@ test("builtin database queries run via dbRun with confirmation and formatting", 
     assert.equal(q1.input.result.sql, "SELECT * FROM users");
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-q1" && op.status === "ok"));
     const op1 = host.latest.operations.find((op) => op.id === "job-q1");
+    assert.equal(op1.command, "SELECT * FROM users");
     assert.match(op1.output, /id\tname/);
     assert.match(op1.output, /1\talice/);
     const audit1 = host.storeValues.audit.find((e) => e.id === "job-q1");
@@ -974,6 +975,10 @@ test("builtin database queries run via dbRun with confirmation and formatting", 
       })
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-w1"));
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-w1").command,
+      "DELETE FROM users"
+    );
     assert.equal(dbRunCalls.length, callsBeforeWrite);
     host.latest.request("confirm", { jobId: "job-w1", allow: false });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-w1"));

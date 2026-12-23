@@ -258,5 +258,8 @@
   "common.testConnection": "Tester la connexion",
   "form.testing": "Test de la connexion…",
   "form.testSuccess": "Connexion réussie",
-  "errors.testSubmitFailed": "Impossible de démarrer le test de connexion"
+  "errors.testSubmitFailed": "Impossible de démarrer le test de connexion",
+  "common.copyCommand": "Copier la commande",
+  "common.copyResult": "Copier le résultat",
+  "op.menuLabel": "Menu de l'opération"
 }

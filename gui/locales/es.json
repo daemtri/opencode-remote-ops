@@ -258,5 +258,8 @@
   "common.testConnection": "Probar conexión",
   "form.testing": "Probando conexión…",
   "form.testSuccess": "Conexión correcta",
-  "errors.testSubmitFailed": "No se pudo iniciar la prueba de conexión"
+  "errors.testSubmitFailed": "No se pudo iniciar la prueba de conexión",
+  "common.copyCommand": "Copiar comando",
+  "common.copyResult": "Copiar resultado",
+  "op.menuLabel": "Menú de operación"
 }

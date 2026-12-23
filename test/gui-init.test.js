@@ -126,6 +126,9 @@ function createInitHost(options = {}) {
     requests: [],
     confirmCalls: [],
     confirmQueue: [],
+    menuOpens: [],
+    menuQueue: [],
+    copied: [],
     dialogOpens: [],
     dialogCloses: 0,
     openDialogId: "",
@@ -266,6 +269,18 @@ function createInitHost(options = {}) {
     Layout: {
       TogglePanel(id) {
         host.panelToggles.push(id);
+      },
+    },
+    Menu: {
+      async OpenAsync(spec) {
+        host.menuOpens.push(spec);
+        const picked = host.menuQueue.shift();
+        return picked === undefined ? null : picked;
+      },
+    },
+    System: {
+      CopyText(text) {
+        host.copied.push(String(text));
       },
     },
   };
@@ -1143,7 +1158,7 @@ test("window reports its routed directory to the app half without the panel bein
   }
 });
 
-test("confirmation pump prompts once per pending write job and sends the answer", async () => {
+test("confirmation pump opens write confirm dialog with copy command and sends answers", async () => {
   const host = startWindow({
     connections: [sshConnection],
     pendingConfirms: [
@@ -1154,19 +1169,29 @@ test("confirmation pump prompts once per pending write job and sends the answer"
         kind: "ssh",
         action: "ssh_exec",
         summary: "ssh: rm -rf /tmp/x",
+        command: "rm -rf /tmp/x",
       },
     ],
   });
   try {
     await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.equal(host.confirmCalls.length, 1);
-    assert.equal(host.confirmCalls[0].title, "确认远程写操作");
-    assert.match(host.confirmCalls[0].body, /prod-web/);
-    assert.match(host.confirmCalls[0].body, /rm -rf \/tmp\/x/);
-    assert.equal(host.confirmCalls[0].destructive, true);
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    assert.equal(host.confirmCalls.length, 0);
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    assert.ok(dialog);
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认远程写操作"));
+    assert.match(nodeText(dialogTree), /prod-web/);
+    assert.match(nodeText(dialogTree), /rm -rf \/tmp\/x/);
+    findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
+    assert.deepEqual(host.copied, ["rm -rf /tmp/x"]);
+    findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
+    await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
       { kind: "confirm", payload: { jobId: "job-1", allow: true } },
     ]);
+    assert.equal(host.openDialogId, "");
+    await new Promise((resolve) => setTimeout(resolve, 80));
 
     host.setSnapshot(
       makeSnapshot(host, {
@@ -1179,14 +1204,17 @@ test("confirmation pump prompts once per pending write job and sends the answer"
             kind: "ssh",
             action: "ssh_exec",
             summary: "ssh: rm -rf /tmp/x",
+            command: "rm -rf /tmp/x",
           },
         ],
       })
     );
     await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.equal(host.confirmCalls.length, 1);
+    assert.equal(
+      host.dialogOpens.filter((o) => o.id === "remote-ops-write-confirm").length,
+      1
+    );
 
-    host.confirmQueue.push(false);
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
@@ -1198,17 +1226,28 @@ test("confirmation pump prompts once per pending write job and sends the answer"
             kind: "mysql",
             action: "db_query",
             summary: "sql: DELETE FROM users",
+            command: "DELETE FROM users",
           },
         ],
       })
     );
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(host.confirmCalls.length, 2);
+    assert.equal(
+      host.dialogOpens.filter((o) => o.id === "remote-ops-write-confirm").length,
+      2
+    );
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "DELETE FROM users"));
+    findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
+    assert.equal(host.copied[host.copied.length - 1], "DELETE FROM users");
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await flush();
     const confirms = host.requests.filter((r) => r.kind === "confirm");
     assert.deepEqual(confirms[confirms.length - 1], {
       kind: "confirm",
       payload: { jobId: "job-2", allow: false },
     });
+    await new Promise((resolve) => setTimeout(resolve, 80));
   } finally {
     cleanupWindow(host);
   }
@@ -1225,15 +1264,19 @@ test("SSH transfer confirmations use upload and download wording", async () => {
         kind: "ssh",
         action: "ssh_upload",
         summary: "ssh upload /ws/a.txt -> /srv/a.txt",
+        command: "ssh upload /ws/a.txt -> /srv/a.txt",
       },
     ],
   });
   try {
     await new Promise((resolve) => setTimeout(resolve, 120));
-    assert.equal(host.confirmCalls.length, 1);
-    assert.equal(host.confirmCalls[0].title, "确认上传文件");
-    assert.match(host.confirmCalls[0].body, /请求上传文件/);
-    assert.match(host.confirmCalls[0].body, /ssh upload \/ws\/a\.txt/);
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认上传文件"));
+    assert.match(nodeText(dialogTree), /请求上传文件/);
+    assert.match(nodeText(dialogTree), /ssh upload \/ws\/a\.txt/);
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
 
     host.setSnapshot(
       makeSnapshot(host, {
@@ -1246,15 +1289,91 @@ test("SSH transfer confirmations use upload and download wording", async () => {
             kind: "ssh",
             action: "ssh_download",
             summary: "ssh download /srv/b.txt -> /ws/b.txt",
+            command: "ssh download /srv/b.txt -> /ws/b.txt",
           },
         ],
       })
     );
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(host.confirmCalls.length, 2);
-    assert.equal(host.confirmCalls[1].title, "确认下载文件");
-    assert.match(host.confirmCalls[1].body, /下载文件到本地/);
-    assert.match(host.confirmCalls[1].body, /ssh download \/srv\/b\.txt/);
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认下载文件"));
+    assert.match(nodeText(dialogTree), /下载文件到本地/);
+    assert.match(nodeText(dialogTree), /ssh download \/srv\/b\.txt/);
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation list right-click menu copies command and result", async () => {
+  const operations = [
+    makeOperation({
+      id: "job-menu-a",
+      summary: "ssh: ls -la",
+      command: "ls -la",
+      output: "hello-output",
+    }),
+    makeOperation({
+      id: "job-menu-b",
+      summary: "ssh: whoami",
+      command: "whoami",
+      output: "",
+      error: "boom-error",
+    }),
+    makeOperation({
+      id: "job-menu-c",
+      summary: "sql: SELECT 1",
+      command: "SELECT 1",
+      output: "",
+      error: "",
+      status: "running",
+      exitCode: null,
+    }),
+  ];
+  const host = startWindow({
+    connections: [sshConnection],
+    operations,
+  });
+  try {
+    let tree = host.panel.render(view, panelProps);
+    let row = findByKey(tree, "job-menu-a-row");
+    assert.ok(row);
+    host.menuQueue.push("copy-command");
+    row.props.onContextMenu({ kind: "context-menu", x: 120, y: 80 });
+    await flush();
+    assert.equal(host.menuOpens.length, 1);
+    assert.equal(host.menuOpens[0].x, 120);
+    assert.equal(host.menuOpens[0].y, 80);
+    assert.equal(host.menuOpens[0].label, "操作菜单");
+    assert.deepEqual(
+      host.menuOpens[0].items.map((item) => [item.id, item.title, item.enabled]),
+      [
+        ["copy-command", "复制命令", true],
+        ["copy-result", "复制结果", true],
+      ]
+    );
+    assert.deepEqual(host.copied, ["ls -la"]);
+
+    host.menuQueue.push("copy-result");
+    tree = host.panel.render(view, panelProps);
+    findByKey(tree, "job-menu-a-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
+    await flush();
+    assert.deepEqual(host.copied, ["ls -la", "hello-output"]);
+
+    host.menuQueue.push("copy-result");
+    tree = host.panel.render(view, panelProps);
+    findByKey(tree, "job-menu-b-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
+    await flush();
+    assert.equal(host.copied[2], "boom-error");
+
+    host.menuQueue.push(null);
+    tree = host.panel.render(view, panelProps);
+    findByKey(tree, "job-menu-c-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
+    await flush();
+    const lastSpec = host.menuOpens[host.menuOpens.length - 1];
+    assert.equal(lastSpec.items.find((item) => item.id === "copy-result").enabled, false);
+    assert.equal(host.copied.length, 3);
   } finally {
     cleanupWindow(host);
   }

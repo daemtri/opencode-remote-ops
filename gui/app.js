@@ -389,6 +389,7 @@ module.exports = plugin.defineApp((ctx) => {
         kind: op.kind,
         tool: op.tool,
         summary: op.summary,
+        command: op.command || op.summary || "",
         readOnly: op.readOnly === true,
         write: op.write === true,
         needsConfirm: op.needsConfirm === true,
@@ -408,6 +409,7 @@ module.exports = plugin.defineApp((ctx) => {
         kind: job.kind,
         action: job.action,
         summary: job.confirmSummary || job.summary,
+        command: job.op.command || job.confirmSummary || job.summary || "",
       });
     }
     return {
@@ -1629,7 +1631,20 @@ module.exports = plugin.defineApp((ctx) => {
     return String(action || t("summary.operation"));
   }
 
-  function createOp(req, conn, rawSummary) {
+  function makeCommandText(action, payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    let text = "";
+    if (action === "ssh_exec") text = String(p.command || "");
+    else if (action === "db_query") text = String(p.sql || "");
+    else if (action === "redis_command") {
+      text = Array.isArray(p.args) ? p.args.map((item) => String(item)).join(" ") : "";
+    } else {
+      text = makeSummaryRaw(action, p);
+    }
+    return redactSecrets(text).slice(0, 65536);
+  }
+
+  function createOp(req, conn, rawSummary, commandText) {
     const now = System.Now();
     const readOnlyOp =
       req.meta && typeof req.meta.readOnly === "boolean" ? req.meta.readOnly : !req.needsConfirm;
@@ -1641,6 +1656,7 @@ module.exports = plugin.defineApp((ctx) => {
       kind: conn ? conn.kind : "",
       tool: String(req.action || ""),
       summary: redactSecrets(rawSummary).slice(0, 200),
+      command: String(commandText || ""),
       readOnly: readOnlyOp === true,
       write: readOnlyOp !== true,
       needsConfirm: req.needsConfirm === true,
@@ -1860,7 +1876,8 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const conn = readConnections().find((c) => c.id === String(req.connectionId || ""));
     const rawSummary = makeSummaryRaw(action, payload);
-    const op = createOp(req, conn, rawSummary);
+    const commandText = makeCommandText(action, payload);
+    const op = createOp(req, conn, rawSummary, commandText);
     const readOnlyOp =
       req.meta && typeof req.meta.readOnly === "boolean" ? req.meta.readOnly : !req.needsConfirm;
     const job = {

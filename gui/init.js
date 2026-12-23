@@ -16,6 +16,7 @@ const messages = require("./lib/messages.js");
 const PANEL_ID = "remote-ops";
 const MANAGER_DIALOG_ID = "remote-ops-connections";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
+const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
 
 const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
 const CONNECTION_KINDS = ["ssh", "mysql", "postgres", "redis", "s3"];
@@ -41,6 +42,18 @@ module.exports = plugin.defineWindow((ctx) => {
     App = ctx.GetService("App");
   } catch (e) {
     App = null;
+  }
+  let Menu = null;
+  try {
+    Menu = ctx.GetService("Menu");
+  } catch (e) {
+    Menu = null;
+  }
+  let System = null;
+  try {
+    System = ctx.GetService("System");
+  } catch (e) {
+    System = null;
   }
   const live = Contracts.Use("remote-ops");
   const rev = ctx.CreateSignal();
@@ -137,6 +150,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let onlyWrite = false;
   let expandedOpId = "";
   let confirming = false;
+  let writeConfirm = null;
   const promptedConfirms = {};
 
   // ----------------------------------------------------------------- helpers
@@ -1437,6 +1451,124 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function settleWriteConfirm(allow) {
+    const current = writeConfirm;
+    if (!current) return;
+    writeConfirm = null;
+    rev.Fire();
+    try {
+      Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
+    current.resolve(allow === true);
+  }
+
+  function requestWriteConfirm(item) {
+    return new Promise((resolve) => {
+      const kindLabel =
+        KIND_LABEL[item.kind] || item.kind || t("confirm.remoteKind");
+      const confirmTitleKey =
+        item.action === "ssh_upload"
+          ? "confirm.uploadTitle"
+          : item.action === "ssh_download"
+            ? "confirm.downloadTitle"
+            : "confirm.writeTitle";
+      const confirmBodyKey =
+        item.action === "ssh_upload"
+          ? "confirm.uploadBody"
+          : item.action === "ssh_download"
+            ? "confirm.downloadBody"
+            : "confirm.writeBody";
+      writeConfirm = {
+        jobId: item.jobId,
+        title: t(confirmTitleKey),
+        body: t(confirmBodyKey, {
+          name: item.connectionName || item.connectionId,
+          kind: kindLabel,
+          summary: item.summary || "",
+        }),
+        command: String(item.command || item.summary || ""),
+        summary: String(item.summary || ""),
+        resolve,
+      };
+      rev.Fire();
+      try {
+        Dialog.Open(CONFIRM_DIALOG_ID);
+      } catch (e) {
+        writeConfirm = null;
+        rev.Fire();
+        resolve(false);
+      }
+    });
+  }
+
+  function buildWriteConfirmDialog(view) {
+    const current = writeConfirm;
+    if (!current) {
+      return ui.col({ key: "remote-ops-write-confirm-dialog", w: "full", gap: 0 }, []);
+    }
+    return ui.col({ key: "remote-ops-write-confirm-dialog", w: "full", gap: 0 }, [
+      buildDialogHeader(
+        view,
+        "write-confirm",
+        current.title,
+        "",
+        () => {
+          settleWriteConfirm(false);
+        }
+      ),
+      ui.col(
+        { key: "write-confirm-body", w: "full", px: 16, pt: 12, pb: 12, gap: 12 },
+        [
+          ui.text(current.body, {
+            key: "write-confirm-text",
+            size: 12,
+            color: "text-base",
+            wrap: true,
+            selectable: true,
+            dir: "auto",
+          }),
+        ]
+      ),
+      ui.row(
+        { key: "write-confirm-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" },
+        [
+          ui.button({
+            key: "write-confirm-copy",
+            text: t("common.copyCommand"),
+            icon: "copy",
+            variant: "outline",
+            size: "small",
+            onPress: view.Handler(() => {
+              const cur = writeConfirm;
+              if (cur) copyText(cur.command || cur.summary || "");
+            }),
+          }),
+          ui.spacer(),
+          ui.button({
+            key: "write-confirm-deny",
+            text: t("confirm.deny"),
+            variant: "ghost",
+            size: "small",
+            onPress: view.Handler(() => {
+              settleWriteConfirm(false);
+            }),
+          }),
+          ui.button({
+            key: "write-confirm-run",
+            text: t("confirm.run"),
+            variant: "danger",
+            size: "small",
+            onPress: view.Handler(() => {
+              settleWriteConfirm(true);
+            }),
+          }),
+        ]
+      ),
+    ]);
+  }
+
   async function pumpConfirms() {
     if (confirming) return;
     confirming = true;
@@ -1456,33 +1588,9 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (!next) break;
         promptedConfirms[next.jobId] = true;
-        const kindLabel =
-          KIND_LABEL[next.kind] || next.kind || t("confirm.remoteKind");
-        const confirmTitleKey =
-          next.action === "ssh_upload"
-            ? "confirm.uploadTitle"
-            : next.action === "ssh_download"
-              ? "confirm.downloadTitle"
-              : "confirm.writeTitle";
-        const confirmBodyKey =
-          next.action === "ssh_upload"
-            ? "confirm.uploadBody"
-            : next.action === "ssh_download"
-              ? "confirm.downloadBody"
-              : "confirm.writeBody";
         let allow = false;
         try {
-          allow = await Dialog.ConfirmAsync({
-            title: t(confirmTitleKey),
-            body: t(confirmBodyKey, {
-              name: next.connectionName || next.connectionId,
-              kind: kindLabel,
-              summary: next.summary || "",
-            }),
-            confirmLabel: t("confirm.run"),
-            cancelLabel: t("confirm.deny"),
-            destructive: true,
-          });
+          allow = await requestWriteConfirm(next);
         } catch (e) {
           allow = false;
         }
@@ -1674,6 +1782,72 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  function copyText(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    try {
+      if (System && typeof System.CopyText === "function") {
+        System.CopyText(value);
+        return true;
+      }
+    } catch (e) {
+      // ignore
+    }
+    return false;
+  }
+
+  function operationCommandText(op) {
+    return String((op && (op.command || op.summary)) || "");
+  }
+
+  function operationResultText(op) {
+    if (!op) return "";
+    if (op.output) return String(op.output);
+    if (op.error) return String(op.error);
+    return "";
+  }
+
+  function openOperationMenu(op, ev) {
+    if (!Menu || typeof Menu.OpenAsync !== "function") return;
+    const x = ev && typeof ev.x === "number" ? ev.x : undefined;
+    const y = ev && typeof ev.y === "number" ? ev.y : undefined;
+    const command = operationCommandText(op);
+    const result = operationResultText(op);
+    task.spawn(async () => {
+      try {
+        const picked = await Menu.OpenAsync({
+          x,
+          y,
+          label: t("op.menuLabel"),
+          items: [
+            {
+              id: "copy-command",
+              title: t("common.copyCommand"),
+              icon: "copy",
+              enabled: !!command,
+            },
+            {
+              id: "copy-result",
+              title: t("common.copyResult"),
+              icon: "copy",
+              enabled: !!result,
+            },
+          ],
+        });
+        if (!picked) return;
+        const snap = apiNow();
+        const latest =
+          snap && Array.isArray(snap.operations)
+            ? snap.operations.find((item) => item && item.id === op.id) || op
+            : op;
+        if (picked === "copy-command") copyText(operationCommandText(latest));
+        else if (picked === "copy-result") copyText(operationResultText(latest));
+      } catch (e) {
+        // ignore
+      }
+    });
+  }
+
   function buildOperationRow(view, op) {
     const expanded = expandedOpId === op.id;
     const head = [
@@ -1824,7 +1998,18 @@ module.exports = plugin.defineWindow((ctx) => {
       rootProps.fill = "surface-1";
       rootProps.radius = 6;
     }
-    return ui.col(rootProps, parts);
+    return ui.frame(
+      {
+        key: op.id + "-row",
+        direction: "col",
+        w: "full",
+        gap: 0,
+        onContextMenu: view.Handler((ev) => {
+          openOperationMenu(op, ev);
+        }),
+      },
+      [ui.col(rootProps, parts)]
+    );
   }
 
   function buildOperationsEmpty(view, snap, allOps) {
@@ -2062,6 +2247,31 @@ module.exports = plugin.defineWindow((ctx) => {
   });
 
   ctx.AddDialog({
+    id: CONFIRM_DIALOG_ID,
+    title: t("confirm.writeTitle"),
+    size: "normal",
+    render: (view) => {
+      const version = [
+        localeId(),
+        writeConfirm
+          ? [writeConfirm.jobId, writeConfirm.title, writeConfirm.body, writeConfirm.command].join("|")
+          : "none",
+      ].join("|");
+      return view.Memo("remote-ops-write-confirm-dialog", version, () =>
+        buildWriteConfirmDialog(view)
+      );
+    },
+    onDismiss: () => {
+      if (writeConfirm) {
+        const current = writeConfirm;
+        writeConfirm = null;
+        rev.Fire();
+        current.resolve(false);
+      }
+    },
+  });
+
+  ctx.AddDialog({
     id: SETTINGS_DIALOG_ID,
     title: t("settings.title"),
     size: "normal",
@@ -2126,5 +2336,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.Disposing.Connect(() => {
     confirming = false;
+    if (writeConfirm) {
+      const current = writeConfirm;
+      writeConfirm = null;
+      current.resolve(false);
+    }
   });
 });

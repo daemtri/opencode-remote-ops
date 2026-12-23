@@ -258,5 +258,8 @@
   "common.testConnection": "Verbindung testen",
   "form.testing": "Verbindung wird getestet…",
   "form.testSuccess": "Verbindung erfolgreich",
-  "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden"
+  "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden",
+  "common.copyCommand": "Befehl kopieren",
+  "common.copyResult": "Ergebnis kopieren",
+  "op.menuLabel": "Vorgangsmenü"
 }

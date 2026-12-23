@@ -258,5 +258,8 @@
   "common.testConnection": "Test connection",
   "form.testing": "Testing connection...",
   "form.testSuccess": "Connection successful",
-  "errors.testSubmitFailed": "Failed to start the connection test"
+  "errors.testSubmitFailed": "Failed to start the connection test",
+  "common.copyCommand": "Copy command",
+  "common.copyResult": "Copy result",
+  "op.menuLabel": "Operation menu"
 }

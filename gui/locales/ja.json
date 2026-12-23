@@ -258,5 +258,8 @@
   "common.testConnection": "接続テスト",
   "form.testing": "接続をテストしています…",
   "form.testSuccess": "接続に成功しました",
-  "errors.testSubmitFailed": "接続テストを開始できませんでした"
+  "errors.testSubmitFailed": "接続テストを開始できませんでした",
+  "common.copyCommand": "コマンドをコピー",
+  "common.copyResult": "結果をコピー",
+  "op.menuLabel": "操作メニュー"
 }
