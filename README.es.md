@@ -2,7 +2,7 @@
 
 **Plugin de operaciones remotas para OpenCode Desktop**: gestiona conexiones SSH, MySQL, PostgreSQL, Redis y S3 desde el panel lateral y permite que la IA ejecute operaciones remotas controladas.
 
-[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | Español | [Français](README.fr.md)
+[English](README.md) | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | Español | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 

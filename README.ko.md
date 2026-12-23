@@ -2,7 +2,7 @@
 
 **OpenCode Desktop 원격 작업 플러그인**: 오른쪽 패널에서 SSH, MySQL, PostgreSQL, Redis, S3 연결을 관리하고 AI가 제어된 도구로 원격 작업을 실행하도록 합니다.
 
-[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | 한국어 | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+[English](README.md) | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本語](README.ja.md) | 한국어 | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 

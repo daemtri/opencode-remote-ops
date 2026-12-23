@@ -2,7 +2,7 @@
 
 **Plugin d'opérations distantes pour OpenCode Desktop** : gérez les connexions SSH, MySQL, PostgreSQL, Redis et S3 depuis le panneau latéral et laissez l'IA exécuter des opérations distantes contrôlées.
 
-[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | Français
+[English](README.md) | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | Français
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 

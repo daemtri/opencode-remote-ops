@@ -2,7 +2,7 @@
 
 **OpenCode Desktop 遠端操作外掛**：在右側面板管理 SSH、MySQL、PostgreSQL、Redis 與 S3 連線，讓 AI 透過受控工具執行遠端操作。
 
-[简体中文](README.md) | 繁體中文 | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+[English](README.md) | [简体中文](README.zh.md) | 繁體中文 | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 

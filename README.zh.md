@@ -1,0 +1,225 @@
+# opencode-remote-ops
+
+**OpenCode Desktop 远程操作插件**：在右侧面板管理 SSH、MySQL、PostgreSQL、Redis 和 S3 连接，让 AI 通过受控工具执行远端操作。
+
+[English](README.md) | 简体中文 | [繁體中文](README.zht.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+## 功能特性
+
+- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
+- **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
+- **AI 工具集成**：提供 SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 13 个工具。
+- **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
+- **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
+- **写操作确认**：写命令、写 SQL、Redis 写/敏感命令、S3 写入和删除默认弹出人工确认；只读连接直接拒绝写操作。
+- **实时操作流与审计**：右侧面板显示操作状态、耗时和输出；支持按连接/只看写筛选；审计记录脱敏保存最近 500 条。
+- **显式安全边界**：数据库/Redis/S3 内置驱动仅在 server 与桌面同机且运行时支持时启用（fail-closed）；S3 忽略环境变量凭据。
+
+## 支持的工具
+
+| 工具 | 读/写 | 说明 |
+|---|---|---|
+| `remote_list_connections` | 只读 | 列出已保存连接的安全元数据，供 AI 获取 `connectionId`。 |
+| `ssh_exec` | 读/写 | 在 SSH 连接执行命令；写命令需确认。`timeoutSec` 1..3600。 |
+| `ssh_upload` | 写（需确认） | 将本地单文件上传到 SSH 远端路径（系统 OpenSSH `scp`）；相对本地路径基于当前工作区；只读连接拒绝。`timeoutSec` 1..3600，默认 300。 |
+| `ssh_download` | 读（写本地，需确认） | 将 SSH 远端单文件下载到本地路径；相对本地路径基于当前工作区；只读连接允许但仍需确认。`timeoutSec` 1..3600，默认 300。 |
+| `db_query` | 读/写 | 在 MySQL / PostgreSQL 连接执行 SQL；写 SQL 需确认。`maxRows` 1..200。 |
+| `db_schema` | 只读 | 查看 MySQL / PostgreSQL 表列表或表字段。 |
+| `redis_command` | 读/写 | 执行单条 Redis 命令，`args` 为命令名与参数数组；白名单只读命令免确认，其余需确认；拒绝订阅/阻塞/事务命令。 |
+| `s3_list` | 只读 | 列出 S3 Bucket 对象（`prefix`、`maxKeys` 1..200、`startAfter`）。 |
+| `s3_stat` | 只读 | 查看对象大小、ETag、Content-Type 和修改时间。 |
+| `s3_read` | 只读 | 范围读取对象（`offset`、`maxBytes` 1..65536）；有效 UTF-8 返回文本，否则返回最多 256 字节十六进制预览。 |
+| `s3_write` | 写（需确认） | 写入 UTF-8 文本对象（最多 256K 字符），可选 `contentType`。 |
+| `s3_delete` | 写（需确认） | 删除单个 S3 对象。 |
+| `s3_presign` | 只读 | 生成 GET/HEAD 预签名 URL（默认 GET，`expiresIn` 60..604800 秒）。 |
+
+## 环境要求
+
+- **OpenCode Desktop 2.6.x**（插件契约 `1.22`，已在 2.6.7 上验证）。
+- **OpenSSH `ssh` / `scp`**：SSH 执行、文件上传/下载以及 MySQL/PostgreSQL/Redis 的 SSH 隧道需要；Windows 可使用系统自带 OpenSSH。
+- **MySQL / PostgreSQL / Redis / S3**：无需安装 `mysql.exe`、`psql`、`redis-cli`、`aws` 或 `mc`；由 OpenCode server 自带的 Bun 运行时驱动。
+- 仅开发和测试需要 **Node.js >= 20**。
+
+## 安装
+
+### 方式一：通过 npm 安装（推荐）
+
+已发布到 npm：<https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` 会在 OpenCode 启动时自动检查更新；也可以固定版本（如 `opencode-remote-ops@0.4.0`）或通过 `opencode plugin update` 手动更新。
+
+也可以直接写入 `opencode.jsonc`：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### 方式二：本地插件目录（克隆仓库）
+
+将仓库放到 OpenCode 的本地插件目录，目录名保持 `opencode-remote-ops`：
+
+```bash
+# macOS / Linux / Git Bash
+mkdir -p ~/.config/opencode/plugins
+git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+```
+
+```powershell
+# Windows PowerShell
+$dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
+New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
+git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+```
+
+安装或更新后：
+
+1. 重启 OpenCode Desktop，或在 **设置 → 扩展 → 插件** 中点击 **重新加载**（重新发现插件）。
+2. 如弹出「启用插件 Remote Ops？」能力确认，请点击 **启用**。
+3. 在 OpenCode CLI 中确认插件已加载：`opencode api plugin.list`（Windows 桌面版可使用安装目录下的 `opencode-cli.exe api plugin.list`）。
+
+输出应包含 `id: "remote-ops"`、`features: { server: true, gui: true }` 和 `state.status: "active"`。
+
+> 本地目录更新时在插件目录执行 `git pull`，随后重启或重新加载插件。GUI 半边正在运行时原地覆盖文件不一定会重新加载。
+
+## 使用
+
+### 1. 创建连接
+
+打开右侧 **「远程操作」** 面板，点击 **连接管理 → 新建连接**（也可在命令面板执行 `Remote Ops: 管理连接`）。
+
+| 类型 | 字段 | 说明 |
+|---|---|---|
+| **SSH** | 主机、端口、用户名、认证方式（PEM 私钥 / 密码）、私钥口令（可选） | 默认端口 22。 |
+| **MySQL / PostgreSQL** | 主机、端口、数据库名、用户名、密码、SSH 隧道（可选） | 默认端口 3306 / 5432。 |
+| **Redis** | 主机、端口（默认 6379）、数据库编号（默认 0）、用户名（可选）、密码（可选）、SSH 隧道（可选） | 需要 Redis 7.2+。 |
+| **S3** | Endpoint（可选）、Region（默认 `us-east-1`）、Bucket、Access Key ID、Secret Access Key、Session Token（可选）、Virtual Hosted Style | 直连 Endpoint，不使用 SSH 隧道。 |
+
+S3 配置提示：
+
+- **AWS S3**：Endpoint 留空，Region 填 AWS 区域；是否启用 Virtual Hosted Style 取决于访问方式。
+- **阿里云 OSS**：Endpoint 填 `https://oss-cn-shanghai.aliyuncs.com`（按地域替换），Region 填 `oss-cn-shanghai`，**开启 Virtual Hosted Style**（使用 `<bucket>.oss-cn-shanghai.aliyuncs.com` 访问）。
+- **MinIO / R2 / 其他 S3 兼容服务**：Endpoint 填服务商提供的 `https://...` 地址，按服务商文档选择是否开启 Virtual Hosted Style。
+
+其他规则：
+
+- 同一类型（SSH / MySQL / PostgreSQL / Redis / S3）下连接名称不能重复（忽略首尾空白和大小写）；不同类型允许同名。
+- 敏感字段在编辑时留空表示保持原值；删除连接会同时删除 keychain 中的凭据。
+- 打开「只读连接」开关后，该连接的写操作会被直接拒绝，不弹确认。
+- 界面没有手动连接/断开按钮：AI 调用工具时会自动连接，面板只显示连接状态。
+
+### 2. 让 AI 操作
+
+AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对应工具。例如：
+
+- SSH：`ssh_exec(connectionId, command, timeoutSec?)`
+- SSH 文件：`ssh_upload(connectionId, localPath, remotePath, timeoutSec?)`、`ssh_download(connectionId, remotePath, localPath, timeoutSec?)`
+- 数据库：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
+- Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
+- S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+
+写操作会弹出确认框，点击 **执行** 才会运行；点击 **拒绝** 或关闭弹窗会记入审计。
+
+### 3. 面板与审计
+
+- **主面板**：连接状态摘要、操作流、按连接/只看写筛选、清空显示、设置入口。
+- **连接管理弹窗**：新建/编辑/删除连接，显示类型标签、目标地址和自动维护的连接状态。
+- **设置弹窗**：开关「审计保存脱敏输出摘要」，清空审计记录（需确认）。
+- 操作流「清空」只清除内存中的显示，不删除审计；审计最多保留 500 条。
+
+## 安全模型
+
+- **凭据只存 OS keychain**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只保存非敏感连接元数据（id、名称、类型、只读标记、目标、`sshTunnel`、Redis/S3 非敏感字段等）、审计和设置。
+- **AI 不接触凭据**：内置驱动执行探测/操作时，GUI 通过本地 RPC `dbRun` / `redisRun` / `s3Run` 临时传递本次密码或 S3 密钥；查询结束或超时/取消后释放，不落盘、不写日志/审计，错误消息脱敏。
+- **同机校验**：内置驱动仅在 `Servers.Endpoint().sameMachine === true` 时启用；无法确认或非同机时 fail-closed 报错，不回退到系统客户端。
+- **自动连接**：AI 首次使用某个连接时自动连接；写操作仍需先确认。连接失败会显示脱敏错误，下次 AI 操作自动重试。
+- **写确认与只读**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地把未知操作视为写/敏感操作；`s3_write`/`s3_delete` 固定需确认。只读分类只是确认策略，不是沙箱，请使用最小权限账号。
+- **Redis**：白名单只读命令免确认，其余命令确认；订阅/阻塞/事务控制命令直接拒绝；密码可为空。
+- **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
+- **SSH**：使用 `StrictHostKeyChecking=accept-new` 和插件数据目录下的 `known_hosts`；临时私钥文件用后即删；密码/私钥口令通过 Askpass 服务回答。
+- **SSH 文件传输**：使用系统 OpenSSH `scp`；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
+- **审计脱敏**：覆盖常见密码/Token/URL 凭据、私钥块、SQL `IDENTIFIED BY`、Redis 认证参数、AWS/S3 凭据与预签名查询签名。
+
+## 已知限制
+
+- **Redis**：依赖 Bun 原生 `Bun.RedisClient`，要求 Redis 7.2+；不支持 Sentinel、Cluster、TLS 配置项、发布订阅/阻塞队列消费或事务编排；仅支持单条命令。
+- **S3**：不提供 Bucket 创建/删除、跨 Bucket 操作、多段大文件上传、二进制写入、对象复制/移动、版本控制/ACL/标签/SSE、自定义 TLS CA 或 SSH 隧道；`s3_read` 默认最多 64KB，`s3_write` 最多 256K 字符，`s3_presign` 仅支持 GET/HEAD。Bun `S3Client` 无关闭/中止接口，超时/取消后底层 HTTP 请求可能仍在服务端完成。
+- **MySQL**：直连远程 MySQL 8 默认 `caching_sha2_password` 且未启用 TLS 时，为避免 RSA 公钥替换不启用 `allowPublicKeyRetrieval`，可能认证失败；请使用 SSH 隧道或 `mysql_native_password` 账号。当前不提供 TLS CA UI。
+- **只读分类**：基于启发式白名单，仅用于决定是否弹确认；不是沙箱。只读连接拒绝写分类操作，但只读操作仍可能读取敏感数据并展示给 AI。
+- **多工作区**：无窗口轮询时任务会在未认领超时后失败并提示打开面板。
+- **兼容性**：在 OpenCode Desktop 2.6.7（Bun 1.4.4）和 Windows 环境验证；macOS/Linux 的 POSIX 私钥权限、Keychain/Secret Service 后端按接口契约实现，尚未逐一真机验证。
+
+## 项目结构
+
+```text
+src/
+  index.js              server 插件入口（@opencode/plugin）
+  server.js             工具注册、RPC、任务队列/超时/格式化
+  lib/
+    classify.js         SSH/SQL/Redis 读写分类
+    db-driver.js        Bun.SQL 内置驱动（MySQL/PostgreSQL）
+    redis-driver.js     Bun.RedisClient 内置驱动
+    s3-driver.js        Bun.S3Client 内置驱动
+    parse.js            结果格式化与截断
+    jobs.js             任务队列
+    schema-sql.js       表结构 SQL 构造
+    secrets.js          私钥分片
+gui/
+  plugin.toml           GUI manifest（contract 1.22，capabilities: process/secrets/server-rpc）
+  app.js                app 半边：连接/隧道/Askpass/凭据/审计/RPC 轮询/内置驱动
+  init.js               window 半边：面板、连接管理、设置、确认弹窗
+  locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
+  lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
+test/                   单元测试与宿主模拟测试（243 个测试，18 个文件）
+test-support/           测试辅助（I18n 模拟）
+docs/                   设计规格与实现计划
+```
+
+## 开发与测试
+
+```bash
+npm test
+# 或
+node --test
+```
+
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归）、RPC 校验/脱敏、GUI 连接模型与表单、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `243/243` 测试通过。
+
+```bash
+node --check src/server.js
+node --check src/lib/s3-driver.js
+node --check gui/app.js
+node --check gui/init.js
+```
+
+### 本地 RPC 接口（开发者参考）
+
+GUI 与 server 半边通过 `remoteops` RPC 通信：
+
+- `poll` / `finish`：任务认领与结果回传
+- `driverStatus`：检测内置驱动能力（`mysql`/`postgres`/`redis`/`s3`）
+- `dbRun` / `dbCancel`：MySQL/PostgreSQL 查询
+- `redisRun` / `redisCancel`：Redis 命令
+- `s3Run` / `s3Cancel`：S3 对象操作
+
+## 贡献
+
+欢迎提交 Issue 和 Pull Request。提交前请：
+
+1. 运行 `node --test` 并确保全部通过。
+2. 保持零第三方运行时依赖，不调用外部 CLI 执行数据库/Redis/S3 操作。
+3. 不将凭据写入 Store、日志、测试快照或文档。
+4. 修改界面文案时保持简洁，仅保留功能性标签、状态和错误信息。
+5. 更新主要功能时同步更新各语言 README。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源。

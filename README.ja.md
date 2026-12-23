@@ -2,7 +2,7 @@
 
 **OpenCode Desktop 向けリモート操作プラグイン**：右側パネルから SSH、MySQL、PostgreSQL、Redis、S3 接続を管理し、AI が制御されたツールでリモート操作を実行できるようにします。
 
-[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | 日本語 | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+[English](README.md) | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | 日本語 | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
