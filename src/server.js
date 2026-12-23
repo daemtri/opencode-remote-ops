@@ -1887,7 +1887,7 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "ssh_upload",
       description:
-        "将本地文件上传到已保存 SSH 连接的远端路径（单文件，使用系统 OpenSSH scp）；连接未连接时会自动连接（失败会返回连接错误）。" +
+        "将本地文件上传到已保存 SSH 连接的远端路径（单文件，使用内置 ssh2 SFTP）；连接未连接时会自动连接（失败会返回连接错误）。" +
         "上传会写远端文件，必须弹窗请求用户确认；只读连接会直接拒绝。localPath 为相对路径时基于当前会话工作区解析；timeoutSec 为 1..3600 秒（默认 300）。",
       input: {
         type: "object",
@@ -1945,7 +1945,7 @@ export async function createRemoteOps(ctx, options = {}) {
     editor.add({
       name: "ssh_download",
       description:
-        "从已保存 SSH 连接的远端路径下载文件到本地路径（单文件，使用系统 OpenSSH scp）；连接未连接时会自动连接（失败会返回连接错误）。" +
+        "从已保存 SSH 连接的远端路径下载文件到本地路径（单文件，使用内置 ssh2 SFTP）；连接未连接时会自动连接（失败会返回连接错误）。" +
         "下载会读取远端并写入本地文件，必须弹窗请求用户确认；只读连接允许下载。localPath 为相对路径时基于当前会话工作区解析；timeoutSec 为 1..3600 秒（默认 300）。",
       input: {
         type: "object",
