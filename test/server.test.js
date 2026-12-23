@@ -87,6 +87,8 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
     "dbRun",
     "driverStatus",
     "finish",
+    "operationPoll",
+    "operationStart",
     "poll",
     "redisCancel",
     "redisRun",
@@ -630,6 +632,29 @@ test("SSH RPC handlers validate inputs, redact secrets and delegate to the ssh d
   assert.equal((await rpc.handlers.sshTunnelStop({ tunnelId: "t1" }, {})).ok, true);
   assert.equal((await rpc.handlers.sshTunnelStatus({ tunnelId: "t1" }, {})).status, "open");
   assert.equal((await rpc.handlers.sshCancel({ requestId: "r1" }, {})).ok, true);
+
+  const started = await rpc.handlers.operationStart(
+    {
+      requestId: "op-1",
+      method: "sshExec",
+      payload: { ...base, requestId: "op-1", command: "ls" },
+    },
+    {}
+  );
+  assert.deepEqual(started, { ok: true, error: "" });
+  const polled = await rpc.handlers.operationPoll({ requestId: "op-1", waitSec: 1 }, {});
+  assert.equal(polled.done, true);
+  const parsed = JSON.parse(polled.result);
+  assert.equal(parsed.stdout, "ok\n");
+  assert.equal(parsed.exitCode, 0);
+  const unsupported = await rpc.handlers.operationStart(
+    { requestId: "op-2", method: "rm", payload: {} },
+    {}
+  );
+  assert.equal(unsupported.ok, false);
+  const missing = await rpc.handlers.operationPoll({ requestId: "missing-op" }, {});
+  assert.equal(missing.done, true);
+  assert.match(JSON.parse(missing.result).error, /不存在|过期/);
 
   const invalid = await rpc.handlers.sshExec({ ...base, command: "" }, {});
   assert.match(invalid.error, /command/);

@@ -389,6 +389,42 @@ function createHost(options = {}) {
   services.Server = {
     async RpcAsync(rpcId, method, input, opts) {
       if (rpcId !== "remoteops") throw new Error("unexpected rpc " + rpcId);
+      if (method === "operationStart") {
+        const data = input || {};
+        const base = String(data.method || "");
+        const allowed = ["sshExec", "sshTransfer", "dbRun", "redisRun", "s3Run"];
+        host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
+        if (!allowed.includes(base)) {
+          const output = { ok: false, error: "unsupported async operation" };
+          return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+        }
+        if (!host.rpc.startPromises) host.rpc.startPromises = new Map();
+        const requestId = String(data.requestId || "");
+        const payload = data.payload && typeof data.payload === "object" ? data.payload : {};
+        const nested = services.Server.RpcAsync(
+          "remoteops",
+          base,
+          { ...payload, requestId },
+          opts
+        );
+        host.rpc.startPromises.set(
+          requestId,
+          nested.then((res) => res.json.output)
+        );
+        const output = { ok: true, error: "" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "operationPoll") {
+        const id = String((input && input.requestId) || "");
+        const pending = host.rpc.startPromises && host.rpc.startPromises.get(id);
+        if (!pending) {
+          const output = { done: true, result: JSON.stringify({ error: "operation missing" }) };
+          return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+        }
+        const result = await pending;
+        const output = { done: true, result: JSON.stringify(result) };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
       if (method === "driverStatus") {
         const output = { ssh: true, ...clone(host.driverStatusResponse) };
@@ -943,7 +979,8 @@ test("builtin database queries run via dbRun with confirmation and formatting", 
     const q1CallRecord = host.rpc.calls.find(
       (c) => c.method === "dbRun" && c.input.sql === "SELECT * FROM users"
     );
-    assert.ok(q1CallRecord.options.timeout >= 40);
+    assert.ok(q1CallRecord.options.timeout >= 10);
+    assert.ok(host.rpc.calls.some((c) => c.method === "operationStart" && c.input.method === "dbRun"));
     assert.ok(!JSON.stringify(host.latest).includes("s3cretpw"));
     assert.ok(!JSON.stringify(host.storeValues).includes("s3cretpw"));
 
@@ -2920,7 +2957,7 @@ test("S3 list and stat run read-only through s3Run with connection fields, outpu
     const listCallRecord = host.rpc.calls.find(
       (c) => c.method === "s3Run" && c.input.requestId === listCall.requestId
     );
-    assert.ok(listCallRecord.options.timeout >= 45);
+    assert.ok(listCallRecord.options.timeout >= 10);
     assert.ok(!JSON.stringify(host.latest).includes("s3-secret-key"));
     assert.ok(!JSON.stringify(host.latest).includes("s3-session-token"));
     assert.ok(!JSON.stringify(host.storeValues).includes("s3-secret-key"));

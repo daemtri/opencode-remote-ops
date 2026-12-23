@@ -261,5 +261,8 @@
   "errors.testSubmitFailed": "No se pudo iniciar la prueba de conexión",
   "common.copyCommand": "Copiar comando",
   "op.menuLabel": "Menú de operación",
-  "common.copyOutput": "Copiar salida"
+  "common.copyOutput": "Copiar salida",
+  "errors.operationStartFailed": "No se pudo iniciar la operación remota",
+  "errors.operationResultInvalid": "La operación remota devolvió un resultado no válido",
+  "errors.operationPollTimeout": "Se agotó el tiempo de espera del resultado de la operación remota"
 }

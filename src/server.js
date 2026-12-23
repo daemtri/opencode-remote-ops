@@ -415,6 +415,47 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    operationStart: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          method: { type: "string" },
+          payload: { type: "object", additionalProperties: true },
+        },
+        required: ["requestId", "method", "payload"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok", "error"],
+        additionalProperties: false,
+      },
+    },
+    operationPoll: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          waitSec: { type: "integer" },
+        },
+        required: ["requestId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          done: { type: "boolean" },
+          result: { type: "string" },
+        },
+        required: ["done", "result"],
+        additionalProperties: false,
+      },
+    },
     sshCancel: {
       input: {
         type: "object",
@@ -1370,6 +1411,8 @@ export async function createRemoteOps(ctx, options = {}) {
   const s3Driver = options.s3Driver || createS3Driver();
   const sshDriver = options.sshDriver || createSshDriver();
   const jobProgress = new Map();
+  const operationRegistry = new Map();
+  const OPERATION_RESULT_TTL_MS = 60 * 1000;
   let rpcRegistration = null;
   let toolRegistration = null;
   let cleanedUp = false;
@@ -1435,7 +1478,114 @@ export async function createRemoteOps(ctx, options = {}) {
     });
   }
 
+  function dropTrackedOperation(id) {
+    const record = operationRegistry.get(id);
+    if (!record) return;
+    if (record.timer) clearTimeout(record.timer);
+    operationRegistry.delete(id);
+  }
+
+  function finishTrackedOperation(record, result) {
+    if (operationRegistry.get(record.id) !== record || record.done) return;
+    record.done = true;
+    try {
+      record.result = JSON.stringify(
+        result && typeof result === "object" && !Array.isArray(result)
+          ? result
+          : { error: "操作返回结果无效" }
+      );
+    } catch {
+      record.result = JSON.stringify({ error: "操作结果无法序列化" });
+    }
+    record.resolveDone();
+    record.timer = setTimeout(() => {
+      if (operationRegistry.get(record.id) === record) operationRegistry.delete(record.id);
+    }, OPERATION_RESULT_TTL_MS);
+    if (record.timer && typeof record.timer.unref === "function") record.timer.unref();
+  }
+
+  function startTrackedOperation(requestId, run) {
+    const id = String(requestId || "");
+    if (!id || id.length > MAX_DB_REQUEST_ID_CHARS) {
+      return { ok: false, error: "requestId 无效" };
+    }
+    if (operationRegistry.has(id)) {
+      return { ok: false, error: "requestId 重复" };
+    }
+    let resolveDone;
+    const donePromise = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+    const record = {
+      id,
+      done: false,
+      result: JSON.stringify({ error: "操作未完成" }),
+      donePromise,
+      resolveDone,
+      timer: null,
+    };
+    operationRegistry.set(id, record);
+    if (operationRegistry.size > 256) {
+      for (const [key, entry] of operationRegistry) {
+        if (operationRegistry.size <= 256) break;
+        if (entry.done) dropTrackedOperation(key);
+      }
+    }
+    Promise.resolve()
+      .then(run)
+      .then(
+        (result) => finishTrackedOperation(record, result),
+        () => finishTrackedOperation(record, { error: "操作执行失败" })
+      );
+    return { ok: true, error: "" };
+  }
+
+  async function waitTrackedOperation(record, waitMs) {
+    if (record.done) return;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, waitMs);
+      record.donePromise.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
   const rpcHandlers = {
+    async operationStart(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      const method = typeof data.method === "string" ? data.method : "";
+      const payload =
+        data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+          ? data.payload
+          : {};
+      const allowed =
+        method === "sshExec" ||
+        method === "sshTransfer" ||
+        method === "dbRun" ||
+        method === "redisRun" ||
+        method === "s3Run";
+      if (!allowed) return { ok: false, error: "不支持的异步操作" };
+      return startTrackedOperation(requestId, () => rpcHandlers[method]({ ...payload, requestId }));
+    },
+    async operationPoll(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
+        return { done: true, result: JSON.stringify({ error: "requestId 无效" }) };
+      }
+      const record = operationRegistry.get(requestId);
+      if (!record) {
+        return { done: true, result: JSON.stringify({ error: "操作不存在或已过期" }) };
+      }
+      const waitSec = Number.isInteger(data.waitSec)
+        ? Math.min(15, Math.max(1, data.waitSec))
+        : 10;
+      await waitTrackedOperation(record, waitSec * 1000);
+      if (!record.done) return { done: false, result: "" };
+      return { done: true, result: record.result };
+    },
     async poll(input) {
       const data = input || {};
       const result = store.poll(data.clientId, data.running, data.connected);
@@ -2462,6 +2612,10 @@ export async function createRemoteOps(ctx, options = {}) {
       // Ignore disposal errors.
     }
     jobProgress.clear();
+    for (const record of operationRegistry.values()) {
+      if (record.timer) clearTimeout(record.timer);
+    }
+    operationRegistry.clear();
     store.clear();
   };
 }

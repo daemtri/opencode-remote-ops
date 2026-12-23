@@ -2146,7 +2146,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.builtinKind = "ssh";
     let res;
     try {
-      res = await rpcCall(
+      res = await rpcLongOperation(
         "sshExec",
         {
           requestId,
@@ -2156,7 +2156,7 @@ module.exports = plugin.defineApp((ctx) => {
           timeoutSec,
         },
         job.dir,
-        timeoutSec + 30
+        timeoutSec
       );
     } catch (e) {
       const msg = errorText(e);
@@ -2298,7 +2298,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.builtinKind = "ssh";
     let res;
     try {
-      res = await rpcCall(
+      res = await rpcLongOperation(
         "sshTransfer",
         {
           requestId,
@@ -2310,7 +2310,7 @@ module.exports = plugin.defineApp((ctx) => {
           timeoutSec,
         },
         job.dir,
-        timeoutSec + 30
+        timeoutSec
       );
     } catch (e) {
       if (job.cancelRequested) {
@@ -2453,7 +2453,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.builtinKind = "db";
     let res;
     try {
-      res = await rpcCall(
+      res = await rpcLongOperation(
         "dbRun",
         {
           requestId,
@@ -2471,7 +2471,7 @@ module.exports = plugin.defineApp((ctx) => {
               : Math.min(200, Math.max(1, Number(job.payload.maxRows) || 200)),
         },
         job.dir,
-        timeoutSec + 30
+        timeoutSec
       );
     } catch (e) {
       if (job.cancelRequested) {
@@ -2645,7 +2645,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.builtinKind = "redis";
     let res;
     try {
-      res = await rpcCall(
+      res = await rpcLongOperation(
         "redisRun",
         {
           requestId,
@@ -2658,7 +2658,7 @@ module.exports = plugin.defineApp((ctx) => {
           timeoutSec,
         },
         job.dir,
-        timeoutSec + 30
+        timeoutSec
       );
     } catch (e) {
       if (job.cancelRequested) {
@@ -2849,11 +2849,11 @@ module.exports = plugin.defineApp((ctx) => {
     job.builtinKind = "s3";
     let res;
     try {
-      res = await rpcCall(
+      res = await rpcLongOperation(
         "s3Run",
         buildS3RunInput(job, conn, rt.secrets, requestId, timeoutSec),
         job.dir,
-        timeoutSec + 30
+        timeoutSec
       );
     } catch (e) {
       if (job.cancelRequested) {
@@ -3291,6 +3291,55 @@ module.exports = plugin.defineApp((ctx) => {
     if (dir) options.directory = dir;
     const res = await Server.RpcAsync(RPC_ID, method, input, options);
     return unwrapRpc(res);
+  }
+
+  function cancelMethodForOperation(method) {
+    if (method === "sshExec" || method === "sshTransfer") return "sshCancel";
+    if (method === "dbRun") return "dbCancel";
+    if (method === "redisRun") return "redisCancel";
+    if (method === "s3Run") return "s3Cancel";
+    return "";
+  }
+
+  async function rpcLongOperation(method, input, dir, timeoutSec) {
+    const requestId = String((input && input.requestId) || "");
+    const started = await rpcCall(
+      "operationStart",
+      { requestId, method, payload: input },
+      dir,
+      15
+    );
+    if (!started || started.ok !== true) {
+      throw new Error((started && started.error) || t("errors.operationStartFailed"));
+    }
+    const deadline = System.Now() + (Math.max(1, Number(timeoutSec) || 60) + 60) * 1000;
+    while (!disposed) {
+      const polled = await rpcCall(
+        "operationPoll",
+        { requestId, waitSec: 10 },
+        dir,
+        15
+      );
+      if (polled && polled.done === true) {
+        let out = null;
+        try {
+          out = JSON.parse(String(polled.result || "{}"));
+        } catch (e) {
+          out = null;
+        }
+        if (!out || typeof out !== "object" || Array.isArray(out)) {
+          throw new Error(t("errors.operationResultInvalid"));
+        }
+        return out;
+      }
+      if (System.Now() >= deadline) {
+        const cancelMethod = cancelMethodForOperation(method);
+        if (cancelMethod) rpcCall(cancelMethod, { requestId }, dir).catch(() => {});
+        throw new Error(t("errors.operationPollTimeout"));
+      }
+      await task.wait(0.1);
+    }
+    throw new Error(t("errors.pluginUnloaded"));
   }
 
   function buildPollInput() {

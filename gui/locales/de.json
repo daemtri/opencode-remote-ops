@@ -261,5 +261,8 @@
   "errors.testSubmitFailed": "Verbindungstest konnte nicht gestartet werden",
   "common.copyCommand": "Befehl kopieren",
   "op.menuLabel": "Vorgangsmenü",
-  "common.copyOutput": "Ausgabe kopieren"
+  "common.copyOutput": "Ausgabe kopieren",
+  "errors.operationStartFailed": "Der Remote-Vorgang konnte nicht gestartet werden",
+  "errors.operationResultInvalid": "Der Remote-Vorgang hat ein ungültiges Ergebnis geliefert",
+  "errors.operationPollTimeout": "Zeitüberschreitung beim Warten auf das Ergebnis des Remote-Vorgangs"
 }
