@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权弹窗已改为自定义弹窗并支持「复制命令」，操作流列表支持右键菜单「复制命令 / 复制输出」。共 258 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.5.0。**  
+> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权弹窗已改为自定义弹窗并支持「复制命令」，操作流列表支持右键菜单「复制命令 / 复制输出」。共 258 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.6.0。**  
 > 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
 > 本文档用于切换会话后无上下文继续开发。
 
