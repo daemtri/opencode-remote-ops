@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，按协议 Tab 分组显示（含连接数），支持只读连接和自动连接。
+- **统一连接管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中保存在连接管理弹窗，通过协议下拉筛选（含连接数），支持只读连接和自动连接。
 - **AI 工具集成**：提供 SSH 执行、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 11 个工具。
 - **零第三方运行时依赖**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安装数据库客户端、Redis 客户端或 AWS CLI。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。

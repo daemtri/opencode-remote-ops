@@ -8,7 +8,7 @@
 
 ## 機能
 
-- **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約し、プロトコル別タブ（接続数付き）で表示。読み取り専用接続と自動接続に対応。
+- **統合された接続管理**：SSH、MySQL、PostgreSQL、Redis、S3 の接続を接続管理ダイアログに集約し、プロトコル別ドロップダウン（接続数付き）で絞り込み。読み取り専用接続と自動接続に対応。
 - **AI ツール連携**：SSH コマンド実行、SQL クエリ、スキーマ確認、Redis コマンド、S3 オブジェクト操作の計 11 ツールを提供。
 - **サードパーティ実行時依存なし**：server 側は OpenCode Desktop 同梱 Bun ランタイムの `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` を使用。データベースクライアント、Redis CLI、AWS CLI の追加インストールは不要。
 - **認証情報の保護**：秘密鍵、パスワード、S3 Secret Access Key / Session Token は OS キーチェーンにのみ保存。Store、ログ、監査、ツール結果には書き込みません。

@@ -1063,23 +1063,29 @@ module.exports = plugin.defineWindow((ctx) => {
     ]));
   }
 
-  function buildManagerTabs(view, conns, activeKind) {
+  function buildManagerKindFilter(view, conns, activeKind) {
     const counts = {};
     for (const kind of CONNECTION_KINDS) counts[kind] = 0;
     for (const c of conns) counts[connectionKindOf(c)] += 1;
+    const options = CONNECTION_KINDS.map((kind) => ({
+      value: kind,
+      label: KIND_LABEL[kind] + " (" + counts[kind] + ")",
+    }));
     return ui.row(
-      { key: "manager-tabs", w: "full", px: 16, pt: 10, pb: 0, gap: 4, align: "center" },
-      CONNECTION_KINDS.map((kind) =>
-        ui.button({
-          key: "manager-tab-" + kind,
-          text: KIND_LABEL[kind] + " (" + counts[kind] + ")",
-          variant: kind === activeKind ? "primary" : "ghost",
-          size: "small",
-          onPress: view.Handler(() => {
-            setManagerKind(kind);
+      { key: "manager-kind-filter", w: "full", px: 16, pt: 10, pb: 0, gap: 8, align: "center" },
+      [
+        ui.text("协议", { key: "manager-kind-label", size: 11, color: "text-weak" }),
+        ui.col({ key: "manager-kind-col", grow: 1, minW: 0 }, [
+          ui.select({
+            key: "manager-kind-select",
+            value: activeKind,
+            options,
+            onChange: view.Handler((ev) => {
+              if (ev && ev.value) setManagerKind(ev.value);
+            }),
           }),
-        })
-      )
+        ]),
+      ]
     );
   }
 
@@ -1167,12 +1173,12 @@ module.exports = plugin.defineWindow((ctx) => {
     if (manager.mode === "form") return buildConnectionFormView(view, snap);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     const activeKind = activeManagerKind(conns);
-    const showTabs = conns.length > 0;
+    const showKindFilter = conns.length > 0;
     return ui.col({ key: "remote-ops-connections-dialog", w: "full", gap: 0 }, kids([
       buildDialogHeader(view, "manager", "连接管理", ""),
-      showTabs ? buildManagerTabs(view, conns, activeKind) : null,
+      showKindFilter ? buildManagerKindFilter(view, conns, activeKind) : null,
       ui.col(
-        { key: "manager-body", w: "full", px: 16, pt: showTabs ? 8 : 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
+        { key: "manager-body", w: "full", px: 16, pt: showKindFilter ? 8 : 12, pb: 8, gap: 10, maxH: 440, scrollY: true },
         buildManagerList(view, snap, activeKind)
       ),
       ui.row({ key: "manager-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [

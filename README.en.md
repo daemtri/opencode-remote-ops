@@ -8,7 +8,7 @@
 
 ## Features
 
-- **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, grouped into protocol tabs with connection counts, with read-only connections and automatic connection handling.
+- **Unified connection management**: keep SSH, MySQL, PostgreSQL, Redis, and S3 connections in the Connection Manager, filtered by a protocol dropdown with connection counts, with read-only connections and automatic connection handling.
 - **AI tool integration**: 11 tools covering SSH commands, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Zero third-party runtime dependencies**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime. No database clients, Redis CLI, or AWS CLI are required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
