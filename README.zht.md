@@ -1,0 +1,221 @@
+# opencode-remote-ops
+
+**OpenCode Desktop 遠端操作外掛**：在右側面板管理 SSH、MySQL、PostgreSQL、Redis 與 S3 連線，讓 AI 透過受控工具執行遠端操作。
+
+[简体中文](README.md) | 繁體中文 | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+## 功能特性
+
+- **統一的連線管理**：SSH、MySQL、PostgreSQL、Redis、S3 集中儲存在連線管理彈窗，透過協定下拉選單篩選（含連線數），支援唯讀連線與自動連線。
+- **多語言介面**：介面文字跟隨 OpenCode 的語言設定，內建簡體中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他語言回退英文，切換語言時面板與彈窗即時重新整理。
+- **AI 工具整合**：提供 SSH 執行、SQL 查詢、資料表結構檢視、Redis 命令與 S3 物件操作共 11 個工具。
+- **零第三方執行階段相依**：server 半邊使用 OpenCode Desktop 內建 Bun 執行階段的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，不需要安裝資料庫用戶端、Redis 用戶端或 AWS CLI。
+- **憑證安全**：私鑰、密碼、S3 Secret Access Key / Session Token 只儲存在 OS 鑰匙圈；不寫入 Store、日誌、稽核或工具結果。
+- **寫入操作確認**：寫入命令、寫入 SQL、Redis 寫入/敏感命令、S3 寫入與刪除預設會彈出人工確認；唯讀連線直接拒絕寫入操作。
+- **即時操作串流與稽核**：右側面板顯示操作狀態、耗時與輸出；支援依連線/僅看寫入篩選；稽核記錄經遮蔽處理並保留最近 500 筆。
+- **明確的安全邊界**：資料庫/Redis/S3 內建驅動程式僅在 server 與桌面同機且執行階段支援時啟用（fail-closed）；S3 忽略環境變數憑證。
+
+## 支援的工具
+
+| 工具 | 讀/寫 | 說明 |
+|---|---|---|
+| `remote_list_connections` | 唯讀 | 列出已儲存連線的安全中繼資料，供 AI 取得 `connectionId`。 |
+| `ssh_exec` | 讀/寫 | 在 SSH 連線執行命令；寫入命令需確認。`timeoutSec` 1..3600。 |
+| `db_query` | 讀/寫 | 在 MySQL / PostgreSQL 連線執行 SQL；寫入 SQL 需確認。`maxRows` 1..200。 |
+| `db_schema` | 唯讀 | 檢視 MySQL / PostgreSQL 資料表列表或資料表欄位。 |
+| `redis_command` | 讀/寫 | 執行單一 Redis 命令，`args` 為命令名稱與參數陣列；白名單唯讀命令免確認，其餘需確認；拒絕訂閱/阻塞/交易命令。 |
+| `s3_list` | 唯讀 | 列出 S3 Bucket 物件（`prefix`、`maxKeys` 1..200、`startAfter`）。 |
+| `s3_stat` | 唯讀 | 檢視物件大小、ETag、Content-Type 與修改時間。 |
+| `s3_read` | 唯讀 | 範圍讀取物件（`offset`、`maxBytes` 1..65536）；有效 UTF-8 傳回文字，否則傳回最多 256 位元組十六進位預覽。 |
+| `s3_write` | 寫入（需確認） | 寫入 UTF-8 文字物件（最多 256K 字元），可選 `contentType`。 |
+| `s3_delete` | 寫入（需確認） | 刪除單一 S3 物件。 |
+| `s3_presign` | 唯讀 | 產生 GET/HEAD 預先簽署 URL（預設 GET，`expiresIn` 60..604800 秒）。 |
+
+## 環境需求
+
+- **OpenCode Desktop 2.6.x**（外掛契約 `1.22`，已於 2.6.7 驗證）。
+- **OpenSSH `ssh`**：SSH 執行以及 MySQL/PostgreSQL/Redis 的 SSH 通道需要；Windows 可使用系統內建 OpenSSH。
+- **MySQL / PostgreSQL / Redis / S3**：無需安裝 `mysql.exe`、`psql`、`redis-cli`、`aws` 或 `mc`；由 OpenCode server 內建的 Bun 執行階段驅動。
+- 僅開發與測試需要 **Node.js >= 20**。
+
+## 安裝
+
+### 方式一：透過 npm 安裝（推薦）
+
+已發布至 npm：<https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` 會在 OpenCode 啟動時自動檢查更新；也可以固定版本（如 `opencode-remote-ops@0.2.0`）或透過 `opencode plugin update` 手動更新。
+
+也可以直接寫入 `opencode.jsonc`：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### 方式二：本機外掛目錄（複製儲存庫）
+
+將專案放到 OpenCode 的本機外掛目錄，目錄名稱維持 `opencode-remote-ops`：
+
+```bash
+# macOS / Linux / Git Bash
+mkdir -p ~/.config/opencode/plugins
+git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+```
+
+```powershell
+# Windows PowerShell
+$dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
+New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
+git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+```
+
+安裝或更新後：
+
+1. 重新啟動 OpenCode Desktop，或在 **設定 → 擴充功能 → 外掛** 中點擊 **重新載入**（重新探索外掛）。
+2. 如彈出「啟用外掛 Remote Ops？」能力確認，請點擊 **啟用**。
+3. 在 OpenCode CLI 中確認外掛已載入：`opencode api plugin.list`（Windows 桌面版可使用安裝目錄下的 `opencode-cli.exe api plugin.list`）。
+
+輸出應包含 `id: "remote-ops"`、`features: { server: true, gui: true }` 與 `state.status: "active"`。
+
+> 更新本機目錄時，請在外掛目錄執行 `git pull`，接著重新啟動或重新載入外掛。GUI 半邊執行中時原地覆寫檔案不一定會重新載入。
+
+## 使用
+
+### 1. 建立連線
+
+開啟右側 **「遠端操作」** 面板，點擊 **連線管理 → 新增連線**（也可在命令面板執行 `Remote Ops: 管理連線`）。
+
+| 類型 | 欄位 | 說明 |
+|---|---|---|
+| **SSH** | 主機、連接埠、使用者名稱、驗證方式（PEM 私鑰 / 密碼）、私鑰通行碼（選填） | 預設連接埠 22。 |
+| **MySQL / PostgreSQL** | 主機、連接埠、資料庫名稱、使用者名稱、密碼、SSH 通道（選填） | 預設連接埠 3306 / 5432。 |
+| **Redis** | 主機、連接埠（預設 6379）、資料庫索引（預設 0）、使用者名稱（選填）、密碼（選填）、SSH 通道（選填） | 需要 Redis 7.2+。 |
+| **S3** | Endpoint（選填）、Region（預設 `us-east-1`）、Bucket、Access Key ID、Secret Access Key、Session Token（選填）、Virtual Hosted Style | 直連 Endpoint，不使用 SSH 通道。 |
+
+S3 設定提示：
+
+- **AWS S3**：Endpoint 留空，Region 填寫 AWS 區域；是否啟用 Virtual Hosted Style 取決於存取方式。
+- **阿里雲 OSS**：Endpoint 填寫 `https://oss-cn-shanghai.aliyuncs.com`（依地域替換），Region 填寫 `oss-cn-shanghai`，**開啟 Virtual Hosted Style**（使用 `<bucket>.oss-cn-shanghai.aliyuncs.com` 存取）。
+- **MinIO / R2 / 其他 S3 相容服務**：Endpoint 填寫服務商提供的 `https://...` 位址，依服務商文件選擇是否開啟 Virtual Hosted Style。
+
+其他規則：
+
+- 同一類型（SSH / MySQL / PostgreSQL / Redis / S3）下連線名稱不可重複（忽略前後空白與大小寫）；不同類型允許同名。
+- 敏感欄位在編輯時留空表示維持原值；刪除連線會一併刪除鑰匙圈中的憑證。
+- 開啟「唯讀連線」開關後，該連線的寫入操作會被直接拒絕，不彈出確認。
+- 介面沒有手動連線/中斷連線按鈕：AI 呼叫工具時會自動連線，面板只顯示連線狀態。
+
+### 2. 讓 AI 操作
+
+AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對應工具。例如：
+
+- SSH：`ssh_exec(connectionId, command, timeoutSec?)`
+- 資料庫：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
+- Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
+- S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+
+寫入操作會彈出確認視窗，點擊 **執行** 才會執行；點擊 **拒絕** 或關閉彈窗會記入稽核。
+
+### 3. 面板與稽核
+
+- **主面板**：連線狀態摘要、操作串流、依連線/僅看寫入篩選、清除顯示、設定入口。
+- **連線管理彈窗**：新增/編輯/刪除連線，顯示類型標籤、目標位址與自動維護的連線狀態。
+- **設定彈窗**：開關「稽核時儲存遮蔽後的輸出摘要」，清除稽核記錄（需確認）。
+- 操作串流「清除」只清除記憶體中的顯示，不刪除稽核；稽核最多保留 500 筆。
+
+## 安全模型
+
+- **憑證只存於 OS 鑰匙圈**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只儲存非敏感連線中繼資料（id、名稱、類型、唯讀標記、目標、`sshTunnel`、Redis/S3 非敏感欄位等）、稽核與設定。
+- **AI 不接觸憑證**：內建驅動程式執行探測/操作時，GUI 透過本機 RPC `dbRun` / `redisRun` / `s3Run` 暫時傳遞本次密碼或 S3 金鑰；查詢結束或逾時/取消後釋放，不寫入磁碟、不寫入日誌/稽核，錯誤訊息經遮蔽處理。
+- **同機檢查**：內建驅動程式僅在 `Servers.Endpoint().sameMachine === true` 時啟用；無法確認或非同機時以 fail-closed 報錯，不回退至系統用戶端。
+- **自動連線**：AI 首次使用某個連線時自動連線；寫入操作仍需先確認。連線失敗會顯示遮蔽後的錯誤，下次 AI 操作時自動重試。
+- **寫入確認與唯讀**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地將未知操作視為寫入/敏感操作；`s3_write`/`s3_delete` 固定需要確認。唯讀分類僅為確認策略，並非沙箱，請使用最小權限帳號。
+- **Redis**：白名單唯讀命令免確認，其餘命令需確認；訂閱/阻塞/交易控制命令直接拒絕；密碼可為空。
+- **S3**：Secret Access Key / Session Token 可選用鑰匙圈；S3 憑證模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/稽核中經遮蔽；`s3_presign` 傳回的預先簽署 URL 依請求原樣顯示，但稽核摘要仍會遮蔽。S3 用戶端明確傳入連線參數，不讀取 `S3_*` / `AWS_*` 環境變數或 cwd `.env`。
+- **SSH**：使用 `StrictHostKeyChecking=accept-new` 與外掛資料目錄下的 `known_hosts`；暫存私鑰檔案用後即刪；密碼/私鑰通行碼透過 Askpass 服務回應。
+- **稽核遮蔽**：涵蓋常見密碼/Token/URL 憑證、私鑰區塊、SQL `IDENTIFIED BY`、Redis 驗證參數、AWS/S3 憑證與預先簽署查詢簽章。
+
+## 已知限制
+
+- **Redis**：依賴 Bun 原生 `Bun.RedisClient`，要求 Redis 7.2+；不支援 Sentinel、Cluster、TLS 設定項、發布訂閱/阻塞佇列消費或交易編排；僅支援單一命令。
+- **S3**：不提供 Bucket 建立/刪除、跨 Bucket 操作、分段大檔案上傳、二進位寫入、物件複製/移動、版本控制/ACL/標籤/SSE、自訂 TLS CA 或 SSH 通道；`s3_read` 預設最多 64KB，`s3_write` 最多 256K 字元，`s3_presign` 僅支援 GET/HEAD。Bun `S3Client` 無關閉/中止介面，逾時/取消後底層 HTTP 請求可能仍在伺服器端完成。
+- **MySQL**：直連遠端 MySQL 8 預設使用 `caching_sha2_password` 且未啟用 TLS 時，為避免 RSA 公鑰替換而不啟用 `allowPublicKeyRetrieval`，可能驗證失敗；請使用 SSH 通道或 `mysql_native_password` 帳號。目前不提供 TLS CA UI。
+- **唯讀分類**：基於啟發式白名單，僅用於決定是否彈出確認；並非沙箱。唯讀連線拒絕寫入分類操作，但唯讀操作仍可能讀取敏感資料並展示給 AI。
+- **多工作區**：無視窗輪詢時，工作會在未認領逾時後失敗並提示開啟面板。
+- **相容性**：已於 OpenCode Desktop 2.6.7（Bun 1.4.4）與 Windows 環境驗證；macOS/Linux 的 POSIX 私鑰權限、Keychain/Secret Service 後端依介面契約實作，尚未逐一於實機驗證。
+
+## 專案結構
+
+```text
+src/
+  index.js              server 外掛入口（@opencode/plugin）
+  server.js             工具註冊、RPC、工作佇列/逾時/格式化
+  lib/
+    classify.js         SSH/SQL/Redis 讀寫分類
+    db-driver.js        Bun.SQL 內建驅動程式（MySQL/PostgreSQL）
+    redis-driver.js     Bun.RedisClient 內建驅動程式
+    s3-driver.js        Bun.S3Client 內建驅動程式
+    parse.js            結果格式化與截斷
+    jobs.js             工作佇列
+    schema-sql.js       資料表結構 SQL 建構
+    secrets.js          私鑰分片
+gui/
+  plugin.toml           GUI manifest（contract 1.22，capabilities: process/secrets/server-rpc）
+  app.js                app 半邊：連線/通道/Askpass/憑證/稽核/RPC 輪詢/內建驅動程式
+  init.js               window 半邊：面板、連線管理、設定、確認彈窗
+  locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
+  lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
+test/                   單元測試與宿主模擬測試（237 個測試，18 個檔案）
+test-support/           測試輔助（I18n 模擬）
+docs/                   設計規格與實作計畫
+```
+
+## 開發與測試
+
+```bash
+npm test
+# 或
+node --test
+```
+
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸）、RPC 驗證/遮蔽、GUI 連線模型與表單、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `237/237` 測試通過。
+
+```bash
+node --check src/server.js
+node --check src/lib/s3-driver.js
+node --check gui/app.js
+node --check gui/init.js
+```
+
+### 本機 RPC 介面（開發者參考）
+
+GUI 與 server 半邊透過 `remoteops` RPC 通訊：
+
+- `poll` / `finish`：工作認領與結果回傳
+- `driverStatus`：偵測內建驅動程式能力（`mysql`/`postgres`/`redis`/`s3`）
+- `dbRun` / `dbCancel`：MySQL/PostgreSQL 查詢
+- `redisRun` / `redisCancel`：Redis 命令
+- `s3Run` / `s3Cancel`：S3 物件操作
+
+## 貢獻
+
+歡迎提交 Issue 與 Pull Request。提交前請：
+
+1. 執行 `node --test` 並確保全部通過。
+2. 維持零第三方執行階段相依，不呼叫外部 CLI 執行資料庫/Redis/S3 操作。
+3. 不將憑證寫入 Store、日誌、測試快照或文件。
+4. 修改介面文案時保持簡潔，僅保留功能性標籤、狀態與錯誤訊息。
+5. 更新主要功能時同步更新各語言 README。
+
+## 授權條款
+
+本專案採用 [MIT License](LICENSE) 開源。

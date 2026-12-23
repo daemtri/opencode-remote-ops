@@ -1,0 +1,221 @@
+# opencode-remote-ops
+
+**OpenCode Desktop 원격 작업 플러그인**: 오른쪽 패널에서 SSH, MySQL, PostgreSQL, Redis, S3 연결을 관리하고 AI가 제어된 도구로 원격 작업을 실행하도록 합니다.
+
+[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | 한국어 | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+## 기능
+
+- **통합 연결 관리**: SSH, MySQL, PostgreSQL, Redis, S3 연결을 연결 관리 대화상자에 모아 저장하고, 연결 수가 표시되는 프로토콜 드롭다운으로 필터링합니다. 읽기 전용 연결과 자동 연결을 지원합니다.
+- **다국어 인터페이스**: UI 문구는 OpenCode의 언어 설정을 따르며 중국어 간체, 중국어 번체, English, 日本語, 한국어, Deutsch, Español, Français를 기본 제공합니다. 그 외 언어는 영어로 대체되며, 언어를 변경하면 패널과 대화상자가 실시간으로 갱신됩니다.
+- **AI 도구 통합**: SSH 실행, SQL 쿼리, 스키마 조회, Redis 명령, S3 객체 작업을 아우르는 11개 도구를 제공합니다.
+- **타사 런타임 의존성 없음**: server 영역은 OpenCode Desktop에 내장된 Bun 런타임의 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`를 사용하므로 데이터베이스 클라이언트, Redis 클라이언트, AWS CLI를 설치할 필요가 없습니다.
+- **자격 증명 보안**: 개인 키, 비밀번호, S3 Secret Access Key / Session Token은 OS 키체인에만 저장되며 Store, 로그, 감사 기록, 도구 결과에 기록되지 않습니다.
+- **쓰기 작업 확인**: 쓰기 명령, 쓰기 SQL, Redis 쓰기/민감 명령, S3 쓰기 및 삭제는 기본적으로 사람의 확인을 거칩니다. 읽기 전용 연결은 쓰기 작업을 즉시 거부합니다.
+- **실시간 작업 스트림 및 감사**: 오른쪽 패널에 작업 상태, 소요 시간, 출력이 표시됩니다. 연결별/쓰기만 필터링을 지원하며 감사 기록은 마스킹되어 최근 500개까지 보관됩니다.
+- **명시적 보안 경계**: 데이터베이스/Redis/S3 내장 드라이버는 server와 Desktop이 같은 머신에 있고 런타임이 지원할 때만 활성화됩니다(fail-closed). S3는 환경 변수 자격 증명을 무시합니다.
+
+## 지원 도구
+
+| 도구 | 읽기/쓰기 | 설명 |
+|---|---|---|
+| `remote_list_connections` | 읽기 전용 | 저장된 연결의 안전한 메타데이터를 나열해 AI가 `connectionId`를 얻도록 합니다. |
+| `ssh_exec` | 읽기/쓰기 | SSH 연결에서 명령을 실행합니다. 쓰기 명령은 확인이 필요합니다. `timeoutSec` 1..3600. |
+| `db_query` | 읽기/쓰기 | MySQL / PostgreSQL 연결에서 SQL을 실행합니다. 쓰기 SQL은 확인이 필요합니다. `maxRows` 1..200. |
+| `db_schema` | 읽기 전용 | MySQL / PostgreSQL의 테이블 목록 또는 테이블 컬럼을 조회합니다. |
+| `redis_command` | 읽기/쓰기 | 단일 Redis 명령을 실행하며 `args`는 명령 이름과 인수 배열입니다. 허용 목록의 읽기 전용 명령은 확인 없이 실행되고 나머지는 확인이 필요합니다. 구독/블로킹/트랜잭션 명령은 거부됩니다. |
+| `s3_list` | 읽기 전용 | S3 Bucket의 객체를 나열합니다(`prefix`, `maxKeys` 1..200, `startAfter`). |
+| `s3_stat` | 읽기 전용 | 객체 크기, ETag, Content-Type, 수정 시간을 조회합니다. |
+| `s3_read` | 읽기 전용 | 객체를 범위 읽기합니다(`offset`, `maxBytes` 1..65536). 유효한 UTF-8이면 텍스트를, 아니면 최대 256바이트의 16진수 미리보기를 반환합니다. |
+| `s3_write` | 쓰기(확인 필요) | UTF-8 텍스트 객체를 씁니다(최대 256K자). `contentType`은 선택 사항입니다. |
+| `s3_delete` | 쓰기(확인 필요) | 단일 S3 객체를 삭제합니다. |
+| `s3_presign` | 읽기 전용 | GET/HEAD용 미리 서명된 URL을 생성합니다(기본 GET, `expiresIn` 60..604800초). |
+
+## 환경 요구 사항
+
+- **OpenCode Desktop 2.6.x**(플러그인 계약 `1.22`, 2.6.7에서 검증됨).
+- **OpenSSH `ssh`**: SSH 실행 및 MySQL/PostgreSQL/Redis의 SSH 터널에 필요합니다. Windows에서는 시스템 내장 OpenSSH를 사용할 수 있습니다.
+- **MySQL / PostgreSQL / Redis / S3**: `mysql.exe`, `psql`, `redis-cli`, `aws`, `mc`를 설치할 필요가 없으며 OpenCode server에 내장된 Bun 런타임이 구동합니다.
+- 개발 및 테스트에만 **Node.js >= 20**이 필요합니다.
+
+## 설치
+
+### 방법 1: npm으로 설치(권장)
+
+npm에 게시됨: <https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest`는 OpenCode 시작 시 업데이트를 자동 확인합니다. 특정 버전(예: `opencode-remote-ops@0.2.0`)을 고정하거나 `opencode plugin update`로 수동 업데이트할 수도 있습니다.
+
+`opencode.jsonc`에 직접 추가할 수도 있습니다:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### 방법 2: 로컬 플러그인 디렉터리(저장소 클론)
+
+저장소를 OpenCode의 로컬 플러그인 디렉터리에 두고 디렉터리 이름을 `opencode-remote-ops`로 유지합니다:
+
+```bash
+# macOS / Linux / Git Bash
+mkdir -p ~/.config/opencode/plugins
+git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+```
+
+```powershell
+# Windows PowerShell
+$dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
+New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
+git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+```
+
+설치 또는 업데이트 후:
+
+1. OpenCode Desktop을 재시작하거나 **설정 → 확장 → 플러그인**에서 **다시 로드**를 클릭해 플러그인을 다시 탐색합니다.
+2. "플러그인 Remote Ops를 활성화할까요?" 권한 확인이 표시되면 **활성화**를 클릭합니다.
+3. OpenCode CLI에서 플러그인이 로드되었는지 확인합니다: `opencode api plugin.list` (Windows Desktop에서는 설치 디렉터리의 `opencode-cli.exe api plugin.list` 사용).
+
+출력에 `id: "remote-ops"`, `features: { server: true, gui: true }`, `state.status: "active"`가 포함되어야 합니다.
+
+> 로컬 디렉터리를 업데이트할 때는 플러그인 디렉터리에서 `git pull`을 실행한 뒤 플러그인을 재시작하거나 다시 로드하세요. GUI 영역이 실행 중일 때 파일을 덮어쓰면 다시 로드되지 않을 수 있습니다.
+
+## 사용
+
+### 1. 연결 만들기
+
+오른쪽 **"원격 작업"** 패널을 열고 **연결 관리 → 새 연결**을 클릭합니다(명령 팔레트에서 `Remote Ops: 연결 관리`를 실행해도 됩니다).
+
+| 유형 | 필드 | 설명 |
+|---|---|---|
+| **SSH** | 호스트, 포트, 사용자 이름, 인증 방식(PEM 개인 키 / 비밀번호), 개인 키 패스프레이즈(선택) | 기본 포트 22. |
+| **MySQL / PostgreSQL** | 호스트, 포트, 데이터베이스 이름, 사용자 이름, 비밀번호, SSH 터널(선택) | 기본 포트 3306 / 5432. |
+| **Redis** | 호스트, 포트(기본 6379), 데이터베이스 인덱스(기본 0), 사용자 이름(선택), 비밀번호(선택), SSH 터널(선택) | Redis 7.2+ 필요. |
+| **S3** | Endpoint(선택), Region(기본 `us-east-1`), Bucket, Access Key ID, Secret Access Key, Session Token(선택), Virtual Hosted Style | Endpoint에 직접 연결하며 SSH 터널을 사용하지 않습니다. |
+
+S3 설정 팁:
+
+- **AWS S3**: Endpoint는 비워 두고 Region에 AWS 리전을 입력합니다. Virtual Hosted Style 사용 여부는 접근 방식에 따라 결정합니다.
+- **Alibaba Cloud OSS**: Endpoint에 `https://oss-cn-shanghai.aliyuncs.com`(리전에 맞게 변경), Region에 `oss-cn-shanghai`를 입력하고 **Virtual Hosted Style을 켭니다**(`<bucket>.oss-cn-shanghai.aliyuncs.com` 형식으로 접근).
+- **MinIO / R2 / 기타 S3 호환 서비스**: Endpoint에 서비스 제공업체의 `https://...` 주소를 입력하고 제공업체 문서에 따라 Virtual Hosted Style 사용 여부를 선택합니다.
+
+기타 규칙:
+
+- 같은 유형(SSH / MySQL / PostgreSQL / Redis / S3) 내에서는 연결 이름이 중복될 수 없습니다(앞뒤 공백 무시, 대소문자 구분 안 함). 다른 유형 간에는 같은 이름을 사용할 수 있습니다.
+- 민감한 필드는 편집 시 비워 두면 기존 값을 유지합니다. 연결을 삭제하면 키체인의 자격 증명도 함께 삭제됩니다.
+- "읽기 전용 연결" 스위치를 켜면 해당 연결의 쓰기 작업은 확인 창 없이 즉시 거부됩니다.
+- 인터페이스에는 수동 연결/연결 해제 버튼이 없습니다. AI가 도구를 호출할 때 자동으로 연결되며 패널은 연결 상태만 표시합니다.
+
+### 2. AI에게 작업 맡기기
+
+AI는 먼저 `remote_list_connections`를 호출해 `connectionId`를 얻은 다음 해당 도구를 호출합니다. 예:
+
+- SSH: `ssh_exec(connectionId, command, timeoutSec?)`
+- 데이터베이스: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
+- Redis: `redis_command(connectionId, args, timeoutSec?)`, 예: `["GET", "key"]`
+- S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+
+쓰기 작업은 확인 대화상자가 표시되며 **실행**을 클릭해야 실행됩니다. **거부**를 클릭하거나 대화상자를 닫으면 감사 기록에 남습니다.
+
+### 3. 패널 및 감사
+
+- **기본 패널**: 연결 상태 요약, 작업 스트림, 연결별/쓰기만 필터, 표시 지우기, 설정 진입점.
+- **연결 관리 대화상자**: 연결 생성/편집/삭제, 유형 배지, 대상 주소 및 자동으로 유지되는 연결 상태 표시.
+- **설정 대화상자**: "감사에 마스킹된 출력 요약 저장" 전환, 감사 기록 지우기(확인 필요).
+- 작업 스트림의 "지우기"는 메모리의 표시만 지우며 감사 기록은 삭제하지 않습니다. 감사 기록은 최대 500개까지 보관됩니다.
+
+## 보안 모델
+
+- **자격 증명은 OS 키체인에만 저장**됩니다(Windows Credential Manager / macOS Keychain / Linux Secret Service). Store에는 비민감 연결 메타데이터(id, 이름, 유형, 읽기 전용 표시, 대상, `sshTunnel`, Redis/S3 비민감 필드 등), 감사 기록, 설정만 저장됩니다.
+- **AI는 자격 증명에 접근하지 않습니다**: 내장 드라이버가 프로브/작업을 실행할 때 GUI는 로컬 RPC `dbRun` / `redisRun` / `s3Run`을 통해 이번 작업의 비밀번호나 S3 키를 일시적으로 전달합니다. 쿼리가 끝나거나 시간 초과/취소되면 해제되며 디스크, 로그, 감사 기록에 남지 않고 오류 메시지는 마스킹됩니다.
+- **같은 머신 검증**: 내장 드라이버는 `Servers.Endpoint().sameMachine === true`일 때만 활성화됩니다. 확인할 수 없거나 다른 머신이면 fail-closed 오류를 내고 시스템 클라이언트로 폴백하지 않습니다.
+- **자동 연결**: AI가 어떤 연결을 처음 사용할 때 자동으로 연결됩니다. 쓰기 작업은 여전히 먼저 확인이 필요합니다. 연결 실패 시 마스킹된 오류가 표시되고 다음 AI 작업에서 자동으로 재시도합니다.
+- **쓰기 확인 및 읽기 전용**: `classifyCommand` / `classifySql` / `classifyRedisCommand`는 알 수 없는 작업을 보수적으로 쓰기/민감 작업으로 간주합니다. `s3_write`/`s3_delete`는 항상 확인이 필요합니다. 읽기 전용 분류는 확인 정책일 뿐 샌드박스가 아니므로 최소 권한 계정을 사용하세요.
+- **Redis**: 허용 목록의 읽기 전용 명령은 확인 없이 실행되고 나머지는 확인이 필요합니다. 구독/블로킹/트랜잭션 제어 명령은 거부됩니다. 비밀번호는 비워 둘 수 있습니다.
+- **S3**: Secret Access Key / Session Token은 키체인에 저장할 수 있습니다. S3 자격 증명 패턴 및 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`은 요약/감사 기록에서 마스킹됩니다. `s3_presign`이 반환한 미리 서명된 URL은 요청한 그대로 표시되지만 감사 요약에서는 여전히 마스킹됩니다. S3 클라이언트는 연결 옵션을 명시적으로 전달하며 `S3_*` / `AWS_*` 환경 변수나 cwd `.env`를 읽지 않습니다.
+- **SSH**: `StrictHostKeyChecking=accept-new`와 플러그인 데이터 디렉터리의 `known_hosts`를 사용합니다. 임시 개인 키 파일은 사용 후 삭제하며 비밀번호/패스프레이즈는 Askpass 서비스가 응답합니다.
+- **감사 마스킹**: 일반적인 비밀번호/토큰/URL 자격 증명, 개인 키 블록, SQL `IDENTIFIED BY`, Redis 인증 인수, AWS/S3 자격 증명 및 미리 서명된 URL 쿼리 서명을 포함합니다.
+
+## 알려진 제한 사항
+
+- **Redis**: Bun 네이티브 `Bun.RedisClient`에 의존하며 Redis 7.2+가 필요합니다. Sentinel, Cluster, TLS 설정 항목, 게시/구독/블로킹 대기열 소비, 트랜잭션 조정을 지원하지 않으며 단일 명령만 지원합니다.
+- **S3**: Bucket 생성/삭제, 교차 Bucket 작업, 멀티파트 대용량 업로드, 바이너리 쓰기, 객체 복사/이동, 버전 관리/ACL/태그/SSE, 사용자 지정 TLS CA, SSH 터널을 제공하지 않습니다. `s3_read`는 기본 최대 64KB, `s3_write`는 최대 256K자, `s3_presign`은 GET/HEAD만 지원합니다. Bun `S3Client`에는 종료/중단 API가 없어 시간 초과/취소 후에도 기저 HTTP 요청이 서버 측에서 계속 완료될 수 있습니다.
+- **MySQL**: 원격 MySQL 8에 TLS 없이 직접 연결할 때 기본 `caching_sha2_password`를 사용하면 RSA 공개 키 대체 공격을 피하기 위해 `allowPublicKeyRetrieval`을 의도적으로 비활성화하므로 인증이 실패할 수 있습니다. SSH 터널이나 `mysql_native_password` 계정을 사용하세요. 현재 TLS CA UI는 제공되지 않습니다.
+- **읽기 전용 분류**: 휴리스틱 허용 목록 기반이며 확인 창을 띄울지 결정할 뿐 샌드박스가 아닙니다. 읽기 전용 연결은 쓰기로 분류된 작업을 거부하지만 읽기 작업은 여전히 민감한 데이터를 읽어 AI에게 보여 줄 수 있습니다.
+- **다중 작업 영역**: 창 폴링이 없으면 작업은 미청구 시간 초과 후 실패하며 패널을 열라는 안내가 표시됩니다.
+- **호환성**: OpenCode Desktop 2.6.7(Bun 1.4.4)과 Windows 환경에서 검증되었습니다. macOS/Linux의 POSIX 개인 키 권한과 Keychain/Secret Service 백엔드는 인터페이스 계약대로 구현되었으나 각 플랫폼에서 개별 실기 검증은 아직 하지 않았습니다.
+
+## 프로젝트 구조
+
+```text
+src/
+  index.js              server 플러그인 진입점(@opencode/plugin)
+  server.js             도구 등록, RPC, 작업 큐/시간 초과/포맷팅
+  lib/
+    classify.js         SSH/SQL/Redis 읽기·쓰기 분류
+    db-driver.js        Bun.SQL 내장 드라이버(MySQL/PostgreSQL)
+    redis-driver.js     Bun.RedisClient 내장 드라이버
+    s3-driver.js        Bun.S3Client 내장 드라이버
+    parse.js            결과 포맷팅 및 잘라내기
+    jobs.js             작업 큐
+    schema-sql.js       스키마 SQL 구성
+    secrets.js          개인 키 분할
+gui/
+  plugin.toml           GUI manifest(contract 1.22, capabilities: process/secrets/server-rpc)
+  app.js                app 영역: 연결/터널/Askpass/자격 증명/감사/RPC 폴링/내장 드라이버
+  init.js               window 영역: 패널, 연결 관리, 설정, 확인 대화상자
+  locales/              zh / zht / en / ja / ko / de / es / fr UI 문자열(OpenCode 언어 설정을 따름)
+  lib/                  GUI CJS 순수 로직(secrets/redact/audit/commands/schema/parse/messages)
+test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 237개, 파일 18개)
+test-support/           테스트 보조(I18n 모의)
+docs/                   설계 사양 및 구현 계획
+```
+
+## 개발 및 테스트
+
+```bash
+npm test
+# 또는
+node --test
+```
+
+테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. 현재 `237/237` 테스트가 통과합니다.
+
+```bash
+node --check src/server.js
+node --check src/lib/s3-driver.js
+node --check gui/app.js
+node --check gui/init.js
+```
+
+### 로컬 RPC 인터페이스(개발자 참고)
+
+GUI와 server 영역은 `remoteops` RPC로 통신합니다:
+
+- `poll` / `finish`: 작업 청구 및 결과 보고
+- `driverStatus`: 내장 드라이버 지원 여부 감지(`mysql`/`postgres`/`redis`/`s3`)
+- `dbRun` / `dbCancel`: MySQL/PostgreSQL 쿼리
+- `redisRun` / `redisCancel`: Redis 명령
+- `s3Run` / `s3Cancel`: S3 객체 작업
+
+## 기여
+
+Issue와 Pull Request를 환영합니다. 제출 전에:
+
+1. `node --test`를 실행하고 모든 테스트가 통과하는지 확인합니다.
+2. 타사 런타임 의존성을 0으로 유지하고 데이터베이스/Redis/S3 작업에 외부 CLI를 호출하지 않습니다.
+3. 자격 증명을 Store, 로그, 테스트 스냅샷 또는 문서에 기록하지 않습니다.
+4. UI 문구를 수정할 때는 간결하게 유지하고 기능적 레이블, 상태, 오류 메시지만 남깁니다.
+5. 주요 기능을 변경할 때 모든 언어의 README를 함께 업데이트합니다.
+
+## 라이선스
+
+이 프로젝트는 [MIT License](LICENSE)에 따라 오픈 소스로 제공됩니다.

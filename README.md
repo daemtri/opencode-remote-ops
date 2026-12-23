@@ -2,7 +2,7 @@
 
 **OpenCode Desktop 远程操作插件**：在右侧面板管理 SSH、MySQL、PostgreSQL、Redis 和 S3 连接，让 AI 通过受控工具执行远端操作。
 
-简体中文 | [English](README.en.md) | [日本語](README.ja.md)
+简体中文 | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -214,7 +214,7 @@ GUI 与 server 半边通过 `remoteops` RPC 通信：
 2. 保持零第三方运行时依赖，不调用外部 CLI 执行数据库/Redis/S3 操作。
 3. 不将凭据写入 Store、日志、测试快照或文档。
 4. 修改界面文案时保持简洁，仅保留功能性标签、状态和错误信息。
-5. 更新主要功能时同步更新中文、英文、日语 README。
+5. 更新主要功能时同步更新各语言 README。
 
 ## 许可证
 

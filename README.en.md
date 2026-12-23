@@ -2,7 +2,7 @@
 
 **Remote operations plugin for OpenCode Desktop**: manage SSH, MySQL, PostgreSQL, Redis, and S3 connections from the side panel and let AI run controlled remote operations.
 
-[简体中文](README.md) | English | [日本語](README.ja.md)
+[简体中文](README.md) | [繁體中文](README.zht.md) | English | [日本語](README.ja.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -214,7 +214,7 @@ Issues and pull requests are welcome. Before submitting:
 2. Keep zero third-party runtime dependencies; do not invoke external CLIs for database/Redis/S3 operations.
 3. Never write credentials into Stores, logs, test snapshots, or documentation.
 4. Keep UI copy concise: functional labels, status, and error messages only.
-5. Update the Chinese, English, and Japanese READMEs together when changing major features.
+5. Update all language READMEs together when changing major features.
 
 ## License
 

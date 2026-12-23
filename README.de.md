@@ -1,0 +1,221 @@
+# opencode-remote-ops
+
+**Remote-Operations-Plugin für OpenCode Desktop**: SSH-, MySQL-, PostgreSQL-, Redis- und S3-Verbindungen im rechten Panel verwalten und die KI über kontrollierte Tools Remote-Operationen ausführen lassen.
+
+[简体中文](README.md) | [繁體中文](README.zht.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | Deutsch | [Español](README.es.md) | [Français](README.fr.md)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+## Funktionen
+
+- **Einheitliche Verbindungsverwaltung**: SSH, MySQL, PostgreSQL, Redis und S3 zentral im Dialog „Verbindungsverwaltung“ speichern, mit Protokoll-Dropdown-Filter (inkl. Verbindungsanzahl), Unterstützung für schreibgeschützte Verbindungen und automatisches Verbinden.
+- **Mehrsprachige Oberfläche**: Oberflächentexte folgen der Spracheinstellung von OpenCode; enthalten sind vereinfachtes Chinesisch, traditionelles Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Spanisch und Französisch; andere Sprachen fallen auf Englisch zurück, bei Sprachwechsel werden Panel und Dialoge sofort aktualisiert.
+- **KI-Tool-Integration**: 11 Tools für SSH-Ausführung, SQL-Abfragen, Tabellenstrukturansicht, Redis-Befehle und S3-Objektoperationen.
+- **Keine Laufzeitabhängigkeiten von Drittanbietern**: Die Server-Seite nutzt `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` aus der in OpenCode Desktop mitgelieferten Bun-Laufzeit; Datenbank-Clients, Redis-Clients oder AWS CLI müssen nicht installiert werden.
+- **Sichere Zugangsdaten**: Private Schlüssel, Passwörter und S3 Secret Access Key / Session Token werden nur im OS-Schlüsselbund gespeichert; sie werden nicht in Stores, Logs, Audits oder Tool-Ergebnissen geschrieben.
+- **Bestätigung für Schreibvorgänge**: Schreibbefehle, schreibendes SQL, Redis-Schreib-/sensible Befehle sowie S3-Schreib- und Löschvorgänge erfordern standardmäßig eine manuelle Bestätigung; schreibgeschützte Verbindungen lehnen Schreibvorgänge direkt ab.
+- **Echtzeit-Operationsstream und Audit**: Das rechte Panel zeigt Status, Dauer und Ausgabe; Filter nach Verbindung / nur Schreibvorgänge; Audit-Einträge werden redigiert und auf die letzten 500 begrenzt.
+- **Explizite Sicherheitsgrenze**: Die integrierten Datenbank-/Redis-/S3-Treiber sind nur aktiv, wenn Server und Desktop auf derselben Maschine laufen und die Laufzeit sie unterstützt (fail-closed); S3 ignoriert Umgebungsvariablen für Zugangsdaten.
+
+## Unterstützte Tools
+
+| Tool | Lesen/Schreiben | Beschreibung |
+|---|---|---|
+| `remote_list_connections` | Schreibgeschützt | Sichere Metadaten gespeicherter Verbindungen auflisten, damit die KI eine `connectionId` erhält. |
+| `ssh_exec` | Lesen/Schreiben | Befehl auf einer SSH-Verbindung ausführen; Schreibbefehle erfordern Bestätigung. `timeoutSec` 1..3600. |
+| `db_query` | Lesen/Schreiben | SQL auf MySQL-/PostgreSQL-Verbindungen ausführen; schreibendes SQL erfordert Bestätigung. `maxRows` 1..200. |
+| `db_schema` | Schreibgeschützt | Tabellenliste oder Tabellenspalten für MySQL / PostgreSQL anzeigen. |
+| `redis_command` | Lesen/Schreiben | Einen einzelnen Redis-Befehl ausführen; `args` ist das Array aus Befehlsname und Argumenten; lesende Whitelist-Befehle ohne Bestätigung, alle anderen mit Bestätigung; Abonnement-/Blockier-/Transaktionsbefehle werden abgelehnt. |
+| `s3_list` | Schreibgeschützt | Objekte in einem S3 Bucket auflisten (`prefix`, `maxKeys` 1..200, `startAfter`). |
+| `s3_stat` | Schreibgeschützt | Objektgröße, ETag, Content-Type und Änderungszeit anzeigen. |
+| `s3_read` | Schreibgeschützt | Objekt bereichsweise lesen (`offset`, `maxBytes` 1..65536); gültiges UTF-8 wird als Text zurückgegeben, sonst eine Hex-Vorschau von bis zu 256 Bytes. |
+| `s3_write` | Schreiben (Bestätigung) | UTF-8-Textobjekt schreiben (bis zu 256K Zeichen), optional mit `contentType`. |
+| `s3_delete` | Schreiben (Bestätigung) | Einzelnes S3-Objekt löschen. |
+| `s3_presign` | Schreibgeschützt | Vorab signierte URL für GET/HEAD erzeugen (Standard GET, `expiresIn` 60..604800 Sekunden). |
+
+## Voraussetzungen
+
+- **OpenCode Desktop 2.6.x** (Plugin-Vertrag `1.22`, verifiziert mit 2.6.7).
+- **OpenSSH `ssh`**: erforderlich für die SSH-Ausführung und SSH-Tunnel für MySQL/PostgreSQL/Redis; unter Windows kann das mitgelieferte OpenSSH verwendet werden.
+- **MySQL / PostgreSQL / Redis / S3**: keine Installation von `mysql.exe`, `psql`, `redis-cli`, `aws` oder `mc` erforderlich; dies übernimmt die Bun-Laufzeit, die im OpenCode-Server enthalten ist.
+- **Node.js >= 20** wird nur für Entwicklung und Tests benötigt.
+
+## Installation
+
+### Option 1: Installation über npm (empfohlen)
+
+Auf npm veröffentlicht: <https://www.npmjs.com/package/opencode-remote-ops>
+
+```bash
+opencode plugin add opencode-remote-ops@latest
+```
+
+`@latest` prüft beim Start von OpenCode automatisch auf Updates; alternativ können Sie eine Version festlegen (z. B. `opencode-remote-ops@0.2.0`) oder mit `opencode plugin update` manuell aktualisieren.
+
+Oder direkt in `opencode.jsonc` eintragen:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-remote-ops"]
+}
+```
+
+### Option 2: Lokales Plugin-Verzeichnis (Repository klonen)
+
+Das Repository in das lokale Plugin-Verzeichnis von OpenCode legen; der Verzeichnisname muss `opencode-remote-ops` lauten:
+
+```bash
+# macOS / Linux / Git Bash
+mkdir -p ~/.config/opencode/plugins
+git clone https://github.com/daemtri/opencode-remote-ops.git ~/.config/opencode/plugins/opencode-remote-ops
+```
+
+```powershell
+# Windows PowerShell
+$dir = "$env:USERPROFILE\.config\opencode\plugins\opencode-remote-ops"
+New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
+git clone https://github.com/daemtri/opencode-remote-ops.git $dir
+```
+
+Nach der Installation oder Aktualisierung:
+
+1. OpenCode Desktop neu starten oder unter **Einstellungen → Erweiterungen → Plugins** auf **Neu laden** klicken (Plugins neu einlesen).
+2. Falls die Berechtigungsabfrage „Plugin Remote Ops aktivieren?“ erscheint, auf **Aktivieren** klicken.
+3. Mit `opencode api plugin.list` in der OpenCode CLI prüfen, ob das Plugin geladen ist (unter Windows Desktop kann `opencode-cli.exe api plugin.list` aus dem Installationsverzeichnis verwendet werden).
+
+Die Ausgabe sollte `id: "remote-ops"`, `features: { server: true, gui: true }` und `state.status: "active"` enthalten.
+
+> Bei einer lokalen Kopie `git pull` im Plugin-Verzeichnis ausführen und anschließend neu starten bzw. das Plugin neu laden. Das Überschreiben von Dateien im laufenden Betrieb lädt die GUI-Hälfte nicht unbedingt neu.
+
+## Verwendung
+
+### 1. Verbindung erstellen
+
+Das rechte Panel **„Remote Ops“** öffnen und auf **Verbindungsverwaltung → Neue Verbindung** klicken (alternativ in der Befehlspalette `Remote Ops: Verbindungen verwalten` ausführen).
+
+| Typ | Felder | Hinweise |
+|---|---|---|
+| **SSH** | Host, Port, Benutzername, Authentifizierungsmethode (PEM-Privatschlüssel / Passwort), Passphrase des privaten Schlüssels (optional) | Standardport 22. |
+| **MySQL / PostgreSQL** | Host, Port, Datenbankname, Benutzername, Passwort, SSH-Tunnel (optional) | Standardports 3306 / 5432. |
+| **Redis** | Host, Port (Standard 6379), Datenbanknummer (Standard 0), Benutzername (optional), Passwort (optional), SSH-Tunnel (optional) | Erfordert Redis 7.2+. |
+| **S3** | Endpoint (optional), Region (Standard `us-east-1`), Bucket, Access Key ID, Secret Access Key, Session Token (optional), Virtual Hosted Style | Direkte Verbindung zu Endpoint, kein SSH-Tunnel. |
+
+S3-Konfigurationshinweise:
+
+- **AWS S3**: Endpoint leer lassen, Region auf die AWS-Region setzen; Virtual Hosted Style je nach Zugriffsart aktivieren.
+- **Alibaba Cloud OSS**: Endpoint auf `https://oss-cn-shanghai.aliyuncs.com` setzen (durch die eigene Region ersetzen), Region auf `oss-cn-shanghai` und **Virtual Hosted Style aktivieren** (Zugriff über `<bucket>.oss-cn-shanghai.aliyuncs.com`).
+- **MinIO / R2 / andere S3-kompatible Dienste**: Endpoint auf die vom Anbieter angegebene `https://...`-Adresse setzen und Virtual Hosted Style entsprechend der Anbieterdokumentation wählen.
+
+Weitere Regeln:
+
+- Verbindungsnamen müssen innerhalb desselben Typs (SSH / MySQL / PostgreSQL / Redis / S3) eindeutig sein (Leerraum am Anfang/Ende und Groß-/Kleinschreibung werden ignoriert); gleiche Namen über verschiedene Typen hinweg sind zulässig.
+- Bleibt ein sensibles Feld beim Bearbeiten leer, wird der bisherige Wert beibehalten; das Löschen einer Verbindung löscht auch die zugehörigen Zugangsdaten im Schlüsselbund.
+- Ist **Schreibgeschützte Verbindung** aktiviert, werden Schreibvorgänge für diese Verbindung direkt abgelehnt, ohne Bestätigungsdialog.
+- Es gibt keine Schaltflächen zum manuellen Verbinden/Trennen: KI-Tool-Aufrufe verbinden automatisch, das Panel zeigt nur den Verbindungsstatus an.
+
+### 2. KI arbeiten lassen
+
+Die KI ruft zuerst `remote_list_connections` auf, um die `connectionId` zu erhalten, und dann das passende Tool. Beispiele:
+
+- SSH: `ssh_exec(connectionId, command, timeoutSec?)`
+- Datenbank: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
+- Redis: `redis_command(connectionId, args, timeoutSec?)`, z. B. `["GET", "key"]`
+- S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+
+Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick auf **Ausführen** ausgeführt; ein Klick auf **Ablehnen** oder das Schließen des Dialogs wird im Audit protokolliert.
+
+### 3. Panel und Audit
+
+- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, Operationsstream, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
+- **Dialog „Verbindungsverwaltung“**: Verbindungen erstellen/bearbeiten/löschen, mit Typ-Badges, Zieladressen und automatisch gepflegtem Verbindungsstatus.
+- **Einstellungsdialog**: Option „Redigierte Ausgabezusammenfassung im Audit speichern“ ein-/ausschalten, Audit-Einträge löschen (mit Bestätigung).
+- **Leeren** im Operationsstream entfernt nur die Anzeige und Filter im Speicher; Audit-Einträge werden nicht gelöscht. Das Audit behält maximal 500 Einträge.
+
+## Sicherheitsmodell
+
+- **Zugangsdaten nur im OS-Schlüsselbund** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Der Store speichert nur nicht sensible Verbindungsmetadaten (ID, Name, Typ, Schreibschutz-Flag, Ziel, `sshTunnel`, nicht sensible Redis-/S3-Felder usw.), Audit-Einträge und Einstellungen.
+- **Die KI hat keinen Zugriff auf Zugangsdaten**: Bei Probes/Operationen der integrierten Treiber übergibt die GUI das aktuelle Passwort oder den S3-Schlüssel vorübergehend per lokalem RPC (`dbRun` / `redisRun` / `s3Run`) an den Server; nach Abschluss, Timeout oder Abbruch werden sie freigegeben, nicht auf Datenträger geschrieben und nicht in Logs/Audits erfasst; Fehlermeldungen werden redigiert.
+- **Prüfung auf gleicher Maschine**: Die integrierten Treiber werden nur aktiviert, wenn `Servers.Endpoint().sameMachine === true`; ist dies nicht bestätigbar oder läuft der Server auf einer anderen Maschine, schlägt die Verbindung fail-closed fehl, statt auf System-Clients zurückzufallen.
+- **Automatisches Verbinden**: Bei der ersten Nutzung einer Verbindung durch die KI wird automatisch verbunden; Schreibvorgänge erfordern weiterhin vorher eine Bestätigung. Bei Verbindungsfehlern wird ein redigierter Fehler angezeigt und beim nächsten KI-Vorgang automatisch erneut versucht.
+- **Schreibbestätigung und Schreibschutz**: `classifyCommand` / `classifySql` / `classifyRedisCommand` behandeln unbekannte Operationen konservativ als Schreib-/sensible Operation; `s3_write` / `s3_delete` erfordern immer eine Bestätigung. Die Schreibschutz-Klassifizierung ist nur eine Bestätigungsrichtlinie, keine Sandbox; verwenden Sie Konten mit minimalen Berechtigungen.
+- **Redis**: Lesende Whitelist-Befehle ohne Bestätigung, alle übrigen mit Bestätigung; Abonnement-/Blockier-/Transaktionssteuerungsbefehle werden direkt abgelehnt; das Passwort darf leer sein.
+- **S3**: Secret Access Key / Session Token werden im Schlüsselbund gespeichert; S3-Zugangsdatenmuster sowie `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` werden in Zusammenfassungen/Audits redigiert; die von `s3_presign` zurückgegebene vorab signierte URL wird unverändert wie angefordert angezeigt, die Audit-Zusammenfassung bleibt jedoch redigiert. Der S3-Client erhält Verbindungsparameter explizit und liest weder `S3_*`- / `AWS_*`-Umgebungsvariablen noch `.env` im Arbeitsverzeichnis (cwd).
+- **SSH**: Verwendet `StrictHostKeyChecking=accept-new` und eine `known_hosts`-Datei im Plugin-Datenverzeichnis; temporäre Dateien für den privaten Schlüssel werden nach der Nutzung gelöscht; Passwörter/Passphrasen werden über den Askpass-Dienst beantwortet.
+- **Audit-Redaktion**: Umfasst gängige Passwort-/Token-/URL-Zugangsdaten, PEM-Schlüsselblöcke, SQL `IDENTIFIED BY`, Redis-Authentifizierungsparameter, AWS/S3-Zugangsdaten und Signaturen in vorab signierten Abfrage-URLs.
+
+## Bekannte Einschränkungen
+
+- **Redis**: Hängt vom nativen `Bun.RedisClient` ab und erfordert Redis 7.2+; keine Unterstützung für Sentinel, Cluster, TLS-Konfiguration, Pub/Sub-/Blocking-Warteschlangen-Konsum oder Transaktionsorchestrierung; nur einzelne Befehle.
+- **S3**: Kein Erstellen/Löschen von Buckets, keine Bucket-übergreifenden Operationen, keine mehrteiligen Uploads großer Dateien, keine Binärschreibvorgänge, kein Kopieren/Verschieben von Objekten, keine Versionierung/ACL/Tags/SSE, kein benutzerdefiniertes TLS-CA und kein SSH-Tunnel; `s3_read` liefert standardmäßig höchstens 64KB, `s3_write` akzeptiert bis zu 256K Zeichen, `s3_presign` unterstützt nur GET/HEAD. `Bun.S3Client` bietet keine Schnittstelle zum Schließen/Abbrechen; nach Timeout/Abbruch kann die zugrunde liegende HTTP-Anfrage serverseitig noch abgeschlossen werden.
+- **MySQL**: Bei direkten Verbindungen zu remote MySQL 8 mit `caching_sha2_password` ohne TLS kann die Authentifizierung fehlschlagen, da `allowPublicKeyRetrieval` bewusst deaktiviert ist, um RSA-Public-Key-Substitution zu vermeiden; verwenden Sie einen SSH-Tunnel oder ein `mysql_native_password`-Konto. Derzeit keine TLS-CA-UI.
+- **Schreibschutz-Klassifizierung**: Basiert auf einer heuristischen Whitelist und dient nur der Entscheidung, ob eine Bestätigung erforderlich ist; keine Sandbox. Schreibgeschützte Verbindungen lehnen als Schreibvorgang klassifizierte Operationen ab, Leseoperationen können jedoch weiterhin sensible Daten lesen und der KI anzeigen.
+- **Mehrere Arbeitsbereiche**: Ohne Fenster-Polling schlagen Aufgaben nach dem Timeout für nicht abgeholte Aufgaben fehl und fordern zum Öffnen des Panels auf.
+- **Kompatibilität**: Verifiziert mit OpenCode Desktop 2.6.7 (Bun 1.4.4) unter Windows; POSIX-Privatschlüsselberechtigungen und Keychain-/Secret-Service-Backends unter macOS/Linux sind gemäß Dienstvertrag implementiert, wurden aber nicht einzeln auf echter Hardware verifiziert.
+
+## Projektstruktur
+
+```text
+src/
+  index.js              Server-Plugin-Einstieg (@opencode/plugin)
+  server.js             Tool-Registrierung, RPC, Aufgabenwarteschlange/Timeouts/Formatierung
+  lib/
+    classify.js         Lese-/Schreibklassifizierung für SSH/SQL/Redis
+    db-driver.js        Integrierter Bun.SQL-Treiber (MySQL/PostgreSQL)
+    redis-driver.js     Integrierter Bun.RedisClient-Treiber
+    s3-driver.js        Integrierter Bun.S3Client-Treiber
+    parse.js            Ergebnisformatierung und -kürzung
+    jobs.js             Aufgabenwarteschlange
+    schema-sql.js       SQL-Erzeugung für Tabellenstrukturen
+    secrets.js          Aufteilung privater Schlüssel
+gui/
+  plugin.toml           GUI-Manifest (contract 1.22, capabilities: process/secrets/server-rpc)
+  app.js                App-Hälfte: Verbindungen/Tunnel/Askpass/Zugangsdaten/Audit/RPC-Polling/integrierte Treiber
+  init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
+  locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
+  lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
+test/                   Unit-Tests und Host-Simulationstests (237 Tests, 18 Dateien)
+test-support/           Test-Hilfen (I18n-Mock)
+docs/                   Design-Spezifikationen und Implementierungspläne
+```
+
+## Entwicklung und Tests
+
+```bash
+npm test
+# oder
+node --test
+```
+
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `237/237` Tests.
+
+```bash
+node --check src/server.js
+node --check src/lib/s3-driver.js
+node --check gui/app.js
+node --check gui/init.js
+```
+
+### Lokale RPC-Schnittstelle (Entwicklerreferenz)
+
+GUI und Server-Seite kommunizieren über das RPC `remoteops`:
+
+- `poll` / `finish`: Aufgaben übernehmen und Ergebnisse zurückmelden
+- `driverStatus`: Verfügbarkeit integrierter Treiber erkennen (`mysql`/`postgres`/`redis`/`s3`)
+- `dbRun` / `dbCancel`: MySQL-/PostgreSQL-Abfragen
+- `redisRun` / `redisCancel`: Redis-Befehle
+- `s3Run` / `s3Cancel`: S3-Objektoperationen
+
+## Mitwirken
+
+Issues und Pull Requests sind willkommen. Vor dem Einreichen:
+
+1. `node --test` ausführen und sicherstellen, dass alle Tests bestehen.
+2. Keine Laufzeitabhängigkeiten von Drittanbietern beibehalten; keine externen CLIs für Datenbank-/Redis-/S3-Operationen aufrufen.
+3. Zugangsdaten niemals in Stores, Logs, Test-Snapshots oder Dokumentation schreiben.
+4. Oberflächentexte knapp halten: nur funktionale Beschriftungen, Status und Fehlermeldungen.
+5. Bei Änderungen an Hauptfunktionen alle sprachlichen READMEs gemeinsam aktualisieren.
+
+## Lizenz
+
+Dieses Projekt steht unter der [MIT License](LICENSE).
