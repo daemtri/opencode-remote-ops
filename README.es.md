@@ -130,7 +130,7 @@ La IA llama primero a `remote_list_connections` para obtener `connectionId` y de
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, por ejemplo `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Según el aprobador y el alcance efectivos, las operaciones se ejecutan directamente, las revisa el modelo configurado (aprobación automática) o abren un cuadro de confirmación y solo se ejecutan al hacer clic en **Ejecutar**; al rechazar o cerrar el diálogo se registra en la auditoría.
+Según el aprobador y el alcance efectivos, las operaciones se ejecutan directamente, las revisa el modelo configurado (aprobación automática) o abren un cuadro de confirmación y solo se ejecutan al hacer clic en **Ejecutar**; la aprobación automática puede aprobar operaciones de bajo riesgo, pero las de alto riesgo o los fallos de revisión abren un cuadro de confirmación que indica el motivo; al rechazar o cerrar el diálogo se registra en la auditoría.
 
 ### 3. Panel y auditoría
 
@@ -146,7 +146,7 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 - **Verificación en la misma máquina**: los controladores integrados solo se habilitan cuando `Servers.Endpoint().sameMachine === true`; si no se puede confirmar o la máquina es distinta, falla de forma fail-closed en lugar de recurrir a clientes del sistema.
 - **Conexión automática**: la primera vez que la IA usa una conexión se conecta automáticamente; las escrituras siguen requiriendo confirmación previa. Si falla la conexión se muestra un error redactado y se reintenta automáticamente en la siguiente operación de la IA.
 - **Confirmación de escritura y solo lectura**: `classifyCommand` / `classifySql` / `classifyRedisCommand` tratan de forma conservadora las operaciones desconocidas como escritura/sensibles; `s3_write`/`s3_delete` siempre requieren confirmación. La clasificación de solo lectura es solo una política de confirmación, no un sandbox; usa cuentas con privilegios mínimos.
-- **Aprobador y alcance**: quién aprueba se configura globalmente (humano o modelo configurado), mientras que el alcance de aprobación (seguir la configuración global, solo escrituras o todas las operaciones) se configura por conexión y globalmente; al seguir la global se usa el alcance global, si no el más estricto. La aprobación automática llama al modelo configurado mediante la API sin estado `experimental.generate` del plugin de servidor (sin historial ni herramientas) enviando solo metadatos de la operación y detalles redactados de comando/SQL, nunca credenciales. Si el modelo deniega, se rechaza la operación; si falta el modelo, hay timeout, fallo RPC o salida inválida, se recurre a la confirmación manual; las conexiones de solo lectura siguen rechazando escrituras.
+- **Aprobador y alcance**: quién aprueba se configura globalmente (humano o modelo configurado), mientras que el alcance de aprobación (seguir la configuración global, solo escrituras o todas las operaciones) se configura por conexión y globalmente; al seguir la global se usa el alcance global, si no el más estricto. La aprobación automática llama al modelo configurado mediante la API sin estado `experimental.generate` del plugin de servidor (sin historial ni herramientas) enviando solo metadatos de la operación y detalles redactados de comando/SQL, nunca credenciales. El modelo puede aprobar automáticamente operaciones de bajo riesgo pero nunca deniega en nombre del usuario: una evaluación de alto riesgo, la falta de modelo, un timeout, un fallo RPC o una salida inválida abren la confirmación manual mostrando el motivo en el diálogo; las conexiones de solo lectura siguen rechazando escrituras. El motivo de la confirmación manual se solicita en el idioma de interfaz actual de OpenCode.
 - **Redis**: los comandos de solo lectura en lista blanca no requieren confirmación, el resto sí; los comandos de suscripción/bloqueo/control de transacciones se rechazan directamente; la contraseña puede estar vacía.
 - **S3**: Secret Access Key / Session Token se guardan en el llavero; los patrones de credenciales S3 y `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` se redactan en resúmenes/auditoría; la URL prefirmada que devuelve `s3_presign` se muestra tal cual se solicitó, pero el resumen de auditoría sigue redactado. El cliente S3 recibe explícitamente los parámetros de conexión y no lee las variables de entorno `S3_*` / `AWS_*` ni el archivo `.env` del directorio actual (cwd).
 - **SSH**: los datos de conexión y las credenciales de cada operación se pasan temporalmente al controlador integrado `ssh2` del servidor mediante RPC local (solo servidor en la misma máquina); las claves de host se verifican contra `known_hosts` del directorio de datos del complemento, con accept-new para hosts desconocidos escrito de vuelta; sin archivos temporales de clave privada y sin OpenSSH del sistema.
@@ -186,7 +186,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (279 pruebas, 19 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (281 pruebas, 19 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `279/279` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `281/281` pruebas.
 
 ```bash
 node --check src/server.js

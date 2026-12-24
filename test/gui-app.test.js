@@ -1682,6 +1682,7 @@ test("automatic approval reviews operations with the configured model and fails 
     assert.equal(call.write, true);
     assert.equal(call.command, "touch /tmp/a");
     assert.match(call.summary, /ssh: touch/);
+    assert.equal(call.locale, "zh");
     assert.equal(Object.prototype.hasOwnProperty.call(call, "payload"), false);
     assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-ok"), false);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-ai-ok" && op.status === "ok"));
@@ -1691,11 +1692,27 @@ test("automatic approval reviews operations with the configured model and fails 
     assert.equal(okAudit.approvalSource, "ai");
     assert.equal(okAudit.approvalDecision, "approve");
 
-    // Model denial blocks execution.
-    approvalResult = { ok: true, decision: "deny", reason: "destructive" };
+    // The approval request follows OpenCode's current interface language.
+    host.setLocale("en");
     host.rpc.incoming.push(
       makeReq({
-        id: "job-ai-deny",
+        id: "job-ai-locale",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/locale", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-locale"));
+    assert.equal(approvalCalls[approvalCalls.length - 1].locale, "en");
+    host.setLocale("zh");
+
+    // High-risk model output escalates to human confirmation with the model reason.
+    approvalResult = { ok: true, decision: "confirm", reason: "destructive" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-confirm",
         action: "ssh_exec",
         connectionId: conn.id,
         payload: { command: "rm -rf /tmp/x", timeoutSec: 10 },
@@ -1703,21 +1720,90 @@ test("automatic approval reviews operations with the configured model and fails 
         meta: { readOnly: false },
       })
     );
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-deny"));
-    const denied = host.rpc.finishCalls.find((f) => f.input.id === "job-ai-deny");
-    assert.equal(denied.input.result.denied, true);
-    assert.match(denied.input.result.error, /destructive/);
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-confirm")
+    );
+    assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-ai-confirm"), false);
     assert.equal(
       host.rpc.calls.some((c) => c.method === "sshExec" && c.input.command === "rm -rf /tmp/x"),
       false
     );
-    const denyAudit = host.storeValues.audit.find((e) => e.id === "job-ai-deny");
-    assert.equal(denyAudit.status, "denied");
-    assert.equal(denyAudit.approvalSource, "ai");
-    assert.equal(denyAudit.approvalDecision, "deny");
-    assert.equal(denyAudit.approvalReason, "destructive");
+    const highRiskConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-confirm");
+    assert.equal(highRiskConfirm.reason, "destructive");
+    host.latest.request("confirm", { jobId: "job-ai-confirm", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-confirm"));
+    assert.equal(
+      host.rpc.calls.filter(
+        (c) => c.method === "sshExec" && c.input.command === "rm -rf /tmp/x"
+      ).length,
+      1
+    );
+    const confirmedAudit = host.storeValues.audit.find((e) => e.id === "job-ai-confirm");
+    assert.equal(confirmedAudit.status, "ok");
+    assert.equal(confirmedAudit.approvalSource, "human");
+    assert.equal(confirmedAudit.approvalDecision, "approve");
+    assert.equal(confirmedAudit.autoReviewDecision, "confirm");
+    assert.equal(confirmedAudit.autoReviewReason, "destructive");
 
-    // Model error falls back to human confirmation.
+    // A human may still reject the escalated high-risk operation.
+    approvalResult = { ok: true, decision: "confirm", reason: "dangerous delete" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-human-deny",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "rm -rf /tmp/human-deny", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-human-deny")
+    );
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-human-deny").reason,
+      "dangerous delete"
+    );
+    host.latest.request("confirm", { jobId: "job-ai-human-deny", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-human-deny"));
+    assert.equal(
+      host.rpc.calls.some(
+        (c) => c.method === "sshExec" && c.input.command === "rm -rf /tmp/human-deny"
+      ),
+      false
+    );
+    const humanDenyAudit = host.storeValues.audit.find((e) => e.id === "job-ai-human-deny");
+    assert.equal(humanDenyAudit.status, "denied");
+    assert.equal(humanDenyAudit.approvalSource, "human");
+    assert.equal(humanDenyAudit.approvalDecision, "deny");
+    assert.equal(humanDenyAudit.autoReviewDecision, "confirm");
+    assert.equal(humanDenyAudit.autoReviewReason, "dangerous delete");
+
+    // Missing high-risk reason still gives the human a localized explanation.
+    approvalResult = { ok: true, decision: "confirm", reason: "" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-generic-reason",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/generic", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-generic-reason")
+    );
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-generic-reason").reason,
+      "自动审批判断该操作风险较高，需要人工确认。"
+    );
+    host.latest.request("confirm", { jobId: "job-ai-generic-reason", allow: false });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-ai-generic-reason")
+    );
+
+    // Model error falls back to human confirmation and explains the failure.
     approvalResult = { ok: false, error: "model unavailable" };
     host.rpc.incoming.push(
       makeReq({
@@ -1733,14 +1819,21 @@ test("automatic approval reviews operations with the configured model and fails 
       host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-fallback")
     );
     assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-ai-fallback"), false);
+    assert.match(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-fallback").reason,
+      /model unavailable/
+    );
     host.latest.request("confirm", { jobId: "job-ai-fallback", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-fallback"));
     assert.equal(
       host.rpc.finishCalls.find((f) => f.input.id === "job-ai-fallback").input.result.exitCode,
       0
     );
+    const fallbackAudit = host.storeValues.audit.find((e) => e.id === "job-ai-fallback");
+    assert.equal(fallbackAudit.autoReviewDecision, "unavailable");
+    assert.match(fallbackAudit.autoReviewReason, /model unavailable/);
 
-    // An RPC exception also falls back to human confirmation.
+    // An RPC exception also falls back to human confirmation with a reason.
     host.rpc.approveHandler = () => {
       throw new Error("approval RPC offline");
     };
@@ -1756,6 +1849,10 @@ test("automatic approval reviews operations with the configured model and fails 
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-throw"));
     assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-ai-throw"), false);
+    assert.match(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-throw").reason,
+      /approval RPC offline/
+    );
     host.latest.request("confirm", { jobId: "job-ai-throw", allow: false });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-throw"));
 
@@ -1779,6 +1876,10 @@ test("automatic approval reviews operations with the configured model and fails 
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-nomodel"));
     assert.equal(approvalCalls.length, callsBefore);
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-ai-nomodel").reason,
+      "未配置审批模型，需要人工确认。"
+    );
     host.latest.request("confirm", { jobId: "job-ai-nomodel", allow: false });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-nomodel"));
   } finally {

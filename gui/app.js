@@ -43,6 +43,15 @@ module.exports = plugin.defineApp((ctx) => {
     return key;
   }
 
+  function currentLocaleTag() {
+    try {
+      const info = I18n && typeof I18n.Locale === "function" ? I18n.Locale() : null;
+      return info ? String(info.tag || info.id || "") : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
   messages.setTranslator(t);
 
   let Console = null;
@@ -426,6 +435,7 @@ module.exports = plugin.defineApp((ctx) => {
         summary: job.confirmSummary || job.summary,
         command: job.op.command || job.confirmSummary || job.summary || "",
         write: job.write === true,
+        reason: redactSecrets(String(job.confirmReason || "")).slice(0, 500),
       });
     }
     return {
@@ -1724,6 +1734,12 @@ module.exports = plugin.defineApp((ctx) => {
           entry.approvalReason = redactSecrets(String(job.approval.reason)).slice(0, 300);
         }
       }
+      if (job.autoReview && job.autoReview.decision) {
+        entry.autoReviewDecision = job.autoReview.decision;
+        if (job.autoReview.reason) {
+          entry.autoReviewReason = redactSecrets(String(job.autoReview.reason)).slice(0, 300);
+        }
+      }
       if (settings.saveOutputSummary) {
         const output = combinedOutput(job.op.stdout, job.op.stderr);
         if (output) entry.outputSummary = makeOutputSummary(output, SUMMARY_MAX_CHARS);
@@ -2037,8 +2053,9 @@ module.exports = plugin.defineApp((ctx) => {
     startRunning(job);
   }
 
-  function enterConfirmation(job) {
+  function enterConfirmation(job, reason) {
     job.phase = "confirm";
+    job.confirmReason = String(reason || "").trim().slice(0, 500);
     job.op.status = "waiting_confirm";
     pendingConfirms.set(job.id, job);
     bump(true);
@@ -2056,10 +2073,13 @@ module.exports = plugin.defineApp((ctx) => {
     if (job.finished || job.cancelRequested) return;
     const model = settings && settings.approvalModel;
     if (!model) {
-      enterConfirmation(job);
+      const reason = t("confirm.reasonNoModel");
+      job.autoReview = { decision: "unavailable", reason };
+      enterConfirmation(job, reason);
       return;
     }
     let result = null;
+    let rpcError = "";
     try {
       result = await rpcCall(
         "approveOperation",
@@ -2071,6 +2091,7 @@ module.exports = plugin.defineApp((ctx) => {
           connectionReadOnly: conn.readOnly === true,
           readOnly: job.readOnly === true,
           write: job.write === true,
+          locale: currentLocaleTag(),
           summary: String(job.summary || ""),
           command: String(job.op.command || ""),
         },
@@ -2078,12 +2099,13 @@ module.exports = plugin.defineApp((ctx) => {
         APPROVAL_RPC_TIMEOUT_SEC
       );
     } catch (e) {
+      rpcError = errorText(e);
       if (!job.finished && !job.cancelRequested) {
         logWarn(
           "[remote-ops] approveOperation failed (" +
             job.id +
             "): " +
-            errorText(e).slice(0, 200)
+            rpcError.slice(0, 200)
         );
       }
       result = null;
@@ -2094,24 +2116,23 @@ module.exports = plugin.defineApp((ctx) => {
       startRunning(job);
       return;
     }
-    if (result && result.ok === true && result.decision === "deny") {
-      const reason = String(result.reason || "").trim().slice(0, 300);
-      const msg = reason
-        ? t("errors.aiApprovalDenied", { reason })
-        : t("errors.aiApprovalDeniedNoReason");
-      job.approval = { source: "ai", decision: "deny", reason };
-      job.op.status = "denied";
-      job.op.error = msg;
-      finalizeJob(job, {
-        status: "denied",
-        exitCode: null,
-        error: msg,
-        result: { denied: true, error: msg },
-      });
+    if (result && result.ok === true && result.decision === "confirm") {
+      const modelReason = String(result.reason || "").trim().slice(0, 300);
+      const reason = modelReason || t("confirm.reasonHighRisk");
+      job.autoReview = { decision: "confirm", reason };
+      enterConfirmation(job, reason);
       return;
     }
-    // Fail closed: missing model, RPC error, malformed result or timeout escalates to a human.
-    enterConfirmation(job);
+    // Auto-approval may approve automatically, but it must never reject on the user's behalf.
+    // Missing model, RPC error, malformed result or timeout escalates to a human with a reason.
+    const detail = String(
+      (result && result.ok === false && result.error) || rpcError || ""
+    ).trim();
+    const reason = t("confirm.reasonUnavailable", {
+      detail: redactSecrets(detail || t("confirm.reasonUnknownError")).slice(0, 200),
+    });
+    job.autoReview = { decision: "unavailable", reason };
+    enterConfirmation(job, reason);
   }
 
   async function ensureConnectionReady(job) {

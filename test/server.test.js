@@ -118,6 +118,7 @@ function approvalInput(overrides = {}) {
     connectionReadOnly: false,
     readOnly: false,
     write: true,
+    locale: "zh-CN",
     summary: "ssh: rm -rf /tmp/x",
     command: "rm -rf /tmp/x",
     ...overrides,
@@ -141,13 +142,21 @@ test("approveOperation calls the stateless approval model and parses the verdict
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].model, { providerID: "openai", id: "gpt-4o-mini" });
   assert.match(calls[0].prompt, /rm -rf \/tmp\/x/);
+  assert.match(calls[0].prompt, /"locale": "zh-CN"/);
+  assert.match(calls[0].prompt, /Write the "reason" field in the language for locale "zh-CN"/);
   assert.equal(Object.prototype.hasOwnProperty.call(calls[0], "sessionID"), false);
 
   ctx.experimental.generate.text = async () => ({
-    text: '```json\n{"decision":"deny","reason":"destructive"}\n```',
+    text: '```json\n{"decision":"confirm","reason":"destructive"}\n```',
   });
-  const denied = await rpc.handlers.approveOperation(approvalInput(), {});
-  assert.deepEqual(denied, { ok: true, decision: "deny", reason: "destructive" });
+  const escalated = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.deepEqual(escalated, { ok: true, decision: "confirm", reason: "destructive" });
+
+  ctx.experimental.generate.text = async () => ({
+    text: '{"decision":"deny","reason":"legacy output"}',
+  });
+  const legacy = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.deepEqual(legacy, { ok: true, decision: "confirm", reason: "legacy output" });
   await cleanup();
 });
 

@@ -130,7 +130,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-依實際生效的審批方式與範圍，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；點擊 **拒絕** 或關閉彈窗會記入稽核。
+依實際生效的審批方式與範圍，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；自動審批可自動批准低風險操作，遇到高風險操作或審批失敗時會彈出確認視窗並說明原因；點擊 **拒絕** 或關閉彈窗會記入稽核。
 
 ### 3. 面板與稽核
 
@@ -146,7 +146,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **同機檢查**：內建驅動程式僅在 `Servers.Endpoint().sameMachine === true` 時啟用；無法確認或非同機時以 fail-closed 報錯，不回退至系統用戶端。
 - **自動連線**：AI 首次使用某個連線時自動連線；寫入操作仍需先確認。連線失敗會顯示遮蔽後的錯誤，下次 AI 操作時自動重試。
 - **寫入確認與唯讀**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地將未知操作視為寫入/敏感操作；`s3_write`/`s3_delete` 固定需要確認。唯讀分類僅為確認策略，並非沙箱，請使用最小權限帳號。
-- **審批方式與範圍**：審批方式由全域設定決定（人工或自動模型），審批範圍在每個連線與全域設定中選擇（跟隨全域設定 / 僅寫入操作 / 所有操作），跟隨全域時使用全域範圍，否則取較嚴格的一項。自動審批透過 server 插件的無會話 `experimental.generate` 介面呼叫全域審批模型（無歷史、無工具），只傳送操作中繼資料與遮蔽後的命令/SQL，不傳送憑證；模型拒絕則拒絕執行，未設定模型、逾時、RPC 失敗或回傳格式錯誤時退回人工確認；唯讀連線仍直接拒絕寫入操作。
+- **審批方式與範圍**：審批方式由全域設定決定（人工或自動模型），審批範圍在每個連線與全域設定中選擇（跟隨全域設定 / 僅寫入操作 / 所有操作），跟隨全域時使用全域範圍，否則取較嚴格的一項。自動審批透過 server 插件的無會話 `experimental.generate` 介面呼叫全域審批模型（無歷史、無工具），只傳送操作中繼資料與遮蔽後的命令/SQL，不傳送憑證；模型可自動批准低風險操作，但不能替人拒絕；判定為高風險、未設定模型、逾時、RPC 失敗或回傳格式錯誤時轉人工確認，並在彈窗中顯示原因；唯讀連線仍直接拒絕寫入操作。轉人工確認的原因依 OpenCode 目前介面語言回傳。
 - **Redis**：白名單唯讀命令免確認，其餘命令需確認；訂閱/阻塞/交易控制命令直接拒絕；密碼可為空。
 - **S3**：Secret Access Key / Session Token 可選用鑰匙圈；S3 憑證模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/稽核中經遮蔽；`s3_presign` 傳回的預先簽署 URL 依請求原樣顯示，但稽核摘要仍會遮蔽。S3 用戶端明確傳入連線參數，不讀取 `S3_*` / `AWS_*` 環境變數或 cwd `.env`。
 - **SSH**：連線位址與本次憑證透過本機 RPC 暫時傳給 server 端內建 `ssh2` 驅動程式（僅同機 server）；主機金鑰依外掛資料目錄 `known_hosts` 驗證，未知主機按 accept-new 寫回；不產生暫存私鑰檔案、不呼叫系統 OpenSSH。
@@ -186,7 +186,7 @@ gui/
   init.js               window 半邊：面板、連線管理、設定、確認彈窗
   locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
   lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
-test/                   單元測試與宿主模擬測試（279 個測試，19 個檔案）
+test/                   單元測試與宿主模擬測試（281 個測試，19 個檔案）
 test-support/           測試輔助（I18n 模擬）
 docs/                   設計規格與實作計畫
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `279/279` 測試通過。
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `281/281` 測試通過。
 
 ```bash
 node --check src/server.js

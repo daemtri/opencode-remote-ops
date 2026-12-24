@@ -1,8 +1,7 @@
 # opencode-remote-ops — 交接文档
 
 > 更新时间：2026-12-23
-> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权弹窗已改为自定义弹窗并支持「复制命令」，操作流列表支持右键菜单「复制命令 / 复制输出」；SSH 执行/传输、DB/Redis/S3 等长操作改用 operationStart + operationPoll 异步轮询，避免 OpenCode RPC 300 秒硬超时。右侧面板改为「操作流 / 连接管理」双视图（单个按钮切换）（连接管理页内搜索、协议与标签筛选、卡片列表；新建/编辑连接改为独立弹窗）；连接新增非敏感标签（`tags`，最多 12 个、每个 ≤32 字符），在连接卡片和管理页筛选中展示，并通过 `remote_list_connections` 提供给 AI；不提供批量执行工具。连接新增审批范围设置（跟随全局设置（默认）/ 仅写操作 / 所有操作）；全局设置新增审批方式（人工 / 自动）与审批范围（审批范围取全局与连接中更严格的一项）；设置弹窗支持全局审批方式、全局审批范围、可搜索的审批模型列表（`Models.List()`，显示为 `Provider/模型`），底部状态栏只显示状态；自动审批通过 server 插件 `ctx.experimental.generate.text` 无会话单次调用审批模型，拒绝即拒绝，未配置/超时/错误/格式无效时回退人工确认，只读连接仍直接拒绝写操作并在连接弹窗说明审批设置仅作用于读操作；共 279 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.6.0。**  
-> 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
+> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权弹窗已改为自定义弹窗并支持「复制命令」，操作流列表支持右键菜单「复制命令 / 复制输出」；SSH 执行/传输、DB/Redis/S3 等长操作改用 operationStart + operationPoll 异步轮询，避免 OpenCode RPC 300 秒硬超时。右侧面板改为「操作流 / 连接管理」双视图（单个按钮切换）（连接管理页内搜索、协议与标签筛选、卡片列表；新建/编辑连接改为独立弹窗）；连接新增非敏感标签（`tags`，最多 12 个、每个 ≤32 字符），在连接卡片和管理页筛选中展示，并通过 `remote_list_connections` 提供给 AI；不提供批量执行工具。连接新增审批范围设置（跟随全局设置（默认）/ 仅写操作 / 所有操作）；全局设置新增审批方式（人工 / 自动）与审批范围（审批范围取全局与连接中更严格的一项）；设置弹窗支持全局审批方式、全局审批范围、可搜索的审批模型列表（`Models.List()`，显示为 `Provider/模型`），底部状态栏只显示状态；自动审批通过 server 插件 `ctx.experimental.generate.text` 无会话单次调用审批模型，只能自动批准低风险操作，不能替用户拒绝；高风险、未配置/超时/错误/格式无效时转人工确认，并在确认弹窗显示按 OpenCode 当前界面语言返回的人工确认原因，只读连接仍直接拒绝写操作并在连接弹窗说明审批设置仅作用于读操作；共 281 个测试全绿（19 个测试文件），最新已发布 npm 版本 0.6.0。> 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -425,10 +424,10 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact（含 AWS/S3 凭据与预签名查询参数）、audit、commands（SSH/DB/Redis/S3 校验与目标显示，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Secrets（含 S3 Secret/Session Token）、known_hosts、连接/隧道、内置驱动同机检查、driverStatus 探测（含 s3/ssh）、内置 `dbRun`/`redisRun`/`s3Run`/`sshProbe`/`sshExec`/`sshTransfer`/`sshTunnel*` 与取消/超时、自动连接探测、审批方式/范围判定与审批 RPC/回退人工、RPC 轮询、确认、审计、contract、清理 | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流 / 连接管理双视图面板（搜索、协议与标签筛选、连接卡片）、独立新建/编辑连接弹窗（SSH/MySQL/PostgreSQL/Redis/S3，仅连接字段，无驱动/客户端控件）、标签编辑与建议、连接审批范围与只读说明、设置弹窗全局审批方式/范围/模型设置、S3 表单字段、写确认弹窗、命令、路由目录上报 | ✅ 宿主模拟测试 + 真机 UIA 验证（含 S3 类型选项/表单） |
-| `test/*.test.js` | 19 个文件 279 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试） | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 19 个文件 281 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试） | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动（DB/Redis/S3）/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 279 / pass 279 / fail 0`（2026-12-24，`node --test`）。
+**最近一次测试结果**：`tests 281 / pass 281 / fail 0`（2026-12-24，`node --test`）。
 
 **Git**：当前分支 `feat/s3-support`（Task 1-6 已完成，HEAD 在 Task 7 文档提交前为 `22a058d`；Task 7 修复了真实 Bun 空对象 Range 416 读取回退并补单测，随后提交 S3 文档）。历史 MVP 在 `feat/mvp`/master 并已推送私有仓库；本项目后续只做本地 commit，不 push。
 

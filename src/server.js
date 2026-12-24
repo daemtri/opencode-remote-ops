@@ -667,6 +667,11 @@ function validateApprovalInput(input) {
   }
   const connectionName =
     typeof data.connectionName === "string" ? data.connectionName.slice(0, 200) : "";
+  const rawLocale = typeof data.locale === "string" ? data.locale.trim() : "";
+  const locale =
+    rawLocale.length <= 35 && /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(rawLocale)
+      ? rawLocale
+      : "";
   const summary = typeof data.summary === "string" ? data.summary.slice(0, 2000) : "";
   const command = typeof data.command === "string" ? data.command.slice(0, 65536) : "";
   return {
@@ -679,6 +684,7 @@ function validateApprovalInput(input) {
       connectionReadOnly: data.connectionReadOnly,
       readOnly: data.readOnly,
       write: data.write,
+      locale,
       summary,
       command,
     },

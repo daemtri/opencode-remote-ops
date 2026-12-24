@@ -2113,12 +2113,12 @@ module.exports = plugin.defineWindow((ctx) => {
         jobId: item.jobId,
         title: t(confirmTitleKey),
         lead,
-        body,
         kindLabel,
         connectionName: item.connectionName || item.connectionId || "-",
         write: danger,
         tone: danger ? "danger" : "info",
         icon,
+        reason: String(item.reason || "").trim(),
         command,
         summary: String(item.summary || ""),
         resolve,
@@ -2192,6 +2192,43 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.col(
         { key: "write-confirm-body", w: "full", px: 18, pt: 14, pb: 14, gap: 10 },
         [
+          current.reason
+            ? ui.row(
+                {
+                  key: "write-confirm-reason",
+                  w: "full",
+                  gap: 8,
+                  pad: 10,
+                  radius: 8,
+                  fill: "status-warning-bg",
+                  border: "border-weak",
+                  align: "start",
+                },
+                [
+                  ui.icon("warning", {
+                    key: "write-confirm-reason-icon",
+                    size: 14,
+                    color: "status-warning",
+                  }),
+                  ui.col({ key: "write-confirm-reason-col", grow: 1, minW: 0, gap: 3 }, [
+                    ui.text(t("confirm.reasonTitle"), {
+                      key: "write-confirm-reason-title",
+                      size: 11,
+                      weight: "medium",
+                      color: "status-warning",
+                    }),
+                    ui.text(current.reason, {
+                      key: "write-confirm-reason-text",
+                      size: 11,
+                      color: "text-base",
+                      wrap: true,
+                      selectable: true,
+                      dir: "auto",
+                    }),
+                  ]),
+                ]
+              )
+            : null,
           ui.row(
             { key: "write-confirm-meta", w: "full", gap: 6, align: "center", wrap: true },
             kids([
@@ -2993,6 +3030,7 @@ module.exports = plugin.defineWindow((ctx) => {
               writeConfirm.tone,
               writeConfirm.icon,
               writeConfirm.write ? "1" : "0",
+              writeConfirm.reason,
               writeConfirm.command,
             ].join("|")
           : "none",

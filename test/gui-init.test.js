@@ -1334,6 +1334,7 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
     assert.equal(findByKey(dialogTree, "write-confirm-copy").props.variant, "outline");
     assert.equal(findByKey(dialogTree, "write-confirm-deny").props.variant, "ghost");
     assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "danger");
+    assert.equal(findByKey(dialogTree, "write-confirm-reason"), null);
     findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
     assert.deepEqual(host.copied, ["rm -rf /tmp/x"]);
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
@@ -2194,6 +2195,41 @@ test("settings dialog configures global approver, scope and model", async () => 
       filteredSelected.props.options.map((o) => o.label),
       ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("confirmation dialog explains why manual confirmation is required", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingConfirms: [
+      {
+        jobId: "job-reason",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        kind: "ssh",
+        action: "ssh_exec",
+        summary: "ssh: rm -rf /tmp/x",
+        command: "rm -rf /tmp/x",
+        write: true,
+        reason: "destructive command",
+      },
+    ],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    const dialogTree = dialog.render(view, {});
+    const reasonBox = findByKey(dialogTree, "write-confirm-reason");
+    assert.ok(reasonBox);
+    assert.equal(reasonBox.props.fill, "status-warning-bg");
+    assert.equal(findByKey(dialogTree, "write-confirm-reason-icon").props.name, "warning");
+    assert.equal(findByKey(dialogTree, "write-confirm-reason-title").content, "人工确认原因");
+    assert.equal(findByKey(dialogTree, "write-confirm-reason-text").content, "destructive command");
+    assert.equal(findByKey(dialogTree, "write-confirm-reason-text").props.selectable, true);
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
   } finally {
     cleanupWindow(host);
   }

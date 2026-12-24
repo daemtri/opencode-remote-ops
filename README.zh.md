@@ -130,7 +130,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；点击 **拒绝** 或关闭弹窗会记入审计。
+按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；自动审批可自动批准低风险操作，遇到高风险操作或审批失败时会弹出确认框并说明原因；点击 **拒绝** 或关闭弹窗会记入审计。
 
 ### 3. 面板与审计
 
@@ -146,7 +146,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **同机校验**：内置驱动仅在 `Servers.Endpoint().sameMachine === true` 时启用；无法确认或非同机时 fail-closed 报错，不回退到系统客户端。
 - **自动连接**：AI 首次使用某个连接时自动连接；写操作仍需先确认。连接失败会显示脱敏错误，下次 AI 操作自动重试。
 - **写确认与只读**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地把未知操作视为写/敏感操作；`s3_write`/`s3_delete` 固定需确认。只读分类只是确认策略，不是沙箱，请使用最小权限账号。
-- **审批方式与范围**：审批方式由全局设置决定（人工或自动模型），审批范围在每个连接和全局设置中选择（跟随全局设置 / 仅写操作 / 所有操作），跟随全局时使用全局范围，否则取更严格的一项。自动审批通过 server 插件的无会话 `experimental.generate` 接口调用全局审批模型（无历史、无工具），只发送操作元数据与脱敏后的命令/SQL，不发送凭据；模型拒绝则拒绝执行，未配置模型、超时、RPC 失败或返回格式错误时回退人工确认；只读连接仍直接拒绝写操作。
+- **审批方式与范围**：审批方式由全局设置决定（人工或自动模型），审批范围在每个连接和全局设置中选择（跟随全局设置 / 仅写操作 / 所有操作），跟随全局时使用全局范围，否则取更严格的一项。自动审批通过 server 插件的无会话 `experimental.generate` 接口调用全局审批模型（无历史、无工具），只发送操作元数据与脱敏后的命令/SQL，不发送凭据；模型可自动批准低风险操作，但不能替人拒绝；判定为高风险、未配置模型、超时、RPC 失败或返回格式错误时转人工确认，并在弹窗中显示原因；只读连接仍直接拒绝写操作。转人工确认的原因按 OpenCode 当前界面语言返回。
 - **Redis**：白名单只读命令免确认，其余命令确认；订阅/阻塞/事务控制命令直接拒绝；密码可为空。
 - **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
 - **SSH**：连接地址与本次凭据通过本地 RPC 临时传给 server 端内置 `ssh2` 驱动（仅同机 server）；主机密钥按插件数据目录 `known_hosts` 校验，未知主机按 accept-new 写回；不生成临时私钥文件、不调用系统 OpenSSH。
@@ -186,7 +186,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（279 个测试，19 个文件）
+test/                   单元测试与宿主模拟测试（281 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `279/279` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `281/281` 测试通过。
 
 ```bash
 node --check src/server.js
