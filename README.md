@@ -186,7 +186,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (282 tests, 19 files)
+test/                   unit tests and host simulation tests (283 tests, 19 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `282/282` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `283/283` tests pass.
 
 ```bash
 node --check src/server.js

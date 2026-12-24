@@ -19,11 +19,41 @@ test("buildApprovalPrompt includes operation details and strict JSON instruction
   assert.match(prompt, /not reject/i);
   assert.match(prompt, /human confirmation/i);
   assert.match(prompt, /"locale": "zh-CN"/);
-  assert.match(prompt, /Write the "reason" field in the language for locale "zh-CN"/);
+  assert.match(prompt, /MUST be written in Simplified Chinese/);
+  assert.match(prompt, /not English or any other language/i);
   assert.match(prompt, /ssh_exec/);
   assert.match(prompt, /prod-web/);
   assert.match(prompt, /rm -rf \/tmp\/x/);
   assert.match(prompt, /"write": true/);
+});
+
+test("buildApprovalPrompt names the requested language explicitly", () => {
+  const traditional = buildApprovalPrompt({
+    action: "ssh_exec",
+    connectionKind: "ssh",
+    write: true,
+    command: "touch /tmp/x",
+    locale: "zh-Hant",
+  });
+  assert.match(traditional, /MUST be written in Traditional Chinese/);
+
+  const japanese = buildApprovalPrompt({
+    action: "ssh_exec",
+    connectionKind: "ssh",
+    write: true,
+    command: "touch /tmp/x",
+    locale: "ja-JP",
+  });
+  assert.match(japanese, /MUST be written in Japanese/);
+
+  const unknown = buildApprovalPrompt({
+    action: "ssh_exec",
+    connectionKind: "ssh",
+    write: true,
+    command: "touch /tmp/x",
+    locale: "pt-BR",
+  });
+  assert.match(unknown, /MUST be written in the language for locale "pt-BR"/);
 });
 
 test("buildApprovalPrompt falls back to English for missing or invalid locale", () => {

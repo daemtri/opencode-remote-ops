@@ -10,14 +10,38 @@ function normalizeApprovalLocale(value) {
   return APPROVAL_LOCALE_PATTERN.test(raw) ? raw : "";
 }
 
+function approvalLanguageLabel(locale) {
+  if (!locale) return "English";
+  const lower = locale.toLowerCase();
+  if (
+    lower === "zht" ||
+    lower === "zh-tw" ||
+    lower === "zh-hk" ||
+    lower === "zh-mo" ||
+    lower.startsWith("zh-hant")
+  ) {
+    return "Traditional Chinese (繁體中文)";
+  }
+  if (lower === "zh" || lower.startsWith("zh-")) return "Simplified Chinese (简体中文)";
+  if (lower === "ja" || lower.startsWith("ja-")) return "Japanese (日本語)";
+  if (lower === "ko" || lower.startsWith("ko-")) return "Korean (한국어)";
+  if (lower === "de" || lower.startsWith("de-")) return "German (Deutsch)";
+  if (lower === "es" || lower.startsWith("es-")) return "Spanish (Español)";
+  if (lower === "fr" || lower.startsWith("fr-")) return "French (Français)";
+  if (lower === "en" || lower.startsWith("en-")) return "English";
+  return `the language for locale "${locale}"`;
+}
+
 export function buildApprovalPrompt(input) {
   const data = input && typeof input === "object" ? input : {};
   const rawCommand = String(data.command ?? "");
   const truncated = rawCommand.length > MAX_APPROVAL_COMMAND_CHARS;
   const locale = normalizeApprovalLocale(data.locale);
+  const languageLabel = approvalLanguageLabel(locale);
   const details = {
     action: String(data.action ?? ""),
     locale,
+    reasonLanguage: languageLabel,
     connection: {
       kind: String(data.connectionKind ?? ""),
       name: String(data.connectionName ?? ""),
@@ -32,7 +56,7 @@ export function buildApprovalPrompt(input) {
     truncated,
   };
   const languageInstruction = locale
-    ? `Write the "reason" field in the language for locale "${locale}" (the user's OpenCode interface language); keep JSON keys and decision values in English.`
+    ? `IMPORTANT: The user's OpenCode interface language is ${languageLabel} (${locale}). The "reason" field MUST be written in ${languageLabel}, not English or any other language, even though this prompt is in English. Keep JSON keys and decision values in English.`
     : 'Write the "reason" field in English; keep JSON keys and decision values in English.';
   return [
     "You are a security reviewer for remote infrastructure operations.",

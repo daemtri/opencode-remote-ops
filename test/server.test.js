@@ -143,7 +143,7 @@ test("approveOperation calls the stateless approval model and parses the verdict
   assert.deepEqual(calls[0].model, { providerID: "openai", id: "gpt-4o-mini" });
   assert.match(calls[0].prompt, /rm -rf \/tmp\/x/);
   assert.match(calls[0].prompt, /"locale": "zh-CN"/);
-  assert.match(calls[0].prompt, /Write the "reason" field in the language for locale "zh-CN"/);
+  assert.match(calls[0].prompt, /MUST be written in Simplified Chinese/);
   assert.equal(Object.prototype.hasOwnProperty.call(calls[0], "sessionID"), false);
 
   ctx.experimental.generate.text = async () => ({
