@@ -130,7 +130,7 @@ AI first calls `remote_list_connections` to obtain a `connectionId`, then calls 
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, e.g. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Depending on the effective approver and scope, operations run directly, are reviewed by the configured approval model (auto-approval), or open a confirmation dialog and run only after clicking **Run**. Auto-approval may approve low-risk operations automatically; high-risk operations or review failures open a confirmation dialog that shows the reason. Clicking **Deny** or closing the dialog records the denial in the audit log.
+Depending on the effective approver and scope, operations run directly, are reviewed by the configured approval model (auto-approval), or open a confirmation dialog and run only after clicking **Run**. Auto-approval may approve low-risk operations automatically; high-risk operations or review failures open a confirmation dialog that shows the reason. Clicking **Deny** or the dialog's close button records the denial in the audit log; clicking outside or pressing Esc keeps the confirmation open.
 
 ### 3. Panel and audit
 
@@ -186,7 +186,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (281 tests, 19 files)
+test/                   unit tests and host simulation tests (282 tests, 19 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `281/281` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `282/282` tests pass.
 
 ```bash
 node --check src/server.js

@@ -130,7 +130,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-依實際生效的審批方式與範圍，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；自動審批可自動批准低風險操作，遇到高風險操作或審批失敗時會彈出確認視窗並說明原因；點擊 **拒絕** 或關閉彈窗會記入稽核。
+依實際生效的審批方式與範圍，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；自動審批可自動批准低風險操作，遇到高風險操作或審批失敗時會彈出確認視窗並說明原因；點擊 **拒絕** 或彈窗右上角關閉按鈕會記入稽核；點擊彈窗外部或按 Esc 不會關閉確認，會繼續保持等待確認。
 
 ### 3. 面板與稽核
 
@@ -186,7 +186,7 @@ gui/
   init.js               window 半邊：面板、連線管理、設定、確認彈窗
   locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
   lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
-test/                   單元測試與宿主模擬測試（281 個測試，19 個檔案）
+test/                   單元測試與宿主模擬測試（282 個測試，19 個檔案）
 test-support/           測試輔助（I18n 模擬）
 docs/                   設計規格與實作計畫
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `281/281` 測試通過。
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `282/282` 測試通過。
 
 ```bash
 node --check src/server.js

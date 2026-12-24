@@ -130,7 +130,7 @@ Die KI ruft zuerst `remote_list_connections` auf, um die `connectionId` zu erhal
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, z. B. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Je nach wirksamem Genehmiger und Umfang laufen Vorgänge direkt, werden vom konfigurierten Genehmigungsmodell geprüft (automatische Genehmigung) oder öffnen einen Bestätigungsdialog und laufen erst nach Klick auf **Ausführen**. Die automatische Genehmigung kann Vorgänge mit geringem Risiko automatisch genehmigen; bei hohem Risiko oder Prüffehlern öffnet sich ein Bestätigungsdialog mit Begründung. Ein Klick auf **Ablehnen** oder das Schließen wird im Audit protokolliert.
+Je nach wirksamem Genehmiger und Umfang laufen Vorgänge direkt, werden vom konfigurierten Genehmigungsmodell geprüft (automatische Genehmigung) oder öffnen einen Bestätigungsdialog und laufen erst nach Klick auf **Ausführen**. Die automatische Genehmigung kann Vorgänge mit geringem Risiko automatisch genehmigen; bei hohem Risiko oder Prüffehlern öffnet sich ein Bestätigungsdialog mit Begründung. Ein Klick auf **Ablehnen** oder die Schaltfläche zum Schließen protokolliert die Ablehnung im Audit; ein Klick außerhalb oder Esc schließt die Bestätigung nicht, sondern lässt sie geöffnet.
 
 ### 3. Panel und Audit
 
@@ -186,7 +186,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (281 Tests, 19 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (282 Tests, 19 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `281/281` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `282/282` Tests.
 
 ```bash
 node --check src/server.js

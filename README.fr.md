@@ -130,7 +130,7 @@ L'IA appelle d'abord `remote_list_connections` pour obtenir `connectionId`, puis
 - Redis : `redis_command(connectionId, args, timeoutSec?)`, par exemple `["GET", "key"]`
 - S3 : `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Selon l'approbateur et la portée effectifs, les opérations s'exécutent directement, sont examinées par le modèle configuré (approbation automatique) ou ouvrent une boîte de confirmation et ne s'exécutent qu'après un clic sur **Exécuter** ; l'approbation automatique peut approuver les opérations à faible risque, mais les opérations à haut risque ou les échecs d'examen ouvrent une boîte de confirmation indiquant le motif ; un refus ou une fermeture est enregistré dans l'audit.
+Selon l'approbateur et la portée effectifs, les opérations s'exécutent directement, sont examinées par le modèle configuré (approbation automatique) ou ouvrent une boîte de confirmation et ne s'exécutent qu'après un clic sur **Exécuter** ; l'approbation automatique peut approuver les opérations à faible risque, mais les opérations à haut risque ou les échecs d'examen ouvrent une boîte de confirmation indiquant le motif ; un refus ou une fermeture est enregistré dans l'audit ; un clic à l'extérieur ou Échap ne ferme pas la confirmation, qui reste ouverte.
 
 ### 3. Panneau et audit
 
@@ -186,7 +186,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (281 tests, 19 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (282 tests, 19 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `281/281` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `282/282` tests passent.
 
 ```bash
 node --check src/server.js

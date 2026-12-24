@@ -130,7 +130,7 @@ AI는 먼저 `remote_list_connections`를 호출해 `connectionId`를 얻은 다
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, 예: `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-실제 적용되는 승인 방식과 범위에 따라 작업이 바로 실행되거나, 승인 모델이 판단하거나(자동 승인), 확인 대화상자에서 **실행**을 클릭할 때까지 대기합니다. 자동 승인은 저위험 작업을 자동으로 승인할 수 있으며, 고위험 작업이나 승인 실패 시에는 사유를 표시하는 확인 대화상자를 엽니다. **거부**를 클릭하거나 대화상자를 닫으면 감사 기록에 남습니다.
+실제 적용되는 승인 방식과 범위에 따라 작업이 바로 실행되거나, 승인 모델이 판단하거나(자동 승인), 확인 대화상자에서 **실행**을 클릭할 때까지 대기합니다. 자동 승인은 저위험 작업을 자동으로 승인할 수 있으며, 고위험 작업이나 승인 실패 시에는 사유를 표시하는 확인 대화상자를 엽니다. **거부** 또는 대화상자의 닫기 버튼을 클릭하면 감사 기록에 남습니다. 대화상자 바깥을 클릭하거나 Esc를 눌러도 확인창이 닫히지 않고 계속 대기합니다.
 
 ### 3. 패널 및 감사
 
@@ -186,7 +186,7 @@ gui/
   init.js               window 영역: 패널, 연결 관리, 설정, 확인 대화상자
   locales/              zh / zht / en / ja / ko / de / es / fr UI 문자열(OpenCode 언어 설정을 따름)
   lib/                  GUI CJS 순수 로직(secrets/redact/audit/commands/schema/parse/messages)
-test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 281개, 파일 19개)
+test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 282개, 파일 19개)
 test-support/           테스트 보조(I18n 모의)
 docs/                   설계 사양 및 구현 계획
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 및 ssh2 호스트 키/실행/SFTP/터널 드라이버 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 승인 방식/범위와 모델 판정 처리, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. 현재 `281/281` 테스트가 통과합니다.
+테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 및 ssh2 호스트 키/실행/SFTP/터널 드라이버 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 승인 방식/범위와 모델 판정 처리, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. 현재 `282/282` 테스트가 통과합니다.
 
 ```bash
 node --check src/server.js

@@ -3040,12 +3040,22 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     },
     onDismiss: () => {
-      if (writeConfirm) {
+      // Clicking outside or pressing Esc must not deny the operation. Reopen the
+      // same confirmation and keep waiting; only explicit Deny/Close settles false.
+      if (!writeConfirm) return;
+      task.defer(() => {
         const current = writeConfirm;
-        writeConfirm = null;
-        rev.Fire();
-        current.resolve(false);
-      }
+        if (!current) return;
+        try {
+          Dialog.Open(CONFIRM_DIALOG_ID);
+        } catch (e) {
+          if (writeConfirm === current) {
+            writeConfirm = null;
+            rev.Fire();
+            current.resolve(false);
+          }
+        }
+      });
     },
   });
 

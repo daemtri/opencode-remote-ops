@@ -130,7 +130,7 @@ La IA llama primero a `remote_list_connections` para obtener `connectionId` y de
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, por ejemplo `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Según el aprobador y el alcance efectivos, las operaciones se ejecutan directamente, las revisa el modelo configurado (aprobación automática) o abren un cuadro de confirmación y solo se ejecutan al hacer clic en **Ejecutar**; la aprobación automática puede aprobar operaciones de bajo riesgo, pero las de alto riesgo o los fallos de revisión abren un cuadro de confirmación que indica el motivo; al rechazar o cerrar el diálogo se registra en la auditoría.
+Según el aprobador y el alcance efectivos, las operaciones se ejecutan directamente, las revisa el modelo configurado (aprobación automática) o abren un cuadro de confirmación y solo se ejecutan al hacer clic en **Ejecutar**; la aprobación automática puede aprobar operaciones de bajo riesgo, pero las de alto riesgo o los fallos de revisión abren un cuadro de confirmación que indica el motivo; al rechazar o cerrar el diálogo se registra en la auditoría; hacer clic fuera o pulsar Esc mantiene abierta la confirmación.
 
 ### 3. Panel y auditoría
 
@@ -186,7 +186,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (281 pruebas, 19 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (282 pruebas, 19 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `281/281` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `282/282` pruebas.
 
 ```bash
 node --check src/server.js

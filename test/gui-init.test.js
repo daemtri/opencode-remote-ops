@@ -2200,6 +2200,54 @@ test("settings dialog configures global approver, scope and model", async () => 
   }
 });
 
+test("dismissing confirmation outside the dialog does not deny and reopens it", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingConfirms: [
+      {
+        jobId: "job-dismiss",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        kind: "ssh",
+        action: "ssh_exec",
+        summary: "ssh: touch /tmp/x",
+        command: "touch /tmp/x",
+        write: true,
+      },
+    ],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    const opensBefore = host.dialogOpens.filter(
+      (o) => o.id === "remote-ops-write-confirm"
+    ).length;
+
+    // Simulate the host closing the dialog because the user clicked outside or pressed Esc.
+    host.openDialogId = "";
+    dialog.onDismiss();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(host.requests.filter((r) => r.kind === "confirm").length, 0);
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    assert.equal(
+      host.dialogOpens.filter((o) => o.id === "remote-ops-write-confirm").length,
+      opensBefore + 1
+    );
+
+    // Explicit close still denies.
+    const dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "write-confirm-close").props.onPress({ kind: "press" });
+    await flush();
+    assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
+      { kind: "confirm", payload: { jobId: "job-dismiss", allow: false } },
+    ]);
+    assert.equal(host.openDialogId, "");
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("confirmation dialog explains why manual confirmation is required", async () => {
   const host = startWindow({
     connections: [sshConnection],

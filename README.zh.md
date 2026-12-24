@@ -130,7 +130,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；自动审批可自动批准低风险操作，遇到高风险操作或审批失败时会弹出确认框并说明原因；点击 **拒绝** 或关闭弹窗会记入审计。
+按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；自动审批可自动批准低风险操作，遇到高风险操作或审批失败时会弹出确认框并说明原因；点击 **拒绝** 或弹窗右上角关闭按钮会记入审计；点击弹窗外部或按 Esc 不会关闭确认，会继续保持等待确认。
 
 ### 3. 面板与审计
 
@@ -186,7 +186,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（281 个测试，19 个文件）
+test/                   单元测试与宿主模拟测试（282 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `281/281` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `282/282` 测试通过。
 
 ```bash
 node --check src/server.js
