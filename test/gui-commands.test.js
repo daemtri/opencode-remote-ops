@@ -11,14 +11,16 @@ const {
   sanitizeConnection,
   connectionTarget,
   normalizeTags,
-  normalizeApprovalMode,
+  normalizeApprovalApprover,
   normalizeApprovalScope,
   normalizeApprovalModel,
   modelDisplayLabel,
   filterApprovalModels,
-  stricterApprovalMode,
-  effectiveApprovalMode,
+  stricterApprovalScope,
+  effectiveApprovalScope,
   approvalPolicy,
+  legacyApprovalSettings,
+  legacyConnectionScope,
   validateConnectionInput,
   validateHost,
   validateUser,
@@ -176,7 +178,7 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
     name: "prod",
     kind: "ssh",
     tags: ["prod", "web"],
-    approvalMode: "auto",
+    approvalScope: "writes",
     readOnly: false,
     host: "10.0.0.5",
     port: 2222,
@@ -202,16 +204,14 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
   assert.equal(dbSafe.sshTunnel, "c-ssh");
 });
 
-test("approval mode helpers normalize values and pick the strictest mode", () => {
-  assert.equal(normalizeApprovalMode("auto", "writes"), "auto");
-  assert.equal(normalizeApprovalMode("writes", "auto"), "writes");
-  assert.equal(normalizeApprovalMode("all", "auto"), "all");
-  assert.equal(normalizeApprovalMode("bad", "writes"), "writes");
-  assert.equal(normalizeApprovalMode(undefined, "auto"), "auto");
+test("approval approver and scope helpers normalize values and pick the stricter scope", () => {
+  assert.equal(normalizeApprovalApprover("auto", "human"), "auto");
+  assert.equal(normalizeApprovalApprover("human", "auto"), "human");
+  assert.equal(normalizeApprovalApprover("bad", "human"), "human");
 
-  assert.equal(normalizeApprovalScope("all", "required"), "all");
-  assert.equal(normalizeApprovalScope("required", "all"), "required");
-  assert.equal(normalizeApprovalScope("bad", "required"), "required");
+  assert.equal(normalizeApprovalScope("all", "writes"), "all");
+  assert.equal(normalizeApprovalScope("writes", "all"), "writes");
+  assert.equal(normalizeApprovalScope("bad", "writes"), "writes");
 
   assert.deepEqual(normalizeApprovalModel({ providerId: " openai ", modelId: " gpt-4o " }), {
     providerId: "openai",
@@ -220,17 +220,49 @@ test("approval mode helpers normalize values and pick the strictest mode", () =>
   assert.equal(normalizeApprovalModel({ providerId: "", modelId: "x" }), null);
   assert.equal(normalizeApprovalModel(null), null);
 
-  assert.equal(stricterApprovalMode("auto", "writes"), "writes");
-  assert.equal(stricterApprovalMode("writes", "auto"), "writes");
-  assert.equal(stricterApprovalMode("all", "writes"), "all");
-  assert.equal(stricterApprovalMode("writes", "all"), "all");
-  assert.equal(stricterApprovalMode("auto", "auto"), "auto");
+  // All operations is stricter than writes only.
+  assert.equal(stricterApprovalScope("writes", "all"), "all");
+  assert.equal(stricterApprovalScope("all", "writes"), "all");
+  assert.equal(stricterApprovalScope("writes", "writes"), "writes");
+  assert.equal(effectiveApprovalScope("writes", "all"), "all");
+  assert.equal(effectiveApprovalScope("all", "writes"), "all");
+  assert.equal(effectiveApprovalScope("writes", "writes"), "writes");
+});
 
-  assert.equal(effectiveApprovalMode("writes", "auto"), "writes");
-  assert.equal(effectiveApprovalMode("auto", "writes"), "writes");
-  assert.equal(effectiveApprovalMode("auto", "all"), "all");
-  assert.equal(effectiveApprovalMode("all", "auto"), "all");
-  assert.equal(effectiveApprovalMode("auto", "auto"), "auto");
+test("legacy approval settings migrate while connections only carry approval scope", () => {
+  assert.deepEqual(legacyApprovalSettings("auto", "all"), {
+    approvalApprover: "auto",
+    approvalScope: "all",
+  });
+  assert.deepEqual(legacyApprovalSettings("auto", "required"), {
+    approvalApprover: "auto",
+    approvalScope: "writes",
+  });
+  assert.deepEqual(legacyApprovalSettings("writes", "all"), {
+    approvalApprover: "human",
+    approvalScope: "writes",
+  });
+  assert.deepEqual(legacyApprovalSettings("all", ""), {
+    approvalApprover: "human",
+    approvalScope: "all",
+  });
+  assert.equal(legacyConnectionScope("auto"), "writes");
+  assert.equal(legacyConnectionScope("writes"), "writes");
+  assert.equal(legacyConnectionScope("all"), "all");
+
+  // Connections only store approval scope; old approver fields are dropped.
+  assert.equal(sanitizeConnection({ ...sshConn, approvalMode: "all" }).approvalScope, "all");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      sanitizeConnection({ ...sshConn, approvalApprover: "human" }),
+      "approvalApprover"
+    ),
+    false
+  );
+  assert.equal(
+    sanitizeConnection({ ...sshConn, approvalMode: "all", approvalScope: "writes" }).approvalScope,
+    "writes"
+  );
 });
 
 test("modelDisplayLabel joins provider and model with a slash and filters searchably", () => {
@@ -269,26 +301,24 @@ test("modelDisplayLabel joins provider and model with a slash and filters search
   assert.deepEqual(filterApprovalModels(models, "missing"), []);
 });
 
-test("approvalPolicy resolves none, human, and AI approval per effective mode and scope", () => {
-  // Effective writes: only operations needing approval go to a human.
-  assert.equal(approvalPolicy("writes", "required", "auto", false), "none");
-  assert.equal(approvalPolicy("writes", "required", "auto", true), "human");
-  assert.equal(approvalPolicy("auto", "required", "writes", true), "human");
+test("approvalPolicy uses the global approver and the stricter approval scope", () => {
+  // Human approver + writes-only scope: only operations needing approval go to a human.
+  assert.equal(approvalPolicy("human", "writes", "writes", false), "none");
+  assert.equal(approvalPolicy("human", "writes", "writes", true), "human");
 
-  // Effective all: every operation goes to a human.
-  assert.equal(approvalPolicy("all", "required", "auto", false), "human");
-  assert.equal(approvalPolicy("auto", "required", "all", false), "human");
-  assert.equal(approvalPolicy("writes", "required", "all", false), "human");
+  // Any all-operations scope requires approval for every operation.
+  assert.equal(approvalPolicy("human", "writes", "all", false), "human");
+  assert.equal(approvalPolicy("human", "all", "writes", false), "human");
 
-  // Effective auto: required scope only reviews operations needing approval.
-  assert.equal(approvalPolicy("auto", "required", "auto", false), "none");
-  assert.equal(approvalPolicy("auto", "required", "auto", true), "ai");
-  // Scope all reviews every operation, including read-only ones.
-  assert.equal(approvalPolicy("auto", "all", "auto", false), "ai");
-  assert.equal(approvalPolicy("auto", "all", "auto", true), "ai");
+  // Automatic approver only changes who approves, not which operations need approval.
+  assert.equal(approvalPolicy("auto", "writes", "writes", false), "none");
+  assert.equal(approvalPolicy("auto", "writes", "writes", true), "ai");
+  assert.equal(approvalPolicy("auto", "writes", "all", false), "ai");
+  assert.equal(approvalPolicy("auto", "all", "writes", false), "ai");
+  assert.equal(approvalPolicy("auto", "all", "all", false), "ai");
 });
 
-test("sanitizeConnection keeps only non-sensitive metadata", () => {
+test("normalizeTags trims, dedupes case-insensitively, and caps at 12", () => {
   assert.deepEqual(normalizeTags([" prod ", "Prod", "", 7, "web"]), ["prod", "web"]);
   assert.deepEqual(normalizeTags("nope"), []);
   assert.deepEqual(normalizeTags(undefined), []);
@@ -296,7 +326,7 @@ test("sanitizeConnection keeps only non-sensitive metadata", () => {
   assert.equal(normalizeTags(many).length, 12);
 });
 
-test("validateConnectionInput validates approval models", () => {
+test("validateConnectionInput validates approval approver and scope", () => {
   const base = {
     name: "prod",
     kind: "ssh",
@@ -306,15 +336,14 @@ test("validateConnectionInput validates approval models", () => {
     auth: "key",
     sshKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
   };
-  assert.equal(validateConnectionInput({ ...base, approvalMode: "auto" }).ok, true);
-  assert.equal(validateConnectionInput({ ...base, approvalMode: "writes" }).ok, true);
-  assert.equal(validateConnectionInput({ ...base, approvalMode: "all" }).ok, true);
-  const invalid = validateConnectionInput({ ...base, approvalMode: "sometimes" });
-  assert.equal(invalid.ok, false);
-  assert.ok(invalid.errors.some((e) => /审批模式/.test(e)));
+  assert.equal(validateConnectionInput({ ...base, approvalScope: "writes" }).ok, true);
+  assert.equal(validateConnectionInput({ ...base, approvalScope: "all" }).ok, true);
+  const badScope = validateConnectionInput({ ...base, approvalScope: "required" });
+  assert.equal(badScope.ok, false);
+  assert.ok(badScope.errors.some((e) => /审批范围/.test(e)));
 });
 
-test("normalizeTags trims, dedupes case-insensitively, and caps at 12", () => {
+test("validateConnectionInput validates connection tags", () => {
   const base = {
     name: "prod",
     kind: "ssh",

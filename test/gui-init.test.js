@@ -1939,32 +1939,34 @@ test("connection form edits tags with suggestions and validates tag input", asyn
   }
 });
 
-test("connection form edits approval mode and saves it", async () => {
+test("connection form edits approval scope and saves it", async () => {
   const host = startWindow({
-    connections: [{ ...sshConnection, approvalMode: "all" }],
+    connections: [{ ...sshConnection, approvalScope: "all" }],
   });
   try {
     const opened = openNewConnectionForm(host);
     const dialog = opened.dialog;
     let dialogTree = opened.tree;
-    const modeSelect = findByKey(dialogTree, "form-approval-mode");
-    assert.ok(modeSelect);
-    assert.equal(modeSelect.props.value, "auto");
-    assert.deepEqual(modeSelect.props.options, [
-      { value: "auto", label: "自动审批" },
-      { value: "writes", label: "写操作审批" },
-      { value: "all", label: "所有操作需审批" },
+    assert.equal(findByKey(dialogTree, "form-approval-approver"), null);
+    const scopeSelect = findByKey(dialogTree, "form-approval-scope");
+    assert.ok(scopeSelect);
+    assert.equal(scopeSelect.props.value, "writes");
+    assert.deepEqual(scopeSelect.props.options, [
+      { value: "writes", label: "仅写操作" },
+      { value: "all", label: "所有操作" },
     ]);
-    findByKey(dialogTree, "form-approval-mode").props.onChange({ value: "writes" });
-    dialogTree = dialog.render(view, {});
-    assert.equal(findByKey(dialogTree, "form-approval-mode").props.value, "writes");
-    assert.equal(findByKey(dialogTree, "form-readonly-approval-hint"), null);
     const safetyRow = findByKey(dialogTree, "form-safety-row");
     assert.ok(safetyRow);
-    assert.ok(findByKey(safetyRow, "form-approval-mode"));
+    assert.ok(findByKey(safetyRow, "form-approval-scope"));
     assert.ok(findByKey(safetyRow, "form-readonly-switch"));
+    assert.equal(findByKey(safetyRow, "form-approval-approver"), null);
 
-    // Read-only is a hard guard; the form explains that approval mode only applies to reads.
+    findByKey(dialogTree, "form-approval-scope").props.onChange({ value: "all" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-approval-scope").props.value, "all");
+    assert.equal(findByKey(dialogTree, "form-readonly-approval-hint"), null);
+
+    // Read-only is a hard guard; the form explains that approval settings only apply to reads.
     findByKey(dialogTree, "form-readonly-switch").props.onChange({ checked: true });
     dialogTree = dialog.render(view, {});
     assert.ok(findByKey(dialogTree, "form-readonly-approval-hint"));
@@ -1985,31 +1987,39 @@ test("connection form edits approval mode and saves it", async () => {
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
     const saves = host.requests.filter((r) => r.kind === "saveConnection");
     assert.equal(saves.length, 1);
-    assert.equal(saves[0].payload.approvalMode, "writes");
+    assert.equal(saves[0].payload.approvalScope, "all");
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(saves[0].payload, "approvalApprover"),
+      false
+    );
 
-    // Editing loads the saved approval mode and saves changes.
+    // Editing loads the saved approval scope and saves changes.
     const edits = openEditConnectionForm(host, "c1");
     dialogTree = edits.tree;
-    assert.equal(findByKey(dialogTree, "form-approval-mode").props.value, "all");
-    findByKey(dialogTree, "form-approval-mode").props.onChange({ value: "auto" });
+    assert.equal(findByKey(dialogTree, "form-approval-scope").props.value, "all");
+    findByKey(dialogTree, "form-approval-scope").props.onChange({ value: "writes" });
     dialogTree = edits.dialog.render(view, {});
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
     const editSaves = host.requests.filter((r) => r.kind === "saveConnection");
     assert.equal(editSaves.length, 2);
     assert.equal(editSaves[1].payload.id, "c1");
-    assert.equal(editSaves[1].payload.approvalMode, "auto");
+    assert.equal(editSaves[1].payload.approvalScope, "writes");
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(editSaves[1].payload, "approvalApprover"),
+      false
+    );
   } finally {
     cleanupWindow(host);
   }
 });
 
-test("settings dialog configures global approval mode, scope and model", async () => {
+test("settings dialog configures global approver, scope and model", async () => {
   const host = startWindow({
     connections: [sshConnection],
     settings: {
       saveOutputSummary: false,
-      approvalMode: "writes",
-      approvalAutoScope: "required",
+      approvalApprover: "human",
+      approvalScope: "writes",
       approvalModel: null,
     },
   });
@@ -2017,42 +2027,57 @@ test("settings dialog configures global approval mode, scope and model", async (
     const tree = host.panel.render(view, panelProps);
     // Status bar only shows status; approval controls are not in the footer.
     assert.equal(findByKey(tree, "footer-approval"), null);
-    assert.equal(findByKey(tree, "remote-ops-approval-mode"), null);
+    assert.equal(findByKey(tree, "remote-ops-approval-approver"), null);
 
     findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
     const dialog = host.dialogs["remote-ops-settings"];
     let settingsTree = dialog.render(view, {});
     assert.ok(findByText(settingsTree, "审批"));
-    const modeSelect = findByKey(settingsTree, "remote-ops-approval-mode");
-    assert.ok(modeSelect);
-    assert.equal(modeSelect.props.value, "writes");
-    assert.deepEqual(modeSelect.props.options, [
+    assert.ok(findByText(settingsTree, "审批方式仅由全局设置决定"));
+    const approverSelect = findByKey(settingsTree, "remote-ops-approval-approver");
+    assert.ok(approverSelect);
+    assert.equal(approverSelect.props.value, "human");
+    assert.deepEqual(approverSelect.props.options, [
+      { value: "human", label: "人工审批" },
       { value: "auto", label: "自动审批" },
-      { value: "writes", label: "写操作审批" },
-      { value: "all", label: "所有操作需审批" },
+    ]);
+    const scopeSelect = findByKey(settingsTree, "remote-ops-approval-scope");
+    assert.ok(scopeSelect);
+    assert.equal(scopeSelect.props.value, "writes");
+    assert.deepEqual(scopeSelect.props.options, [
+      { value: "writes", label: "仅写操作" },
+      { value: "all", label: "所有操作" },
     ]);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
-    assert.equal(findByKey(settingsTree, "remote-ops-approval-scope"), null);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-model"), null);
 
-    // Switching to auto sends a partial update.
-    modeSelect.props.onChange({ value: "auto" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
-      { kind: "updateSettings", payload: { approvalMode: "auto" } },
+    // Switching approver/scope sends partial updates.
+    approverSelect.props.onChange({ value: "auto" });
+    scopeSelect.props.onChange({ value: "all" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-2), [
+      { kind: "updateSettings", payload: { approvalApprover: "auto" } },
+      { kind: "updateSettings", payload: { approvalScope: "all" } },
     ]);
 
-    // Auto mode without a model shows the search field + dropdown, warning, privacy hint and scope picker.
+    // Automatic approval without a model shows the search field + dropdown, warning and privacy hint.
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
         settings: {
           saveOutputSummary: false,
-          approvalMode: "auto",
-          approvalAutoScope: "required",
+          approvalApprover: "auto",
+          approvalScope: "writes",
           approvalModel: null,
         },
       })
     );
     settingsTree = dialog.render(view, {});
+    const whoCol = findByKey(settingsTree, "settings-approval-who");
+    assert.ok(whoCol);
+    assert.ok(findByKey(whoCol, "remote-ops-approval-approver"));
+    assert.ok(findByKey(whoCol, "remote-ops-approval-model-search"));
+    assert.ok(findByKey(whoCol, "remote-ops-approval-model"));
+    assert.equal(findByKey(whoCol, "remote-ops-approval-scope"), null);
     const modelSearch = findByKey(settingsTree, "remote-ops-approval-model-search");
     assert.ok(modelSearch);
     const modelSearchEditor = modelSearch.props.editor;
@@ -2078,13 +2103,7 @@ test("settings dialog configures global approval mode, scope and model", async (
     );
     assert.ok(findByText(settingsTree, "启用自动审批需要选择审批模型"));
     assert.ok(findByText(settingsTree, "自动审批会将操作内容发送给所选模型提供商"));
-    const scopeSelect = findByKey(settingsTree, "remote-ops-approval-scope");
-    assert.ok(scopeSelect);
-    assert.equal(scopeSelect.props.value, "required");
-    assert.deepEqual(scopeSelect.props.options, [
-      { value: "required", label: "仅需确认的操作" },
-      { value: "all", label: "所有操作" },
-    ]);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "writes");
 
     // Search filters the dropdown options by provider or model name and shows a no-match state.
     modelSearchEditor.SetText("claude");
@@ -2103,18 +2122,15 @@ test("settings dialog configures global approval mode, scope and model", async (
     modelSearchEditor.SetText("");
     settingsTree = dialog.render(view, {});
 
-    // Choosing a model from the dropdown and scope sends normalized updates.
+    // Choosing a model from the dropdown sends a normalized update.
     findByKey(settingsTree, "remote-ops-approval-model").props.onChange({
       value: JSON.stringify(["anthropic", "claude-haiku"]),
     });
-    findByKey(settingsTree, "remote-ops-approval-scope").props.onChange({ value: "all" });
-    const updates = host.requests.filter((r) => r.kind === "updateSettings");
-    assert.deepEqual(updates.slice(-2), [
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
       {
         kind: "updateSettings",
         payload: { approvalModel: { providerId: "anthropic", modelId: "claude-haiku" } },
       },
-      { kind: "updateSettings", payload: { approvalAutoScope: "all" } },
     ]);
 
     // Saved model renders selected and clears the warning; missing catalog models stay visible.
@@ -2123,8 +2139,8 @@ test("settings dialog configures global approval mode, scope and model", async (
         connections: [sshConnection],
         settings: {
           saveOutputSummary: false,
-          approvalMode: "auto",
-          approvalAutoScope: "all",
+          approvalApprover: "auto",
+          approvalScope: "all",
           approvalModel: { providerId: "gone", modelId: "old-model" },
         },
       })
@@ -2145,8 +2161,8 @@ test("settings dialog configures global approval mode, scope and model", async (
         connections: [sshConnection],
         settings: {
           saveOutputSummary: false,
-          approvalMode: "auto",
-          approvalAutoScope: "required",
+          approvalApprover: "auto",
+          approvalScope: "writes",
           approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
         },
       })

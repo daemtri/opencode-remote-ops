@@ -1453,7 +1453,7 @@ test("secrets unavailable refuses to save credential connections", async () => {
   }
 });
 
-test("approval mode takes the strictest of global and connection settings", async () => {
+test("approval approver is global and approval scope takes the stricter setting", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -1465,17 +1465,21 @@ test("approval mode takes the strictest of global and connection settings", asyn
       timedOut: false,
       hostKeyLine: "",
     });
-    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    const approvalCalls = [];
+    host.rpc.approveHandler = (input) => {
+      approvalCalls.push(input);
+      return { ok: true, decision: "approve", reason: "safe" };
+    };
+    host.latest.request("saveConnection", sshPayload(host, { approvalScope: "writes" }));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
-    assert.equal(conn.approvalMode, "auto");
+    assert.equal(conn.approvalScope, "writes");
+    assert.equal(Object.prototype.hasOwnProperty.call(conn, "approvalApprover"), false);
 
-    // Global "all" overrides connection "auto": read-only jobs need human confirmation.
-    host.latest.request("updateSettings", { approvalMode: "all" });
-    await waitFor(() => host.latest.settings.approvalMode === "all");
+    // Defaults (global human + writes): reads run, writes need human approval.
     host.rpc.incoming.push(
       makeReq({
-        id: "job-all-read",
+        id: "job-default-read",
         action: "ssh_exec",
         connectionId: conn.id,
         payload: { command: "ls", timeoutSec: 10 },
@@ -1483,35 +1487,40 @@ test("approval mode takes the strictest of global and connection settings", asyn
         meta: { readOnly: true },
       })
     );
-    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-all-read"));
-    const pendingRead = host.latest.pendingConfirms.find((p) => p.jobId === "job-all-read");
-    assert.equal(pendingRead.write, false);
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-default-read"));
     assert.equal(
-      host.latest.operations.some((op) => op.id === "job-all-read" && op.status === "waiting_confirm"),
-      true
-    );
-    host.latest.request("confirm", { jobId: "job-all-read", allow: true });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-all-read"));
-    const readAudit = host.storeValues.audit.find((e) => e.id === "job-all-read");
-    assert.equal(readAudit.approvalMode, "all");
-    assert.equal(readAudit.approvalSource, "human");
-    assert.equal(readAudit.approvalDecision, "approve");
-
-    // Connection "all" overrides global "auto".
-    host.latest.request("saveConnection", {
-      ...sshPayload(host, { approvalMode: "all" }),
-      id: conn.id,
-      sshKey: "",
-    });
-    host.latest.request("updateSettings", { approvalMode: "auto" });
-    await waitFor(
-      () =>
-        host.latest.connections[0].approvalMode === "all" &&
-        host.latest.settings.approvalMode === "auto"
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-default-read"),
+      false
     );
     host.rpc.incoming.push(
       makeReq({
-        id: "job-conn-all-read",
+        id: "job-default-write",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/a", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-default-write")
+    );
+    host.latest.request("confirm", { jobId: "job-default-write", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-default-write"));
+    const defaultAudit = host.storeValues.audit.find((e) => e.id === "job-default-write");
+    assert.equal(defaultAudit.approvalApprover, "human");
+    assert.equal(defaultAudit.approvalScope, "writes");
+    assert.equal(defaultAudit.approvalSource, "human");
+
+    // Global "all operations" scope makes read-only jobs require human confirmation too.
+    host.latest.request("updateSettings", {
+      approvalApprover: "human",
+      approvalScope: "all",
+    });
+    await waitFor(() => host.latest.settings.approvalScope === "all");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-all-read",
         action: "ssh_exec",
         connectionId: conn.id,
         payload: { command: "pwd", timeoutSec: 10 },
@@ -1519,26 +1528,33 @@ test("approval mode takes the strictest of global and connection settings", asyn
         meta: { readOnly: true },
       })
     );
-    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-conn-all-read"));
-    assert.equal(host.rpc.calls.some((c) => c.method === "approveOperation"), false);
-    host.latest.request("confirm", { jobId: "job-conn-all-read", allow: false });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-conn-all-read"));
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-all-read"));
+    const pendingRead = host.latest.pendingConfirms.find((p) => p.jobId === "job-all-read");
+    assert.equal(pendingRead.write, false);
+    host.latest.request("confirm", { jobId: "job-all-read", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-all-read"));
+    const readAudit = host.storeValues.audit.find((e) => e.id === "job-all-read");
+    assert.equal(readAudit.approvalApprover, "human");
+    assert.equal(readAudit.approvalScope, "all");
 
-    // Global "writes" + connection "auto": only writes need human confirmation.
+    // Connection "all operations" scope overrides global writes-only scope, even with a human approver.
     host.latest.request("saveConnection", {
-      ...sshPayload(host, { approvalMode: "auto" }),
+      ...sshPayload(host, { approvalScope: "all" }),
       id: conn.id,
       sshKey: "",
     });
-    host.latest.request("updateSettings", { approvalMode: "writes" });
+    host.latest.request("updateSettings", {
+      approvalApprover: "human",
+      approvalScope: "writes",
+    });
     await waitFor(
       () =>
-        host.latest.connections[0].approvalMode === "auto" &&
-        host.latest.settings.approvalMode === "writes"
+        host.latest.connections[0].approvalScope === "all" &&
+        host.latest.settings.approvalScope === "writes"
     );
     host.rpc.incoming.push(
       makeReq({
-        id: "job-writes-read",
+        id: "job-conn-all",
         action: "ssh_exec",
         connectionId: conn.id,
         payload: { command: "id", timeoutSec: 10 },
@@ -1546,8 +1562,51 @@ test("approval mode takes the strictest of global and connection settings", asyn
         meta: { readOnly: true },
       })
     );
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-writes-read"));
-    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-writes-read"), false);
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-conn-all"));
+    host.latest.request("confirm", { jobId: "job-conn-all", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-conn-all"));
+
+    // Global automatic approver applies to operations allowed by the effective scope; reads still run when scope is writes.
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { approvalScope: "writes" }),
+      id: conn.id,
+      sshKey: "",
+    });
+    host.latest.request("updateSettings", {
+      approvalApprover: "auto",
+      approvalScope: "writes",
+      approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+    });
+    await waitFor(
+      () =>
+        host.latest.connections[0].approvalScope === "writes" &&
+        host.latest.settings.approvalApprover === "auto" &&
+        !!host.latest.settings.approvalModel
+    );
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-global-auto-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-global-auto-read"));
+    assert.equal(approvalCalls.length, 0);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-global-auto-write",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/b", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-global-auto-write"));
+    assert.equal(approvalCalls.length, 1);
   } finally {
     cleanupHost(host);
   }
@@ -1571,15 +1630,19 @@ test("automatic approval reviews operations with the configured model and fails 
       approvalCalls.push(input);
       return approvalResult;
     };
-    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    host.latest.request("saveConnection", sshPayload(host, { approvalScope: "writes" }));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     host.latest.request("updateSettings", {
-      approvalMode: "auto",
+      approvalApprover: "auto",
+      approvalScope: "writes",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
     });
     await waitFor(
-      () => host.latest.settings.approvalMode === "auto" && !!host.latest.settings.approvalModel
+      () =>
+        host.latest.settings.approvalApprover === "auto" &&
+        host.latest.settings.approvalScope === "writes" &&
+        !!host.latest.settings.approvalModel
     );
 
     // Read-only job bypasses approval in the required scope.
@@ -1623,7 +1686,8 @@ test("automatic approval reviews operations with the configured model and fails 
     assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-ok"), false);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-ai-ok" && op.status === "ok"));
     const okAudit = host.storeValues.audit.find((e) => e.id === "job-ai-ok");
-    assert.equal(okAudit.approvalMode, "auto");
+    assert.equal(okAudit.approvalApprover, "auto");
+    assert.equal(okAudit.approvalScope, "writes");
     assert.equal(okAudit.approvalSource, "ai");
     assert.equal(okAudit.approvalDecision, "approve");
 
@@ -1739,17 +1803,17 @@ test("automatic approval scope all reviews reads while read-only connections sti
       approvalCalls.push(input);
       return { ok: true, decision: "approve", reason: "ok" };
     };
-    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    host.latest.request("saveConnection", sshPayload(host, { approvalScope: "writes" }));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     host.latest.request("updateSettings", {
-      approvalMode: "auto",
-      approvalAutoScope: "all",
+      approvalApprover: "auto",
+      approvalScope: "all",
       approvalModel: { providerId: "p", modelId: "m" },
     });
     await waitFor(
       () =>
-        host.latest.settings.approvalAutoScope === "all" && !!host.latest.settings.approvalModel
+        host.latest.settings.approvalScope === "all" && !!host.latest.settings.approvalModel
     );
     host.rpc.incoming.push(
       makeReq({

@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持连接级与全局审批模式（自动审批 / 写操作审批 / 所有操作需审批，取更严格的一项）、只读连接和自动连接。
+- **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持连接级与全局审批范围（仅写操作 / 所有操作，取更严格的一项）、全局审批方式（人工 / 自动审批模型）、只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供 SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 13 个工具。
 - **内置驱动**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 隧道使用 `ssh2` 库（不调用本机 `ssh`/`scp`）；不需要安装数据库客户端、Redis 客户端、AWS CLI 或 OpenSSH。
@@ -130,13 +130,13 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-按实际生效的审批模式，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；点击 **拒绝** 或关闭弹窗会记入审计。
+按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；点击 **拒绝** 或关闭弹窗会记入审计。
 
 ### 3. 面板与审计
 
 - **主面板**：连接状态摘要、操作流与连接管理之间通过单个按钮切换、按连接/只看写筛选、清空显示、设置入口。
 - **连接管理视图**：按名称、主机或标签搜索，按协议和标签筛选；连接卡片显示类型标签、目标地址和标签；支持编辑/删除（删除需确认），新建/编辑在独立弹窗中完成。
-- **设置弹窗**：全局审批模式、审批模型、自动审批范围；开关「审计保存脱敏输出摘要」，清空审计记录（需确认）。
+- **设置弹窗**：全局审批方式（人工 / 自动）、审批范围（仅写操作 / 所有操作）、审批模型（自动审批时显示）；开关「审计保存脱敏输出摘要」，清空审计记录（需确认）。
 - 操作流「清空」只清除内存中的显示，不删除审计；审计最多保留 500 条。
 
 ## 安全模型
@@ -146,7 +146,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **同机校验**：内置驱动仅在 `Servers.Endpoint().sameMachine === true` 时启用；无法确认或非同机时 fail-closed 报错，不回退到系统客户端。
 - **自动连接**：AI 首次使用某个连接时自动连接；写操作仍需先确认。连接失败会显示脱敏错误，下次 AI 操作自动重试。
 - **写确认与只读**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地把未知操作视为写/敏感操作；`s3_write`/`s3_delete` 固定需确认。只读分类只是确认策略，不是沙箱，请使用最小权限账号。
-- **审批模式**：每个连接可设置审批模式（自动审批 / 写操作审批 / 所有操作需审批），全局设置提供默认模式，最终取两者中更严格的一项。自动审批通过 server 插件的无会话 `experimental.generate` 接口调用全局审批模型（无历史、无工具），只发送操作元数据与脱敏后的命令/SQL，不发送凭据；模型拒绝则拒绝执行，未配置模型、超时、RPC 失败或返回格式错误时回退人工确认；只读连接仍直接拒绝写操作。
+- **审批方式与范围**：审批方式由全局设置决定（人工或自动模型），审批范围在每个连接和全局设置中选择（仅写操作或所有操作），取更严格的一项。自动审批通过 server 插件的无会话 `experimental.generate` 接口调用全局审批模型（无历史、无工具），只发送操作元数据与脱敏后的命令/SQL，不发送凭据；模型拒绝则拒绝执行，未配置模型、超时、RPC 失败或返回格式错误时回退人工确认；只读连接仍直接拒绝写操作。
 - **Redis**：白名单只读命令免确认，其余命令确认；订阅/阻塞/事务控制命令直接拒绝；密码可为空。
 - **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
 - **SSH**：连接地址与本次凭据通过本地 RPC 临时传给 server 端内置 `ssh2` 驱动（仅同机 server）；主机密钥按插件数据目录 `known_hosts` 校验，未知主机按 accept-new 写回；不生成临时私钥文件、不调用系统 OpenSSH。
@@ -186,7 +186,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（278 个测试，19 个文件）
+test/                   单元测试与宿主模拟测试（279 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批模式与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `278/278` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `279/279` 测试通过。
 
 ```bash
 node --check src/server.js

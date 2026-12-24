@@ -57,17 +57,17 @@ function validateName(value) {
 
 const MAX_CONNECTION_TAGS = 12;
 const MAX_CONNECTION_TAG_CHARS = 32;
-const APPROVAL_MODES = ["auto", "writes", "all"];
-const APPROVAL_SCOPES = ["required", "all"];
-const APPROVAL_STRICTNESS = { auto: 0, writes: 1, all: 2 };
+const APPROVAL_APPROVERS = ["human", "auto"];
+const APPROVAL_SCOPES = ["writes", "all"];
+const LEGACY_APPROVAL_MODES = ["auto", "writes", "all"];
 
-function normalizeApprovalMode(value, fallback = "auto") {
-  const fb = APPROVAL_MODES.indexOf(fallback) >= 0 ? fallback : "auto";
-  return APPROVAL_MODES.indexOf(value) >= 0 ? value : fb;
+function normalizeApprovalApprover(value, fallback = "human") {
+  const fb = APPROVAL_APPROVERS.indexOf(fallback) >= 0 ? fallback : "human";
+  return APPROVAL_APPROVERS.indexOf(value) >= 0 ? value : fb;
 }
 
-function normalizeApprovalScope(value, fallback = "required") {
-  const fb = APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "required";
+function normalizeApprovalScope(value, fallback = "writes") {
+  const fb = APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "writes";
   return APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
 }
 
@@ -104,26 +104,41 @@ function filterApprovalModels(models, query) {
   );
 }
 
-function stricterApprovalMode(a, b) {
-  const left = normalizeApprovalMode(a, "auto");
-  const right = normalizeApprovalMode(b, "auto");
-  return APPROVAL_STRICTNESS[left] >= APPROVAL_STRICTNESS[right] ? left : right;
+function stricterApprovalScope(a, b) {
+  const left = normalizeApprovalScope(a, "writes");
+  const right = normalizeApprovalScope(b, "writes");
+  return left === "all" || right === "all" ? "all" : "writes";
 }
 
-function effectiveApprovalMode(globalMode, connectionMode) {
-  return stricterApprovalMode(
-    normalizeApprovalMode(globalMode, "writes"),
-    normalizeApprovalMode(connectionMode, "auto")
+function effectiveApprovalScope(globalScope, connectionScope) {
+  return stricterApprovalScope(
+    normalizeApprovalScope(globalScope, "writes"),
+    normalizeApprovalScope(connectionScope, "writes")
   );
 }
 
-function approvalPolicy(globalMode, autoScope, connectionMode, operationNeedsApproval) {
-  const mode = effectiveApprovalMode(globalMode, connectionMode);
-  const needs = operationNeedsApproval === true;
-  if (mode === "all") return "human";
-  if (mode === "writes") return needs ? "human" : "none";
-  const scope = normalizeApprovalScope(autoScope, "required");
-  return needs || scope === "all" ? "ai" : "none";
+function approvalPolicy(globalApprover, globalScope, connectionScope, operationNeedsApproval) {
+  const approver = normalizeApprovalApprover(globalApprover, "human");
+  const scope = effectiveApprovalScope(globalScope, connectionScope);
+  const needsApproval = scope === "all" || operationNeedsApproval === true;
+  if (!needsApproval) return "none";
+  return approver === "auto" ? "ai" : "human";
+}
+
+function legacyApprovalSettings(mode, autoScope) {
+  const m = LEGACY_APPROVAL_MODES.indexOf(mode) >= 0 ? mode : "writes";
+  if (m === "auto") {
+    return {
+      approvalApprover: "auto",
+      approvalScope: String(autoScope) === "all" ? "all" : "writes",
+    };
+  }
+  if (m === "all") return { approvalApprover: "human", approvalScope: "all" };
+  return { approvalApprover: "human", approvalScope: "writes" };
+}
+
+function legacyConnectionScope(mode) {
+  return mode === "all" ? "all" : "writes";
 }
 
 function normalizeTags(value) {
@@ -408,7 +423,10 @@ function sanitizeConnection(conn) {
     name: String(c.name ?? ""),
     kind,
     tags: normalizeTags(c.tags),
-    approvalMode: normalizeApprovalMode(c.approvalMode, "auto"),
+    approvalScope:
+      c.approvalScope !== undefined
+        ? normalizeApprovalScope(c.approvalScope, "writes")
+        : legacyConnectionScope(c.approvalMode),
     readOnly: c.readOnly === true,
     host: isSsh ? String(c.host ?? "") : "",
     port: isSsh ? (Number.isInteger(port) && port > 0 ? port : 22) : 0,
@@ -490,8 +508,8 @@ function validateConnectionInput(input, existing = null) {
     return { ok: false, errors };
   }
 
-  if (form.approvalMode !== undefined && APPROVAL_MODES.indexOf(form.approvalMode) < 0) {
-    errors.push(msg("validation.approvalMode.invalid", "审批模式无效"));
+  if (form.approvalScope !== undefined && APPROVAL_SCOPES.indexOf(form.approvalScope) < 0) {
+    errors.push(msg("validation.approvalScope.invalid", "审批范围无效"));
   }
 
   if (form.tags !== undefined) {
@@ -659,14 +677,16 @@ module.exports = {
   normalizeTags,
   MAX_CONNECTION_TAGS,
   MAX_CONNECTION_TAG_CHARS,
-  normalizeApprovalMode,
+  normalizeApprovalApprover,
   normalizeApprovalScope,
   normalizeApprovalModel,
   modelDisplayLabel,
   filterApprovalModels,
-  stricterApprovalMode,
-  effectiveApprovalMode,
+  stricterApprovalScope,
+  effectiveApprovalScope,
   approvalPolicy,
+  legacyApprovalSettings,
+  legacyConnectionScope,
   validateLocalPath,
   validateRemotePath,
   normalizeS3Endpoint,

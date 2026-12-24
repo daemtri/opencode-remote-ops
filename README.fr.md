@@ -8,7 +8,7 @@
 
 ## Fonctionnalités
 
-- **Gestion unifiée des connexions** : le panneau latéral bascule entre **Opérations** et **Connexions** ; la vue Connexions permet de rechercher par nom, hôte ou étiquette, de filtrer par protocole et étiquettes et de gérer les connexions SSH, MySQL, PostgreSQL, Redis et S3. La création/modification s'effectue dans une boîte de dialogue séparée ; les modes d'approbation par connexion et globaux (automatique / écritures / toutes, le plus strict s'applique), les connexions en lecture seule et la connexion automatique sont pris en charge.
+- **Gestion unifiée des connexions** : le panneau latéral bascule entre **Opérations** et **Connexions** ; la vue Connexions permet de rechercher par nom, hôte ou étiquette, de filtrer par protocole et étiquettes et de gérer les connexions SSH, MySQL, PostgreSQL, Redis et S3. La création/modification s'effectue dans une boîte de dialogue séparée ; la portée d'approbation par connexion et globale (écritures uniquement / toutes les opérations, le plus strict s'applique), l'approbateur global (humain / modèle automatique), les connexions en lecture seule et la connexion automatique sont pris en charge.
 - **Interface multilingue** : les textes de l'interface suivent la langue d'OpenCode ; langues intégrées : chinois simplifié, chinois traditionnel, anglais, japonais, coréen, allemand, espagnol et français ; les autres langues basculent vers l'anglais, et les panneaux et boîtes de dialogue ouverts se mettent à jour en temps réel lors du changement de langue.
 - **Intégration des outils IA** : 13 outils couvrant l'exécution SSH, l'envoi/téléchargement de fichiers SSH, les requêtes SQL, l'inspection de schéma de tables, les commandes Redis et les opérations sur les objets S3.
 - **Pilotes intégrés** : la moitié serveur utilise `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` du runtime Bun fourni avec OpenCode Desktop et `ssh2` pour SSH/SFTP/tunnels (sans `ssh`/`scp` locaux). Aucun client de base de données, Redis CLI, AWS CLI ni installation d'OpenSSH n'est nécessaire.
@@ -130,13 +130,13 @@ L'IA appelle d'abord `remote_list_connections` pour obtenir `connectionId`, puis
 - Redis : `redis_command(connectionId, args, timeoutSec?)`, par exemple `["GET", "key"]`
 - S3 : `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Selon le mode d'approbation effectif, les opérations s'exécutent directement, sont examinées par le modèle d'approbation configuré (approbation automatique) ou ouvrent une boîte de confirmation et ne s'exécutent qu'après un clic sur **Exécuter** ; un refus ou une fermeture est enregistré dans l'audit.
+Selon l'approbateur et la portée effectifs, les opérations s'exécutent directement, sont examinées par le modèle configuré (approbation automatique) ou ouvrent une boîte de confirmation et ne s'exécutent qu'après un clic sur **Exécuter** ; un refus ou une fermeture est enregistré dans l'audit.
 
 ### 3. Panneau et audit
 
 - **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
 - **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier.
-- **Boîte de paramètres** : mode d'approbation global, modèle d'approbation et portée de l'approbation automatique, activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation).
+- **Boîte de paramètres** : approbation globale par (humain / automatique), portée d'approbation (écritures uniquement / toutes les opérations), modèle d'approbation (pour l'approbation automatique), activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation).
 - **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire, sans supprimer l'audit ; l'audit conserve au maximum 500 entrées.
 
 ## Modèle de sécurité
@@ -146,7 +146,7 @@ Selon le mode d'approbation effectif, les opérations s'exécutent directement, 
 - **Vérification sur la même machine** : les pilotes intégrés ne sont activés que si `Servers.Endpoint().sameMachine === true` ; s'il est impossible de le confirmer ou si le serveur est sur une autre machine, l'opération échoue en fail-closed au lieu de se rabattre sur les clients système.
 - **Connexion automatique** : la première utilisation d'une connexion par l'IA se connecte automatiquement ; les écritures nécessitent toujours une confirmation préalable. En cas d'échec, une erreur masquée s'affiche et la tentative est relancée automatiquement à l'opération IA suivante.
 - **Confirmation des écritures et lecture seule** : `classifyCommand` / `classifySql` / `classifyRedisCommand` considèrent prudemment les opérations inconnues comme des écritures/sensibles ; `s3_write`/`s3_delete` nécessitent toujours une confirmation. La classification lecture seule n'est qu'une politique de confirmation, pas un sandbox ; utilisez des comptes à privilèges minimaux.
-- **Modes d'approbation** : chaque connexion a un mode d'approbation (automatique / approuver les écritures / approuver toutes les opérations) et les paramètres globaux fournissent un mode par défaut ; le plus strict s'applique. L'approbation automatique appelle le modèle configuré via l'API sans état `experimental.generate` du plugin serveur (sans historique ni outils) en n'envoyant que les métadonnées de l'opération et les détails de commande/SQL masqués, jamais les identifiants. Un refus du modèle rejette l'opération ; l'absence de modèle, un timeout, une erreur RPC ou une sortie invalide bascule en confirmation manuelle ; les connexions en lecture seule refusent toujours les écritures.
+- **Approbateur et portée** : l'approbateur est configuré globalement (humain ou modèle configuré), tandis que la portée d'approbation (écritures uniquement ou toutes les opérations) se règle par connexion et globalement, le plus strict s'appliquant. L'approbation automatique appelle le modèle configuré via l'API sans état `experimental.generate` du plugin serveur (sans historique ni outils) en n'envoyant que les métadonnées de l'opération et les détails de commande/SQL masqués, jamais les identifiants. Un refus du modèle rejette l'opération ; l'absence de modèle, un timeout, une erreur RPC ou une sortie invalide bascule en confirmation manuelle ; les connexions en lecture seule refusent toujours les écritures.
 - **Redis** : les commandes en lecture seule de la liste blanche ne demandent pas de confirmation, les autres oui ; les commandes d'abonnement/blocage/contrôle de transaction sont refusées directement ; le mot de passe peut être vide.
 - **S3** : Secret Access Key / Session Token sont stockés dans le keychain ; les motifs d'identifiants S3 et `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` sont masqués dans les résumés/audits ; l'URL pré-signée renvoyée par `s3_presign` est affichée telle quelle selon la demande, mais le résumé d'audit reste masqué. Le client S3 reçoit explicitement les paramètres de connexion et ne lit ni les variables d'environnement `S3_*` / `AWS_*` ni le fichier `.env` du répertoire courant (cwd).
 - **SSH** : les détails de connexion et les identifiants de chaque opération sont transmis temporairement au pilote intégré `ssh2` côté serveur via le RPC local (serveur sur la même machine uniquement) ; les clés d'hôte sont vérifiées par rapport au fichier `known_hosts` du répertoire de données du plugin, avec accept-new pour les hôtes inconnus réécrit ; aucun fichier temporaire de clé privée et aucun OpenSSH système.
@@ -186,7 +186,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (278 tests, 19 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (279 tests, 19 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, les modes d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `278/278` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `279/279` tests passent.
 
 ```bash
 node --check src/server.js

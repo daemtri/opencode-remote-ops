@@ -199,10 +199,18 @@ module.exports = plugin.defineApp((ctx) => {
   function readSettings() {
     const raw = settingsStore.Get();
     const obj = raw && typeof raw === "object" ? raw : {};
+    const hasNewApproval =
+      obj.approvalApprover !== undefined || obj.approvalScope !== undefined;
+    const approval = hasNewApproval
+      ? {
+          approvalApprover: commands.normalizeApprovalApprover(obj.approvalApprover, "human"),
+          approvalScope: commands.normalizeApprovalScope(obj.approvalScope, "writes"),
+        }
+      : commands.legacyApprovalSettings(obj.approvalMode, obj.approvalAutoScope);
     return {
       saveOutputSummary: obj.saveOutputSummary === true,
-      approvalMode: commands.normalizeApprovalMode(obj.approvalMode, "writes"),
-      approvalAutoScope: commands.normalizeApprovalScope(obj.approvalAutoScope, "required"),
+      approvalApprover: approval.approvalApprover,
+      approvalScope: approval.approvalScope,
       approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
     };
   }
@@ -685,12 +693,16 @@ module.exports = plugin.defineApp((ctx) => {
 
   function buildConnectionMeta(payload, id, sshKeyChunks) {
     const kind = payload.kind;
+    const approvalScope =
+      payload.approvalScope !== undefined
+        ? commands.normalizeApprovalScope(payload.approvalScope, "writes")
+        : commands.legacyConnectionScope(payload.approvalMode);
     const base = {
       id,
       name: String(payload.name || "").trim(),
       kind,
       tags: commands.normalizeTags(payload.tags),
-      approvalMode: commands.normalizeApprovalMode(payload.approvalMode, "auto"),
+      approvalScope,
       readOnly: payload.readOnly === true,
     };
     if (kind === "ssh") {
@@ -1703,7 +1715,8 @@ module.exports = plugin.defineApp((ctx) => {
       if (errorMessage) {
         entry.error = redactSecrets(String(errorMessage)).slice(0, 500);
       }
-      if (job.approvalMode) entry.approvalMode = job.approvalMode;
+      if (job.approvalApprover) entry.approvalApprover = job.approvalApprover;
+      if (job.approvalScope) entry.approvalScope = job.approvalScope;
       if (job.approval && job.approval.source) {
         entry.approvalSource = job.approval.source;
         entry.approvalDecision = job.approval.decision;
@@ -1985,7 +1998,14 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const settings = readSettings();
-    job.approvalMode = commands.effectiveApprovalMode(settings.approvalMode, conn.approvalMode);
+    job.approvalApprover = commands.normalizeApprovalApprover(
+      settings.approvalApprover,
+      "human"
+    );
+    job.approvalScope = commands.effectiveApprovalScope(
+      settings.approvalScope,
+      conn.approvalScope
+    );
     if (job.needsConfirm && conn.readOnly === true && job.write === true) {
       op.status = "denied";
       op.error = t("errors.readOnlyDenied");
@@ -1998,9 +2018,9 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     const policy = commands.approvalPolicy(
-      settings.approvalMode,
-      settings.approvalAutoScope,
-      conn.approvalMode,
+      settings.approvalApprover,
+      settings.approvalScope,
+      conn.approvalScope,
       job.needsConfirm
     );
     if (policy === "human") {
@@ -3309,13 +3329,16 @@ module.exports = plugin.defineApp((ctx) => {
     if (Object.prototype.hasOwnProperty.call(p, "saveOutputSummary")) {
       next.saveOutputSummary = p.saveOutputSummary === true;
     }
-    if (Object.prototype.hasOwnProperty.call(p, "approvalMode")) {
-      next.approvalMode = commands.normalizeApprovalMode(p.approvalMode, current.approvalMode);
+    if (Object.prototype.hasOwnProperty.call(p, "approvalApprover")) {
+      next.approvalApprover = commands.normalizeApprovalApprover(
+        p.approvalApprover,
+        current.approvalApprover
+      );
     }
-    if (Object.prototype.hasOwnProperty.call(p, "approvalAutoScope")) {
-      next.approvalAutoScope = commands.normalizeApprovalScope(
-        p.approvalAutoScope,
-        current.approvalAutoScope
+    if (Object.prototype.hasOwnProperty.call(p, "approvalScope")) {
+      next.approvalScope = commands.normalizeApprovalScope(
+        p.approvalScope,
+        current.approvalScope
       );
     }
     if (Object.prototype.hasOwnProperty.call(p, "approvalModel")) {

@@ -158,7 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
     kind: "ssh",
     auth: "key",
     readOnly: false,
-    approvalMode: "auto",
+    approvalScope: "writes",
     sshTunnel: "",
     s3VirtualHostedStyle: false,
     tags: [],
@@ -409,7 +409,10 @@ module.exports = plugin.defineWindow((ctx) => {
         : "ssh";
     form.auth = conn && conn.kind === "ssh" ? (conn.auth === "password" ? "password" : "key") : "key";
     form.readOnly = conn ? conn.readOnly === true : false;
-    form.approvalMode = commands.normalizeApprovalMode(conn && conn.approvalMode, "auto");
+    form.approvalScope =
+      conn && conn.approvalScope !== undefined
+        ? commands.normalizeApprovalScope(conn.approvalScope, "writes")
+        : commands.legacyConnectionScope(conn && conn.approvalMode);
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
     form.tags = Array.isArray(conn && conn.tags) ? conn.tags.slice() : [];
@@ -556,7 +559,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: "s3",
             tags: form.tags.slice(),
-            approvalMode: commands.normalizeApprovalMode(form.approvalMode, "auto"),
+            approvalScope: commands.normalizeApprovalScope(form.approvalScope, "writes"),
             readOnly: form.readOnly === true,
             s3Endpoint: commands.normalizeS3Endpoint(ed.s3Endpoint.Text()),
             s3Region: String(ed.s3Region.Text()).trim() || "us-east-1",
@@ -570,7 +573,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: form.kind,
             tags: form.tags.slice(),
-            approvalMode: commands.normalizeApprovalMode(form.approvalMode, "auto"),
+            approvalScope: commands.normalizeApprovalScope(form.approvalScope, "writes"),
             readOnly: form.readOnly === true,
             host: ed.host.Text(),
             port: ed.port.Text(),
@@ -689,11 +692,17 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.text(text, { size: 12, weight: "medium", color: "text-weak" });
   }
 
-  function approvalModeOptions() {
+  function approvalApproverOptions() {
     return [
-      { value: "auto", label: t("approvalMode.auto") },
-      { value: "writes", label: t("approvalMode.writes") },
-      { value: "all", label: t("approvalMode.all") },
+      { value: "human", label: t("approvalApprover.human") },
+      { value: "auto", label: t("approvalApprover.auto") },
+    ];
+  }
+
+  function approvalScopeOptions() {
+    return [
+      { value: "writes", label: t("approvalScope.writes") },
+      { value: "all", label: t("approvalScope.all") },
     ];
   }
 
@@ -823,22 +832,22 @@ module.exports = plugin.defineWindow((ctx) => {
     body.push(
       ui.col({ key: "form-safety-section", w: "full", gap: 6 }, kids([
         ui.row({ key: "form-safety-row", w: "full", gap: 12, align: "end" }, [
-          ui.col({ key: "form-approval-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel(t("form.approvalMode")),
+          ui.col({ key: "form-approval-scope-col", grow: 1, minW: 0, gap: 4 }, [
+            formLabel(t("form.approvalScope")),
             ui.select({
-              key: "form-approval-mode",
+              key: "form-approval-scope",
               w: "full",
-              value: form.approvalMode,
-              options: approvalModeOptions(),
+              value: form.approvalScope,
+              options: approvalScopeOptions(),
               onChange: view.Handler((ev) => {
-                form.approvalMode = commands.normalizeApprovalMode(ev && ev.value, "auto");
+                form.approvalScope = commands.normalizeApprovalScope(ev && ev.value, "writes");
                 clearFormTest(true);
                 form.error = "";
                 rev.Fire();
               }),
             }),
           ]),
-          ui.col({ key: "form-readonly-col", w: 160, gap: 4 }, [
+          ui.col({ key: "form-readonly-col", w: 180, gap: 4 }, [
             formLabel(t("form.readOnly")),
             ui.row({ key: "form-readonly", w: "full", gap: 8, align: "center" }, [
               ui.switch({
@@ -1791,12 +1800,64 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildApprovalSettingsSection(view, settings) {
-    const globalMode = commands.normalizeApprovalMode(settings && settings.approvalMode, "writes");
-    const autoScope = commands.normalizeApprovalScope(
-      settings && settings.approvalAutoScope,
-      "required"
+    const globalApprover = commands.normalizeApprovalApprover(
+      settings && settings.approvalApprover,
+      "human"
+    );
+    const globalScope = commands.normalizeApprovalScope(
+      settings && settings.approvalScope,
+      "writes"
     );
     const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
+    const whoRows = [
+      ui.col({ key: "settings-approval-approver-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.approvalApproverTitle"), {
+          key: "settings-approval-approver-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-approval-approver",
+          w: "full",
+          value: globalApprover,
+          options: approvalApproverOptions(),
+          onChange: view.Handler((ev) => {
+            send("updateSettings", {
+              approvalApprover: commands.normalizeApprovalApprover(
+                ev && ev.value,
+                globalApprover
+              ),
+            });
+          }),
+        }),
+      ]),
+    ];
+    const scopeRows = [
+      ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.approvalScopeTitle"), {
+          key: "settings-approval-scope-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-approval-scope",
+          w: "full",
+          value: globalScope,
+          options: approvalScopeOptions(),
+          onChange: view.Handler((ev) => {
+            send("updateSettings", {
+              approvalScope: commands.normalizeApprovalScope(ev && ev.value, globalScope),
+            });
+          }),
+        }),
+      ]),
+      ui.text(t("settings.approvalModeHint"), {
+        key: "settings-approval-mode-hint",
+        size: 10,
+        color: "text-weaker",
+        wrap: true,
+      }),
+    ];
     const rows = [
       ui.text(t("settings.approvalTitle"), {
         key: "settings-approval-title",
@@ -1804,32 +1865,8 @@ module.exports = plugin.defineWindow((ctx) => {
         weight: "semibold",
         color: "text-strong",
       }),
-      ui.col({ key: "settings-approval-mode-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.approvalModeTitle"), {
-          key: "settings-approval-mode-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-approval-mode",
-          w: "full",
-          value: globalMode,
-          options: approvalModeOptions(),
-          onChange: view.Handler((ev) => {
-            send("updateSettings", {
-              approvalMode: commands.normalizeApprovalMode(ev && ev.value, globalMode),
-            });
-          }),
-        }),
-        ui.text(t("settings.approvalModeHint"), {
-          key: "settings-approval-mode-hint",
-          size: 10,
-          color: "text-weaker",
-          wrap: true,
-        }),
-      ]),
     ];
-    if (globalMode === "auto") {
+    if (globalApprover === "auto") {
       const allModels = availableApprovalModels().filter(
         (m) => m && typeof m === "object" && m.providerId && m.modelId
       );
@@ -1870,7 +1907,7 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       const noMatches = query.length > 0 && matches.length === 0;
       const noModels = allModels.length === 0 && !approvalModel;
-      rows.push(
+      whoRows.push(
         ui.col({ key: "settings-approval-model-col", w: "full", gap: 6 }, kids([
           ui.text(t("settings.approvalModelTitle"), {
             key: "settings-approval-model-label",
@@ -1921,7 +1958,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ]))
       );
       if (!approvalModel) {
-        rows.push(
+        whoRows.push(
           ui.text(t("settings.approvalModelRequired"), {
             key: "settings-approval-model-warning",
             size: 10,
@@ -1931,7 +1968,7 @@ module.exports = plugin.defineWindow((ctx) => {
           })
         );
       }
-      rows.push(
+      whoRows.push(
         ui.text(t("settings.approvalPrivacyHint"), {
           key: "settings-approval-privacy-hint",
           size: 10,
@@ -1939,30 +1976,9 @@ module.exports = plugin.defineWindow((ctx) => {
           wrap: true,
         })
       );
-      rows.push(
-        ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
-          ui.text(t("settings.approvalScopeTitle"), {
-            key: "settings-approval-scope-label",
-            size: 11,
-            color: "text-weak",
-          }),
-          ui.select({
-            key: "remote-ops-approval-scope",
-            w: "full",
-            value: autoScope,
-            options: [
-              { value: "required", label: t("settings.approvalScopeRequired") },
-              { value: "all", label: t("settings.approvalScopeAll") },
-            ],
-            onChange: view.Handler((ev) => {
-              send("updateSettings", {
-                approvalAutoScope: commands.normalizeApprovalScope(ev && ev.value, autoScope),
-              });
-            }),
-          }),
-        ])
-      );
     }
+    rows.push(ui.col({ key: "settings-approval-who", w: "full", gap: 8 }, whoRows));
+    rows.push(...scopeRows);
     return ui.col({ key: "settings-approval-section", w: "full", gap: 8 }, rows);
   }
 
@@ -2826,7 +2842,7 @@ module.exports = plugin.defineWindow((ctx) => {
         form.kind,
         form.auth,
         form.readOnly ? "1" : "0",
-        form.approvalMode,
+        form.approvalScope,
         form.sshTunnel,
         form.s3VirtualHostedStyle ? "1" : "0",
         form.tags.join("|"),
