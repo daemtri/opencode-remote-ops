@@ -158,7 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
     kind: "ssh",
     auth: "key",
     readOnly: false,
-    approvalScope: "writes",
+    approvalScope: "inherit",
     sshTunnel: "",
     s3VirtualHostedStyle: false,
     tags: [],
@@ -411,7 +411,7 @@ module.exports = plugin.defineWindow((ctx) => {
     form.readOnly = conn ? conn.readOnly === true : false;
     form.approvalScope =
       conn && conn.approvalScope !== undefined
-        ? commands.normalizeApprovalScope(conn.approvalScope, "writes")
+        ? commands.normalizeConnectionApprovalScope(conn.approvalScope, "inherit")
         : commands.legacyConnectionScope(conn && conn.approvalMode);
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
@@ -559,7 +559,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: "s3",
             tags: form.tags.slice(),
-            approvalScope: commands.normalizeApprovalScope(form.approvalScope, "writes"),
+            approvalScope: commands.normalizeConnectionApprovalScope(form.approvalScope, "inherit"),
             readOnly: form.readOnly === true,
             s3Endpoint: commands.normalizeS3Endpoint(ed.s3Endpoint.Text()),
             s3Region: String(ed.s3Region.Text()).trim() || "us-east-1",
@@ -573,7 +573,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: form.kind,
             tags: form.tags.slice(),
-            approvalScope: commands.normalizeApprovalScope(form.approvalScope, "writes"),
+            approvalScope: commands.normalizeConnectionApprovalScope(form.approvalScope, "inherit"),
             readOnly: form.readOnly === true,
             host: ed.host.Text(),
             port: ed.port.Text(),
@@ -699,7 +699,15 @@ module.exports = plugin.defineWindow((ctx) => {
     ];
   }
 
-  function approvalScopeOptions() {
+  function connectionApprovalScopeOptions() {
+    return [
+      { value: "inherit", label: t("approvalScope.inherit") },
+      { value: "writes", label: t("approvalScope.writes") },
+      { value: "all", label: t("approvalScope.all") },
+    ];
+  }
+
+  function globalApprovalScopeOptions() {
     return [
       { value: "writes", label: t("approvalScope.writes") },
       { value: "all", label: t("approvalScope.all") },
@@ -838,9 +846,12 @@ module.exports = plugin.defineWindow((ctx) => {
               key: "form-approval-scope",
               w: "full",
               value: form.approvalScope,
-              options: approvalScopeOptions(),
+              options: connectionApprovalScopeOptions(),
               onChange: view.Handler((ev) => {
-                form.approvalScope = commands.normalizeApprovalScope(ev && ev.value, "writes");
+                form.approvalScope = commands.normalizeConnectionApprovalScope(
+                  ev && ev.value,
+                  "inherit"
+                );
                 clearFormTest(true);
                 form.error = "";
                 rev.Fire();
@@ -1843,7 +1854,7 @@ module.exports = plugin.defineWindow((ctx) => {
           key: "remote-ops-approval-scope",
           w: "full",
           value: globalScope,
-          options: approvalScopeOptions(),
+          options: globalApprovalScopeOptions(),
           onChange: view.Handler((ev) => {
             send("updateSettings", {
               approvalScope: commands.normalizeApprovalScope(ev && ev.value, globalScope),

@@ -695,7 +695,7 @@ module.exports = plugin.defineApp((ctx) => {
     const kind = payload.kind;
     const approvalScope =
       payload.approvalScope !== undefined
-        ? commands.normalizeApprovalScope(payload.approvalScope, "writes")
+        ? commands.normalizeConnectionApprovalScope(payload.approvalScope, "inherit")
         : commands.legacyConnectionScope(payload.approvalMode);
     const base = {
       id,

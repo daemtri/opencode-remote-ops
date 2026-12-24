@@ -59,6 +59,7 @@ const MAX_CONNECTION_TAGS = 12;
 const MAX_CONNECTION_TAG_CHARS = 32;
 const APPROVAL_APPROVERS = ["human", "auto"];
 const APPROVAL_SCOPES = ["writes", "all"];
+const CONNECTION_APPROVAL_SCOPES = ["inherit", "writes", "all"];
 const LEGACY_APPROVAL_MODES = ["auto", "writes", "all"];
 
 function normalizeApprovalApprover(value, fallback = "human") {
@@ -69,6 +70,11 @@ function normalizeApprovalApprover(value, fallback = "human") {
 function normalizeApprovalScope(value, fallback = "writes") {
   const fb = APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "writes";
   return APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
+}
+
+function normalizeConnectionApprovalScope(value, fallback = "inherit") {
+  const fb = CONNECTION_APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "inherit";
+  return CONNECTION_APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
 }
 
 function normalizeApprovalModel(value) {
@@ -111,10 +117,10 @@ function stricterApprovalScope(a, b) {
 }
 
 function effectiveApprovalScope(globalScope, connectionScope) {
-  return stricterApprovalScope(
-    normalizeApprovalScope(globalScope, "writes"),
-    normalizeApprovalScope(connectionScope, "writes")
-  );
+  const global = normalizeApprovalScope(globalScope, "writes");
+  const connection = normalizeConnectionApprovalScope(connectionScope, "inherit");
+  if (connection === "inherit") return global;
+  return stricterApprovalScope(global, connection);
 }
 
 function approvalPolicy(globalApprover, globalScope, connectionScope, operationNeedsApproval) {
@@ -138,7 +144,9 @@ function legacyApprovalSettings(mode, autoScope) {
 }
 
 function legacyConnectionScope(mode) {
-  return mode === "all" ? "all" : "writes";
+  if (mode === "all") return "all";
+  if (mode === "writes") return "writes";
+  return "inherit";
 }
 
 function normalizeTags(value) {
@@ -425,7 +433,7 @@ function sanitizeConnection(conn) {
     tags: normalizeTags(c.tags),
     approvalScope:
       c.approvalScope !== undefined
-        ? normalizeApprovalScope(c.approvalScope, "writes")
+        ? normalizeConnectionApprovalScope(c.approvalScope, "inherit")
         : legacyConnectionScope(c.approvalMode),
     readOnly: c.readOnly === true,
     host: isSsh ? String(c.host ?? "") : "",
@@ -508,7 +516,10 @@ function validateConnectionInput(input, existing = null) {
     return { ok: false, errors };
   }
 
-  if (form.approvalScope !== undefined && APPROVAL_SCOPES.indexOf(form.approvalScope) < 0) {
+  if (
+    form.approvalScope !== undefined &&
+    CONNECTION_APPROVAL_SCOPES.indexOf(form.approvalScope) < 0
+  ) {
     errors.push(msg("validation.approvalScope.invalid", "审批范围无效"));
   }
 
@@ -679,6 +690,7 @@ module.exports = {
   MAX_CONNECTION_TAG_CHARS,
   normalizeApprovalApprover,
   normalizeApprovalScope,
+  normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   modelDisplayLabel,
   filterApprovalModels,

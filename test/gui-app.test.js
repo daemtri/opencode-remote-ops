@@ -1470,10 +1470,10 @@ test("approval approver is global and approval scope takes the stricter setting"
       approvalCalls.push(input);
       return { ok: true, decision: "approve", reason: "safe" };
     };
-    host.latest.request("saveConnection", sshPayload(host, { approvalScope: "writes" }));
+    host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
-    assert.equal(conn.approvalScope, "writes");
+    assert.equal(conn.approvalScope, "inherit");
     assert.equal(Object.prototype.hasOwnProperty.call(conn, "approvalApprover"), false);
 
     // Defaults (global human + writes): reads run, writes need human approval.

@@ -1950,8 +1950,9 @@ test("connection form edits approval scope and saves it", async () => {
     assert.equal(findByKey(dialogTree, "form-approval-approver"), null);
     const scopeSelect = findByKey(dialogTree, "form-approval-scope");
     assert.ok(scopeSelect);
-    assert.equal(scopeSelect.props.value, "writes");
+    assert.equal(scopeSelect.props.value, "inherit");
     assert.deepEqual(scopeSelect.props.options, [
+      { value: "inherit", label: "跟随全局设置" },
       { value: "writes", label: "仅写操作" },
       { value: "all", label: "所有操作" },
     ]);
@@ -2033,7 +2034,7 @@ test("settings dialog configures global approver, scope and model", async () => 
     const dialog = host.dialogs["remote-ops-settings"];
     let settingsTree = dialog.render(view, {});
     assert.ok(findByText(settingsTree, "审批"));
-    assert.ok(findByText(settingsTree, "审批方式仅由全局设置决定"));
+    assert.ok(findByText(settingsTree, "审批方式由全局设置决定"));
     const approverSelect = findByKey(settingsTree, "remote-ops-approval-approver");
     assert.ok(approverSelect);
     assert.equal(approverSelect.props.value, "human");
