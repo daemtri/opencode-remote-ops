@@ -158,6 +158,7 @@ export const rpcDefinition = {
           connectionReadOnly: { type: "boolean" },
           readOnly: { type: "boolean" },
           write: { type: "boolean" },
+          locale: { type: "string" },
           summary: { type: "string" },
           command: { type: "string" },
         },

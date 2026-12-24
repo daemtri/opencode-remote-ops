@@ -280,6 +280,9 @@ function createHost(options = {}) {
   };
   services.App = {
     Platform: options.platform || "linux",
+    Locale() {
+      return host.appLocale || "";
+    },
     PluginDataDir() {
       return "/data/plugin";
     },
@@ -1882,6 +1885,65 @@ test("automatic approval reviews operations with the configured model and fails 
     );
     host.latest.request("confirm", { jobId: "job-ai-nomodel", allow: false });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-nomodel"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("automatic approval reads locale from string I18n, App.Locale and window report", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    const calls = [];
+    host.rpc.approveHandler = (input) => {
+      calls.push(input);
+      return { ok: true, decision: "approve", reason: "ok" };
+    };
+    host.i18n.Locale = () => "zh-Hans";
+    host.latest.request("saveConnection", sshPayload(host, { approvalScope: "writes" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", {
+      approvalApprover: "auto",
+      approvalScope: "writes",
+      approvalModel: { providerId: "p", modelId: "m" },
+    });
+    await waitFor(
+      () => host.latest.settings.approvalApprover === "auto" && !!host.latest.settings.approvalModel
+    );
+    const runJob = async (id, command) => {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "ssh_exec",
+          connectionId: conn.id,
+          payload: { command, timeoutSec: 10 },
+          needsConfirm: true,
+          meta: { readOnly: false },
+        })
+      );
+      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+    };
+
+    await runJob("job-locale-string", "touch /tmp/1");
+    assert.equal(calls[0].locale, "zh-Hans");
+
+    host.i18n.Locale = () => ({});
+    host.appLocale = "zh-CN";
+    await runJob("job-locale-app", "touch /tmp/2");
+    assert.equal(calls[1].locale, "zh-CN");
+
+    host.latest.request("reportLocale", { locale: "ja" });
+    await runJob("job-locale-reported", "touch /tmp/3");
+    assert.equal(calls[2].locale, "ja");
   } finally {
     cleanupHost(host);
   }

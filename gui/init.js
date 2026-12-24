@@ -85,9 +85,22 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function localeTag() {
+    try {
+      const info = I18n && typeof I18n.Locale === "function" ? I18n.Locale() : null;
+      if (typeof info === "string") return info.trim();
+      return info ? String(info.tag || info.id || "").trim() : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
   messages.setTranslator(t);
   if (I18n && I18n.Changed && typeof I18n.Changed.Connect === "function") {
-    I18n.Changed.Connect(() => rev.Fire());
+    I18n.Changed.Connect(() => {
+      reportLocale();
+      rev.Fire();
+    });
   }
   if (Models && Models.Changed && typeof Models.Changed.Connect === "function") {
     Models.Changed.Connect(() => rev.Fire());
@@ -167,6 +180,7 @@ module.exports = plugin.defineWindow((ctx) => {
   };
   let formTestSeq = 0;
   let lastReportedDir = "";
+  let lastReportedLocale = "";
   let latestDirectory = "";
   let lastLiveState = "pending";
   let filterConnection = "";
@@ -235,6 +249,21 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (e) {
       // ignore
     }
+  }
+
+  function reportLocale() {
+    const tag = localeTag();
+    if (!tag || tag === lastReportedLocale) return;
+    if (!apiNow()) return;
+    lastReportedLocale = tag;
+    task.defer(() => {
+      const latest = apiNow();
+      if (latest && typeof latest.request === "function") {
+        latest.request("reportLocale", { locale: tag });
+      } else if (lastReportedLocale === tag) {
+        lastReportedLocale = "";
+      }
+    });
   }
 
   function defaultPortForKind(kind) {
@@ -3117,6 +3146,7 @@ module.exports = plugin.defineWindow((ctx) => {
   });
 
   reportRouteDirectory();
+  reportLocale();
   try {
     if (App && App.RouteChanged && typeof App.RouteChanged.Connect === "function") {
       App.RouteChanged.Connect((route) => {
@@ -3130,7 +3160,9 @@ module.exports = plugin.defineWindow((ctx) => {
   live.Changed.Connect((state) => {
     if (state === "active" && lastLiveState !== "active") {
       lastReportedDir = "";
+      lastReportedLocale = "";
       if (latestDirectory) reportDirectory(latestDirectory);
+      reportLocale();
     }
     lastLiveState = state;
     rev.Fire();

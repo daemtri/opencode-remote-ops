@@ -104,6 +104,9 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
     "sshTunnelStop",
   ]);
   assert.ok(rpc.definition.events.changed);
+  const approvalSchema = rpc.definition.methods.approveOperation.input;
+  assert.deepEqual(approvalSchema.properties.locale, { type: "string" });
+  assert.equal(approvalSchema.required.includes("locale"), false);
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
   await cleanup();

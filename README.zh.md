@@ -186,7 +186,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（283 个测试，19 个文件）
+test/                   单元测试与宿主模拟测试（286 个测试，19 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -199,7 +199,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `283/283` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `286/286` 测试通过。
 
 ```bash
 node --check src/server.js

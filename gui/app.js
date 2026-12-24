@@ -43,13 +43,31 @@ module.exports = plugin.defineApp((ctx) => {
     return key;
   }
 
+  function localeFromInfo(info) {
+    if (!info) return "";
+    if (typeof info === "string") return info.trim();
+    if (typeof info === "object") return String(info.tag || info.id || "").trim();
+    return "";
+  }
+
   function currentLocaleTag() {
+    if (reportedLocale) return reportedLocale;
     try {
       const info = I18n && typeof I18n.Locale === "function" ? I18n.Locale() : null;
-      return info ? String(info.tag || info.id || "") : "";
+      const tag = localeFromInfo(info);
+      if (tag) return tag;
     } catch (e) {
-      return "";
+      // ignore
     }
+    try {
+      if (App && typeof App.Locale === "function") {
+        const tag = String(App.Locale() || "").trim();
+        if (tag) return tag;
+      }
+    } catch (e) {
+      // ignore
+    }
+    return "";
   }
 
   messages.setTranslator(t);
@@ -105,6 +123,7 @@ module.exports = plugin.defineApp((ctx) => {
   let published = null;
   let knownHostsError = "";
   let knownHostsReady = null;
+  let reportedLocale = "";
 
   // ------------------------------------------------------------------ utils
 
@@ -3389,7 +3408,10 @@ module.exports = plugin.defineApp((ctx) => {
       } else if (kind === "disconnect") {
         if (p.id) handleDisconnect(String(p.id));
       } else if (kind === "confirm") handleConfirm(p);
-      else if (kind === "clearDisplay") handleClearDisplay();
+      else if (kind === "reportLocale") {
+        const locale = typeof p.locale === "string" ? p.locale.trim().slice(0, 64) : "";
+        if (locale) reportedLocale = locale;
+      } else if (kind === "clearDisplay") handleClearDisplay();
       else if (kind === "updateSettings") handleUpdateSettings(p);
       else if (kind === "clearAudit") {
         auditStore.Set([]);

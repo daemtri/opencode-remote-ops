@@ -2248,6 +2248,27 @@ test("dismissing confirmation outside the dialog does not deny and reopens it", 
   }
 });
 
+test("window reports interface language to the app half on start and change", async () => {
+  const host = startWindow({ connections: [] });
+  try {
+    await flush();
+    let reports = host.requests.filter((r) => r.kind === "reportLocale");
+    assert.deepEqual(reports[reports.length - 1], {
+      kind: "reportLocale",
+      payload: { locale: "zh" },
+    });
+    host.setLocale("ja");
+    await flush();
+    reports = host.requests.filter((r) => r.kind === "reportLocale");
+    assert.deepEqual(reports[reports.length - 1], {
+      kind: "reportLocale",
+      payload: { locale: "ja" },
+    });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("confirmation dialog explains why manual confirmation is required", async () => {
   const host = startWindow({
     connections: [sshConnection],
