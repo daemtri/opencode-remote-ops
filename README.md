@@ -8,7 +8,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 
 ## Features
 
-- **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; read-only connections and automatic connection handling are supported.
+- **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; per-connection and global approval modes (auto / writes / all, taking the stricter one) and read-only connections are supported.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 13 tools covering SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations.
 - **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
@@ -130,13 +130,13 @@ AI first calls `remote_list_connections` to obtain a `connectionId`, then calls 
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, e.g. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Write operations open a confirmation dialog; they run only after clicking **Run**. Clicking **Deny** or closing the dialog records the denial in the audit log.
+Depending on the effective approval mode, operations run directly, are reviewed by the configured approval model (auto-approval), or open a confirmation dialog and run only after clicking **Run**. Clicking **Deny** or closing the dialog records the denial in the audit log.
 
 ### 3. Panel and audit
 
 - **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, operation filters by connection / writes only, clear display, and Settings entry.
 - **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
-- **Settings dialog**: toggle "Save redacted output summary in audit" and clear audit records (with confirmation).
+- **Settings dialog**: global approval mode, approval model and auto-approval scope, toggle "Save redacted output summary in audit", and clear audit records (with confirmation).
 - **Clear** in the operation stream only clears in-memory display and filters; it does not delete audit entries. Audit retains the latest 500 entries.
 
 ## Security model
@@ -146,6 +146,7 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 - **Same-machine check**: built-in drivers are enabled only when `Servers.Endpoint().sameMachine === true`; if it cannot be confirmed or the server is remote, connections fail closed instead of falling back to system clients.
 - **Automatic connection**: the first AI use of a saved connection connects automatically; writes still require confirmation first. Connection failures show a redacted error and retry on the next AI operation.
 - **Write confirmation and read-only**: `classifyCommand` / `classifySql` / `classifyRedisCommand` conservatively treat unknown operations as writes/sensitive; `s3_write` / `s3_delete` always require confirmation. Read-only classification is a confirmation policy, not a sandbox; use least-privilege accounts.
+- **Approval modes**: each connection has an approval mode (auto approve / approve writes / approve all operations) and the global settings hold a default mode; the stricter of the two takes effect. Auto-approval calls the configured model through the server plugin's stateless `experimental.generate` API (no session history or tools) using only operation metadata and redacted command/SQL details, never credentials. Model denial rejects the operation; missing model, timeout, RPC error or malformed output falls back to manual confirmation; read-only connections still reject writes outright.
 - **Redis**: whitelisted read-only commands skip confirmation; subscription/blocking/transaction-control commands are rejected; password may be empty.
 - **S3**: Secret Access Key / Session Token are stored in the keychain; S3 credential patterns and `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` are redacted in summaries/audit; the presigned URL returned by `s3_presign` is shown as requested, while audit summaries still redact it. S3 clients receive explicit options and do not read `S3_*` / `AWS_*` environment variables or `cwd .env`.
 - **SSH**: connection details and per-operation credentials are passed transiently to the server-side built-in `ssh2` driver over local RPC (same-machine server only); host keys are verified against the plugin data directory's `known_hosts`, with accept-new for unknown hosts written back; no temporary private key files and no system OpenSSH.
@@ -158,7 +159,7 @@ Write operations open a confirmation dialog; they run only after clicking **Run*
 - **Redis**: relies on native `Bun.RedisClient` and requires Redis 7.2+; no Sentinel, Cluster, TLS settings, pub/sub/blocking consumption, or transactions; single-command mode only.
 - **S3**: no bucket create/delete, cross-bucket operations, multipart large uploads, binary writes, copy/move, versioning/ACL/tags/SSE, custom TLS CA, or SSH tunnel; `s3_read` returns at most 64KB by default, `s3_write` accepts up to 256K characters, and `s3_presign` supports GET/HEAD only. `Bun.S3Client` has no close/abort API, so an underlying HTTP request may finish server-side after timeout/cancel.
 - **MySQL**: direct remote MySQL 8 connections using `caching_sha2_password` without TLS may fail because `allowPublicKeyRetrieval` is deliberately disabled to avoid RSA public-key substitution; use an SSH tunnel or a `mysql_native_password` account. No TLS CA UI is provided.
-- **Read-only classification**: heuristic whitelist only; it decides whether confirmation is required, not a sandbox. Read-only connections reject write-classified operations, but read operations may still read sensitive data and show it to AI.
+- **Read-only classification**: heuristic whitelist only; it decides whether confirmation is required, not a sandbox. Read-only connections reject write-classified operations, but read operations may still read sensitive data and show it to AI. AI auto-approval is an advisory check, not a guarantee, and sends operation details (not credentials) to the selected model provider.
 - **Multi-workspace**: without a window polling, jobs fail after the unclaimed timeout and ask the user to open the panel.
 - **Compatibility**: verified on OpenCode Desktop 2.6.7 (Bun 1.4.4) on Windows; POSIX private-key permissions and Keychain/Secret Service backends on macOS/Linux are implemented to the service contract but have not been individually verified on those platforms.
 
@@ -169,6 +170,7 @@ src/
   index.js              server plugin entry (@opencode/plugin)
   server.js             tool registration, RPC, job queue/timeouts/formatting
   lib/
+    approval.js         approval prompt construction and strict verdict parsing
     classify.js         SSH/SQL/Redis read-write classification
     db-driver.js        Bun.SQL built-in driver (MySQL/PostgreSQL)
     redis-driver.js     Bun.RedisClient built-in driver
@@ -184,7 +186,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (261 tests, 19 files)
+test/                   unit tests and host simulation tests (278 tests, 19 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -197,7 +199,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `261/261` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, approval modes/model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `278/278` tests pass.
 
 ```bash
 node --check src/server.js

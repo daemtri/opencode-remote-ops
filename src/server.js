@@ -2,6 +2,7 @@
 // the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
 // be unit-tested with a mock context.
 
+import { buildApprovalPrompt, parseApprovalDecision } from "./lib/approval.js";
 import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
@@ -22,7 +23,7 @@ const DEFAULT_SSH_TRANSFER_TIMEOUT_SEC = 300;
 const MAX_SSH_TIMEOUT_SEC = 3600;
 const MAX_TRANSFER_PATH_CHARS = 4096;
 const DEFAULT_DB_TIMEOUT_SEC = 60;
-const TOOL_TIMEOUT_MARGIN_MS = 30000;
+const TOOL_TIMEOUT_MARGIN_MS = 60000;
 const DEFAULT_DB_MAX_ROWS = 200;
 const MAX_OUTPUT_CHARS = 65536;
 const MAX_DB_REQUEST_ID_CHARS = 128;
@@ -133,6 +134,52 @@ export const rpcDefinition = {
         type: "object",
         properties: {
           ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    approveOperation: {
+      input: {
+        type: "object",
+        properties: {
+          model: {
+            type: "object",
+            properties: {
+              providerId: { type: "string" },
+              modelId: { type: "string" },
+            },
+            required: ["providerId", "modelId"],
+            additionalProperties: false,
+          },
+          action: { type: "string" },
+          connectionKind: { type: "string" },
+          connectionName: { type: "string" },
+          connectionReadOnly: { type: "boolean" },
+          readOnly: { type: "boolean" },
+          write: { type: "boolean" },
+          summary: { type: "string" },
+          command: { type: "string" },
+        },
+        required: [
+          "model",
+          "action",
+          "connectionKind",
+          "connectionReadOnly",
+          "readOnly",
+          "write",
+          "summary",
+          "command",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          decision: { type: "string" },
+          reason: { type: "string" },
+          error: { type: "string" },
         },
         required: ["ok"],
         additionalProperties: false,
@@ -584,6 +631,57 @@ function invalidS3Result(detail) {
     error: "参数无效：" + detail,
     cancelled: false,
     timedOut: false,
+  };
+}
+
+function validateApprovalInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const model =
+    data.model && typeof data.model === "object" && !Array.isArray(data.model)
+      ? data.model
+      : {};
+  const providerId = typeof model.providerId === "string" ? model.providerId.trim() : "";
+  const modelId = typeof model.modelId === "string" ? model.modelId.trim() : "";
+  if (!providerId || !modelId || providerId.length > 256 || modelId.length > 256) {
+    return { ok: false, error: "model.providerId 和 model.modelId 不能为空" };
+  }
+  const action = typeof data.action === "string" ? data.action.trim() : "";
+  if (!action || action.length > 128) return { ok: false, error: "action 无效" };
+  const connectionKind =
+    typeof data.connectionKind === "string" ? data.connectionKind.trim() : "";
+  if (
+    connectionKind !== "ssh" &&
+    connectionKind !== "mysql" &&
+    connectionKind !== "postgres" &&
+    connectionKind !== "redis" &&
+    connectionKind !== "s3"
+  ) {
+    return { ok: false, error: "connectionKind 无效" };
+  }
+  if (
+    typeof data.connectionReadOnly !== "boolean" ||
+    typeof data.readOnly !== "boolean" ||
+    typeof data.write !== "boolean"
+  ) {
+    return { ok: false, error: "审批参数无效" };
+  }
+  const connectionName =
+    typeof data.connectionName === "string" ? data.connectionName.slice(0, 200) : "";
+  const summary = typeof data.summary === "string" ? data.summary.slice(0, 2000) : "";
+  const command = typeof data.command === "string" ? data.command.slice(0, 65536) : "";
+  return {
+    ok: true,
+    value: {
+      model: { providerId, modelId },
+      action,
+      connectionKind,
+      connectionName,
+      connectionReadOnly: data.connectionReadOnly,
+      readOnly: data.readOnly,
+      write: data.write,
+      summary,
+      command,
+    },
   };
 }
 
@@ -1610,6 +1708,34 @@ export async function createRemoteOps(ctx, options = {}) {
       const ok = store.complete(id, result);
       if (ok) jobProgress.delete(id);
       return { ok };
+    },
+    async approveOperation(input) {
+      const validation = validateApprovalInput(input);
+      if (!validation.ok) return { ok: false, error: validation.error };
+      const generate = ctx && ctx.experimental && ctx.experimental.generate;
+      if (!generate || typeof generate.text !== "function") {
+        return { ok: false, error: "审批模型调用不可用" };
+      }
+      try {
+        const value = validation.value;
+        const prompt = buildApprovalPrompt(value);
+        const result = await generate.text({
+          model: { providerID: value.model.providerId, id: value.model.modelId },
+          prompt,
+        });
+        const text =
+          result && typeof result.text === "string"
+            ? result.text
+            : result && result.data && typeof result.data.text === "string"
+              ? result.data.text
+              : "";
+        const parsed = parseApprovalDecision(text);
+        if (!parsed) return { ok: false, error: "审批模型返回结果无效" };
+        return { ok: true, decision: parsed.decision, reason: parsed.reason };
+      } catch (error) {
+        const message = String(error && error.message ? error.message : error).slice(0, 300);
+        return { ok: false, error: `审批模型调用失败：${message}` };
+      }
     },
     async driverStatus() {
       return { ...dbDriver.status(), ssh: true };

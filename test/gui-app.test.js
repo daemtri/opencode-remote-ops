@@ -100,6 +100,7 @@ function createHost(options = {}) {
       sshTunnelStartHandler: null,
       sshTunnelStopHandler: null,
       sshTunnelStatusHandler: null,
+      approveHandler: null,
     },
     tunnelSeq: 0,
     driverStatusResponse: options.driverStatusResponse
@@ -426,6 +427,13 @@ function createHost(options = {}) {
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
+      if (method === "approveOperation") {
+        const output =
+          typeof host.rpc.approveHandler === "function"
+            ? await host.rpc.approveHandler(input, opts, host)
+            : { ok: false, error: "approval not mocked" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       if (method === "driverStatus") {
         const output = { ssh: true, ...clone(host.driverStatusResponse) };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
@@ -1440,6 +1448,349 @@ test("secrets unavailable refuses to save credential connections", async () => {
     await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
     assert.match(host.latest.notice.text, /系统凭据库不可用/);
     assert.equal(host.latest.connections.length, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("approval mode takes the strictest of global and connection settings", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "ok\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.equal(conn.approvalMode, "auto");
+
+    // Global "all" overrides connection "auto": read-only jobs need human confirmation.
+    host.latest.request("updateSettings", { approvalMode: "all" });
+    await waitFor(() => host.latest.settings.approvalMode === "all");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-all-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-all-read"));
+    const pendingRead = host.latest.pendingConfirms.find((p) => p.jobId === "job-all-read");
+    assert.equal(pendingRead.write, false);
+    assert.equal(
+      host.latest.operations.some((op) => op.id === "job-all-read" && op.status === "waiting_confirm"),
+      true
+    );
+    host.latest.request("confirm", { jobId: "job-all-read", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-all-read"));
+    const readAudit = host.storeValues.audit.find((e) => e.id === "job-all-read");
+    assert.equal(readAudit.approvalMode, "all");
+    assert.equal(readAudit.approvalSource, "human");
+    assert.equal(readAudit.approvalDecision, "approve");
+
+    // Connection "all" overrides global "auto".
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { approvalMode: "all" }),
+      id: conn.id,
+      sshKey: "",
+    });
+    host.latest.request("updateSettings", { approvalMode: "auto" });
+    await waitFor(
+      () =>
+        host.latest.connections[0].approvalMode === "all" &&
+        host.latest.settings.approvalMode === "auto"
+    );
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-conn-all-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "pwd", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-conn-all-read"));
+    assert.equal(host.rpc.calls.some((c) => c.method === "approveOperation"), false);
+    host.latest.request("confirm", { jobId: "job-conn-all-read", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-conn-all-read"));
+
+    // Global "writes" + connection "auto": only writes need human confirmation.
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { approvalMode: "auto" }),
+      id: conn.id,
+      sshKey: "",
+    });
+    host.latest.request("updateSettings", { approvalMode: "writes" });
+    await waitFor(
+      () =>
+        host.latest.connections[0].approvalMode === "auto" &&
+        host.latest.settings.approvalMode === "writes"
+    );
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-writes-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "id", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-writes-read"));
+    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-writes-read"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("automatic approval reviews operations with the configured model and fails closed", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "done\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    const approvalCalls = [];
+    let approvalResult = { ok: true, decision: "approve", reason: "safe" };
+    host.rpc.approveHandler = (input) => {
+      approvalCalls.push(input);
+      return approvalResult;
+    };
+    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", {
+      approvalMode: "auto",
+      approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+    });
+    await waitFor(
+      () => host.latest.settings.approvalMode === "auto" && !!host.latest.settings.approvalModel
+    );
+
+    // Read-only job bypasses approval in the required scope.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-read"));
+    assert.equal(approvalCalls.length, 0);
+
+    // Write job approved by the model.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-ok",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/a", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-ok"));
+    assert.equal(approvalCalls.length, 1);
+    const call = approvalCalls[0];
+    assert.deepEqual(call.model, { providerId: "openai", modelId: "gpt-4o-mini" });
+    assert.equal(call.action, "ssh_exec");
+    assert.equal(call.connectionKind, "ssh");
+    assert.equal(call.connectionName, "prod");
+    assert.equal(call.connectionReadOnly, false);
+    assert.equal(call.readOnly, false);
+    assert.equal(call.write, true);
+    assert.equal(call.command, "touch /tmp/a");
+    assert.match(call.summary, /ssh: touch/);
+    assert.equal(Object.prototype.hasOwnProperty.call(call, "payload"), false);
+    assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-ok"), false);
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-ai-ok" && op.status === "ok"));
+    const okAudit = host.storeValues.audit.find((e) => e.id === "job-ai-ok");
+    assert.equal(okAudit.approvalMode, "auto");
+    assert.equal(okAudit.approvalSource, "ai");
+    assert.equal(okAudit.approvalDecision, "approve");
+
+    // Model denial blocks execution.
+    approvalResult = { ok: true, decision: "deny", reason: "destructive" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-deny",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "rm -rf /tmp/x", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-deny"));
+    const denied = host.rpc.finishCalls.find((f) => f.input.id === "job-ai-deny");
+    assert.equal(denied.input.result.denied, true);
+    assert.match(denied.input.result.error, /destructive/);
+    assert.equal(
+      host.rpc.calls.some((c) => c.method === "sshExec" && c.input.command === "rm -rf /tmp/x"),
+      false
+    );
+    const denyAudit = host.storeValues.audit.find((e) => e.id === "job-ai-deny");
+    assert.equal(denyAudit.status, "denied");
+    assert.equal(denyAudit.approvalSource, "ai");
+    assert.equal(denyAudit.approvalDecision, "deny");
+    assert.equal(denyAudit.approvalReason, "destructive");
+
+    // Model error falls back to human confirmation.
+    approvalResult = { ok: false, error: "model unavailable" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-fallback",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/b", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-fallback")
+    );
+    assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-ai-fallback"), false);
+    host.latest.request("confirm", { jobId: "job-ai-fallback", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-fallback"));
+    assert.equal(
+      host.rpc.finishCalls.find((f) => f.input.id === "job-ai-fallback").input.result.exitCode,
+      0
+    );
+
+    // An RPC exception also falls back to human confirmation.
+    host.rpc.approveHandler = () => {
+      throw new Error("approval RPC offline");
+    };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-throw",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/throw", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-throw"));
+    assert.equal(host.rpc.finishCalls.some((f) => f.input.id === "job-ai-throw"), false);
+    host.latest.request("confirm", { jobId: "job-ai-throw", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-throw"));
+
+    // Missing model configuration falls back to human confirmation without RPC.
+    host.rpc.approveHandler = (input) => {
+      approvalCalls.push(input);
+      return approvalResult;
+    };
+    const callsBefore = approvalCalls.length;
+    host.latest.request("updateSettings", { approvalModel: null });
+    await waitFor(() => host.latest.settings.approvalModel === null);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-nomodel",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/c", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-nomodel"));
+    assert.equal(approvalCalls.length, callsBefore);
+    host.latest.request("confirm", { jobId: "job-ai-nomodel", allow: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-nomodel"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("automatic approval scope all reviews reads while read-only connections still reject writes", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "ok\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    const approvalCalls = [];
+    host.rpc.approveHandler = (input) => {
+      approvalCalls.push(input);
+      return { ok: true, decision: "approve", reason: "ok" };
+    };
+    host.latest.request("saveConnection", sshPayload(host, { approvalMode: "auto" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", {
+      approvalMode: "auto",
+      approvalAutoScope: "all",
+      approvalModel: { providerId: "p", modelId: "m" },
+    });
+    await waitFor(
+      () =>
+        host.latest.settings.approvalAutoScope === "all" && !!host.latest.settings.approvalModel
+    );
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-scope-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-scope-read"));
+    assert.equal(approvalCalls.length, 1);
+    assert.equal(approvalCalls[0].readOnly, true);
+    assert.equal(approvalCalls[0].write, false);
+
+    // Read-only connections reject writes before any approval model call.
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { readOnly: true }),
+      id: conn.id,
+      sshKey: "",
+    });
+    await waitFor(() => host.latest.connections[0].readOnly === true);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-scope-ro-write",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "rm -rf /tmp/x", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-scope-ro-write")
+    );
+    assert.equal(
+      host.rpc.finishCalls.find((f) => f.input.id === "job-scope-ro-write").input.result.denied,
+      true
+    );
+    assert.equal(approvalCalls.length, 1);
   } finally {
     cleanupHost(host);
   }

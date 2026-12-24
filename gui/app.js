@@ -23,6 +23,7 @@ const MAX_OPERATIONS = 200;
 const MAX_SNAPSHOT_OUTPUT_CHARS = 65536;
 const SUMMARY_MAX_CHARS = 2000;
 const REQUEST_TIMEOUT_SEC = 5;
+const APPROVAL_RPC_TIMEOUT_SEC = 30;
 
 module.exports = plugin.defineApp((ctx) => {
   const Store = ctx.GetService("Store");
@@ -197,7 +198,13 @@ module.exports = plugin.defineApp((ctx) => {
 
   function readSettings() {
     const raw = settingsStore.Get();
-    return { saveOutputSummary: !!(raw && typeof raw === "object" && raw.saveOutputSummary === true) };
+    const obj = raw && typeof raw === "object" ? raw : {};
+    return {
+      saveOutputSummary: obj.saveOutputSummary === true,
+      approvalMode: commands.normalizeApprovalMode(obj.approvalMode, "writes"),
+      approvalAutoScope: commands.normalizeApprovalScope(obj.approvalAutoScope, "required"),
+      approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
+    };
   }
 
   function secretsAvailable() {
@@ -410,6 +417,7 @@ module.exports = plugin.defineApp((ctx) => {
         action: job.action,
         summary: job.confirmSummary || job.summary,
         command: job.op.command || job.confirmSummary || job.summary || "",
+        write: job.write === true,
       });
     }
     return {
@@ -682,6 +690,7 @@ module.exports = plugin.defineApp((ctx) => {
       name: String(payload.name || "").trim(),
       kind,
       tags: commands.normalizeTags(payload.tags),
+      approvalMode: commands.normalizeApprovalMode(payload.approvalMode, "auto"),
       readOnly: payload.readOnly === true,
     };
     if (kind === "ssh") {
@@ -1694,6 +1703,14 @@ module.exports = plugin.defineApp((ctx) => {
       if (errorMessage) {
         entry.error = redactSecrets(String(errorMessage)).slice(0, 500);
       }
+      if (job.approvalMode) entry.approvalMode = job.approvalMode;
+      if (job.approval && job.approval.source) {
+        entry.approvalSource = job.approval.source;
+        entry.approvalDecision = job.approval.decision;
+        if (job.approval.reason) {
+          entry.approvalReason = redactSecrets(String(job.approval.reason)).slice(0, 300);
+        }
+      }
       if (settings.saveOutputSummary) {
         const output = combinedOutput(job.op.stdout, job.op.stderr);
         if (output) entry.outputSummary = makeOutputSummary(output, SUMMARY_MAX_CHARS);
@@ -1967,6 +1984,8 @@ module.exports = plugin.defineApp((ctx) => {
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
       return;
     }
+    const settings = readSettings();
+    job.approvalMode = commands.effectiveApprovalMode(settings.approvalMode, conn.approvalMode);
     if (job.needsConfirm && conn.readOnly === true && job.write === true) {
       op.status = "denied";
       op.error = t("errors.readOnlyDenied");
@@ -1978,18 +1997,101 @@ module.exports = plugin.defineApp((ctx) => {
       });
       return;
     }
-    if (job.needsConfirm) {
-      job.phase = "confirm";
-      op.status = "waiting_confirm";
-      pendingConfirms.set(id, job);
-      bump(true);
+    const policy = commands.approvalPolicy(
+      settings.approvalMode,
+      settings.approvalAutoScope,
+      conn.approvalMode,
+      job.needsConfirm
+    );
+    if (policy === "human") {
+      enterConfirmation(job);
       return;
     }
+    if (policy === "ai") {
+      job.phase = "approving";
+      op.status = "approving";
+      bump(true);
+      task.spawn(() => runAutoApproval(job, settings, conn));
+      return;
+    }
+    startRunning(job);
+  }
+
+  function enterConfirmation(job) {
+    job.phase = "confirm";
+    job.op.status = "waiting_confirm";
+    pendingConfirms.set(job.id, job);
+    bump(true);
+  }
+
+  function startRunning(job) {
     job.phase = "running";
-    op.status = "running";
-    op.startedAt = System.Now();
+    job.op.status = "running";
+    job.op.startedAt = System.Now();
     bump(true);
     startJobExecution(job);
+  }
+
+  async function runAutoApproval(job, settings, conn) {
+    if (job.finished || job.cancelRequested) return;
+    const model = settings && settings.approvalModel;
+    if (!model) {
+      enterConfirmation(job);
+      return;
+    }
+    let result = null;
+    try {
+      result = await rpcCall(
+        "approveOperation",
+        {
+          model: { providerId: model.providerId, modelId: model.modelId },
+          action: job.action,
+          connectionKind: conn.kind,
+          connectionName: conn.name || "",
+          connectionReadOnly: conn.readOnly === true,
+          readOnly: job.readOnly === true,
+          write: job.write === true,
+          summary: String(job.summary || ""),
+          command: String(job.op.command || ""),
+        },
+        job.dir || null,
+        APPROVAL_RPC_TIMEOUT_SEC
+      );
+    } catch (e) {
+      if (!job.finished && !job.cancelRequested) {
+        logWarn(
+          "[remote-ops] approveOperation failed (" +
+            job.id +
+            "): " +
+            errorText(e).slice(0, 200)
+        );
+      }
+      result = null;
+    }
+    if (job.finished || job.cancelRequested) return;
+    if (result && result.ok === true && result.decision === "approve") {
+      job.approval = { source: "ai", decision: "approve", reason: String(result.reason || "") };
+      startRunning(job);
+      return;
+    }
+    if (result && result.ok === true && result.decision === "deny") {
+      const reason = String(result.reason || "").trim().slice(0, 300);
+      const msg = reason
+        ? t("errors.aiApprovalDenied", { reason })
+        : t("errors.aiApprovalDeniedNoReason");
+      job.approval = { source: "ai", decision: "deny", reason };
+      job.op.status = "denied";
+      job.op.error = msg;
+      finalizeJob(job, {
+        status: "denied",
+        exitCode: null,
+        error: msg,
+        result: { denied: true, error: msg },
+      });
+      return;
+    }
+    // Fail closed: missing model, RPC error, malformed result or timeout escalates to a human.
+    enterConfirmation(job);
   }
 
   async function ensureConnectionReady(job) {
@@ -2944,7 +3046,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.cancelRequested = true;
     job.cancelDefault = !reason;
     job.cancelReason = reason || t("errors.cancelled");
-    if (job.phase === "confirm") {
+    if (job.phase === "confirm" || job.phase === "approving") {
       pendingConfirms.delete(job.id);
       finalizeCancelled(job);
       return;
@@ -2988,6 +3090,7 @@ module.exports = plugin.defineApp((ctx) => {
     pendingConfirms.delete(jobId);
     if (!payload || payload.allow !== true) {
       const msg = t("errors.userDenied");
+      job.approval = { source: "human", decision: "deny", reason: "" };
       job.op.status = "denied";
       job.op.error = msg;
       finalizeJob(job, {
@@ -2998,11 +3101,8 @@ module.exports = plugin.defineApp((ctx) => {
       });
       return;
     }
-    job.phase = "running";
-    job.op.status = "running";
-    job.op.startedAt = System.Now();
-    bump(true);
-    startJobExecution(job);
+    job.approval = { source: "human", decision: "approve", reason: "" };
+    startRunning(job);
   }
 
   // -------------------------------------------------------------- requests
@@ -3205,10 +3305,23 @@ module.exports = plugin.defineApp((ctx) => {
   function handleUpdateSettings(payload) {
     const current = readSettings();
     const p = payload && typeof payload === "object" ? payload : {};
-    settingsStore.Set({
-      ...current,
-      saveOutputSummary: p.saveOutputSummary === true,
-    });
+    const next = { ...current };
+    if (Object.prototype.hasOwnProperty.call(p, "saveOutputSummary")) {
+      next.saveOutputSummary = p.saveOutputSummary === true;
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "approvalMode")) {
+      next.approvalMode = commands.normalizeApprovalMode(p.approvalMode, current.approvalMode);
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "approvalAutoScope")) {
+      next.approvalAutoScope = commands.normalizeApprovalScope(
+        p.approvalAutoScope,
+        current.approvalAutoScope
+      );
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "approvalModel")) {
+      next.approvalModel = commands.normalizeApprovalModel(p.approvalModel);
+    }
+    settingsStore.Set(next);
     bump(true);
   }
 

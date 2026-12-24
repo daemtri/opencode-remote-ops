@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **統一的連線管理**：側邊面板可在「操作串流 / 連線管理」間切換；連線管理支援依名稱/主機/標籤搜尋、依協定與標籤篩選，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新增/編輯使用獨立彈窗；支援唯讀連線與自動連線。
+- **統一的連線管理**：側邊面板可在「操作串流 / 連線管理」間切換；連線管理支援依名稱/主機/標籤搜尋、依協定與標籤篩選，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新增/編輯使用獨立彈窗；支援連線與全域審批模式（自動審批 / 寫入操作審批 / 所有操作需審批，取較嚴格的一項）、唯讀連線與自動連線。
 - **多語言介面**：介面文字跟隨 OpenCode 的語言設定，內建簡體中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他語言回退英文，切換語言時面板與彈窗即時重新整理。
 - **AI 工具整合**：提供 SSH 執行、SSH 檔案上傳/下載、SQL 查詢、資料表結構檢視、Redis 命令與 S3 物件操作共 13 個工具。
 - **內建驅動程式**：server 半邊使用 OpenCode Desktop 內建 Bun 執行階段的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 通道使用 `ssh2` 套件（不呼叫本機 `ssh`/`scp`）；不需要安裝資料庫用戶端、Redis 用戶端、AWS CLI 或 OpenSSH。
@@ -130,13 +130,13 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-寫入操作會彈出確認視窗，點擊 **執行** 才會執行；點擊 **拒絕** 或關閉彈窗會記入稽核。
+依實際生效的審批模式，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；點擊 **拒絕** 或關閉彈窗會記入稽核。
 
 ### 3. 面板與稽核
 
 - **主面板**：連線狀態摘要、操作串流與連線管理之間透過單一按鈕切換、依連線/僅看寫入篩選、清除顯示、設定入口。
 - **連線管理檢視**：依名稱、主機或標籤搜尋，依協定與標籤篩選；連線卡片顯示類型標籤、目標位址與標籤；支援編輯/刪除（刪除需確認），新增/編輯在獨立彈窗中完成。
-- **設定彈窗**：開關「稽核時儲存遮蔽後的輸出摘要」，清除稽核記錄（需確認）。
+- **設定彈窗**：全域審批模式、審批模型、自動審批範圍；開關「稽核時儲存遮蔽後的輸出摘要」，清除稽核記錄（需確認）。
 - 操作串流「清除」只清除記憶體中的顯示，不刪除稽核；稽核最多保留 500 筆。
 
 ## 安全模型
@@ -146,6 +146,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **同機檢查**：內建驅動程式僅在 `Servers.Endpoint().sameMachine === true` 時啟用；無法確認或非同機時以 fail-closed 報錯，不回退至系統用戶端。
 - **自動連線**：AI 首次使用某個連線時自動連線；寫入操作仍需先確認。連線失敗會顯示遮蔽後的錯誤，下次 AI 操作時自動重試。
 - **寫入確認與唯讀**：`classifyCommand` / `classifySql` / `classifyRedisCommand` 保守地將未知操作視為寫入/敏感操作；`s3_write`/`s3_delete` 固定需要確認。唯讀分類僅為確認策略，並非沙箱，請使用最小權限帳號。
+- **審批模式**：每個連線可設定審批模式（自動審批 / 寫入操作審批 / 所有操作需審批），全域設定提供預設模式，最終取兩者中較嚴格的一項。自動審批透過 server 插件的無會話 `experimental.generate` 介面呼叫全域審批模型（無歷史、無工具），只傳送操作中繼資料與遮蔽後的命令/SQL，不傳送憑證；模型拒絕則拒絕執行，未設定模型、逾時、RPC 失敗或回傳格式錯誤時退回人工確認；唯讀連線仍直接拒絕寫入操作。
 - **Redis**：白名單唯讀命令免確認，其餘命令需確認；訂閱/阻塞/交易控制命令直接拒絕；密碼可為空。
 - **S3**：Secret Access Key / Session Token 可選用鑰匙圈；S3 憑證模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/稽核中經遮蔽；`s3_presign` 傳回的預先簽署 URL 依請求原樣顯示，但稽核摘要仍會遮蔽。S3 用戶端明確傳入連線參數，不讀取 `S3_*` / `AWS_*` 環境變數或 cwd `.env`。
 - **SSH**：連線位址與本次憑證透過本機 RPC 暫時傳給 server 端內建 `ssh2` 驅動程式（僅同機 server）；主機金鑰依外掛資料目錄 `known_hosts` 驗證，未知主機按 accept-new 寫回；不產生暫存私鑰檔案、不呼叫系統 OpenSSH。
@@ -158,7 +159,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **Redis**：依賴 Bun 原生 `Bun.RedisClient`，要求 Redis 7.2+；不支援 Sentinel、Cluster、TLS 設定項、發布訂閱/阻塞佇列消費或交易編排；僅支援單一命令。
 - **S3**：不提供 Bucket 建立/刪除、跨 Bucket 操作、分段大檔案上傳、二進位寫入、物件複製/移動、版本控制/ACL/標籤/SSE、自訂 TLS CA 或 SSH 通道；`s3_read` 預設最多 64KB，`s3_write` 最多 256K 字元，`s3_presign` 僅支援 GET/HEAD。Bun `S3Client` 無關閉/中止介面，逾時/取消後底層 HTTP 請求可能仍在伺服器端完成。
 - **MySQL**：直連遠端 MySQL 8 預設使用 `caching_sha2_password` 且未啟用 TLS 時，為避免 RSA 公鑰替換而不啟用 `allowPublicKeyRetrieval`，可能驗證失敗；請使用 SSH 通道或 `mysql_native_password` 帳號。目前不提供 TLS CA UI。
-- **唯讀分類**：基於啟發式白名單，僅用於決定是否彈出確認；並非沙箱。唯讀連線拒絕寫入分類操作，但唯讀操作仍可能讀取敏感資料並展示給 AI。
+- **唯讀分類**：基於啟發式白名單，僅用於決定是否彈出確認；並非沙箱。唯讀連線拒絕寫入分類操作，但唯讀操作仍可能讀取敏感資料並展示給 AI。AI 自動審批僅為輔助判斷，不保證絕對安全，並會將操作內容（不含憑證）傳送給所選模型供應商。
 - **多工作區**：無視窗輪詢時，工作會在未認領逾時後失敗並提示開啟面板。
 - **相容性**：已於 OpenCode Desktop 2.6.7（Bun 1.4.4）與 Windows 環境驗證；macOS/Linux 的 POSIX 私鑰權限、Keychain/Secret Service 後端依介面契約實作，尚未逐一於實機驗證。
 
@@ -169,6 +170,7 @@ src/
   index.js              server 外掛入口（@opencode/plugin）
   server.js             工具註冊、RPC、工作佇列/逾時/格式化
   lib/
+    approval.js         審批 prompt 構造與模型結果嚴格解析
     classify.js         SSH/SQL/Redis 讀寫分類
     db-driver.js        Bun.SQL 內建驅動程式（MySQL/PostgreSQL）
     redis-driver.js     Bun.RedisClient 內建驅動程式
@@ -184,7 +186,7 @@ gui/
   init.js               window 半邊：面板、連線管理、設定、確認彈窗
   locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
   lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
-test/                   單元測試與宿主模擬測試（261 個測試，19 個檔案）
+test/                   單元測試與宿主模擬測試（278 個測試，19 個檔案）
 test-support/           測試輔助（I18n 模擬）
 docs/                   設計規格與實作計畫
 ```
@@ -197,7 +199,7 @@ npm test
 node --test
 ```
 
-測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `261/261` 測試通過。
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批模式與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `278/278` 測試通過。
 
 ```bash
 node --check src/server.js

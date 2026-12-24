@@ -24,6 +24,7 @@ const CONNECTION_KINDS = ["ssh", "mysql", "postgres", "redis", "s3"];
 const OP_STATUS_KEY = {
   queued: "opStatus.queued",
   waiting_confirm: "opStatus.waiting_confirm",
+  approving: "opStatus.approving",
   running: "opStatus.running",
   ok: "opStatus.ok",
   error: "opStatus.error",
@@ -31,7 +32,7 @@ const OP_STATUS_KEY = {
   cancelled: "opStatus.cancelled",
   timeout: "opStatus.timeout",
 };
-const OP_ACTIVE = { queued: true, waiting_confirm: true, running: true };
+const OP_ACTIVE = { queued: true, waiting_confirm: true, approving: true, running: true };
 
 module.exports = plugin.defineWindow((ctx) => {
   const Contracts = ctx.GetService("Contracts");
@@ -55,6 +56,12 @@ module.exports = plugin.defineWindow((ctx) => {
     System = ctx.GetService("System");
   } catch (e) {
     System = null;
+  }
+  let Models = null;
+  try {
+    Models = ctx.GetService("Models");
+  } catch (e) {
+    Models = null;
   }
   const live = Contracts.Use("remote-ops");
   const rev = ctx.CreateSignal();
@@ -82,6 +89,9 @@ module.exports = plugin.defineWindow((ctx) => {
   if (I18n && I18n.Changed && typeof I18n.Changed.Connect === "function") {
     I18n.Changed.Connect(() => rev.Fire());
   }
+  if (Models && Models.Changed && typeof Models.Changed.Connect === "function") {
+    Models.Changed.Connect(() => rev.Fire());
+  }
 
   const ed = {
     name: ctx.CreateEditor(""),
@@ -104,6 +114,7 @@ module.exports = plugin.defineWindow((ctx) => {
     s3SessionToken: ctx.CreateEditor(""),
     tag: ctx.CreateEditor(""),
     connSearch: ctx.CreateEditor(""),
+    modelSearch: ctx.CreateEditor(""),
   };
   const editorList = [
     ed.name,
@@ -126,6 +137,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3SessionToken,
     ed.tag,
     ed.connSearch,
+    ed.modelSearch,
   ];
   for (const editor of editorList) {
     editor.Changed.Connect(() => {
@@ -146,6 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
     kind: "ssh",
     auth: "key",
     readOnly: false,
+    approvalMode: "auto",
     sshTunnel: "",
     s3VirtualHostedStyle: false,
     tags: [],
@@ -258,7 +271,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (status === "ok") return "status-success";
     if (status === "error" || status === "denied") return "status-danger";
     if (status === "timeout" || status === "waiting_confirm") return "status-warning";
-    if (status === "running") return "status-info";
+    if (status === "running" || status === "approving") return "status-info";
     return "text-weaker";
   }
 
@@ -396,6 +409,7 @@ module.exports = plugin.defineWindow((ctx) => {
         : "ssh";
     form.auth = conn && conn.kind === "ssh" ? (conn.auth === "password" ? "password" : "key") : "key";
     form.readOnly = conn ? conn.readOnly === true : false;
+    form.approvalMode = commands.normalizeApprovalMode(conn && conn.approvalMode, "auto");
     form.sshTunnel = conn && conn.kind !== "ssh" ? conn.sshTunnel || "" : "";
     form.s3VirtualHostedStyle = conn && conn.kind === "s3" ? conn.s3VirtualHostedStyle === true : false;
     form.tags = Array.isArray(conn && conn.tags) ? conn.tags.slice() : [];
@@ -542,6 +556,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: "s3",
             tags: form.tags.slice(),
+            approvalMode: commands.normalizeApprovalMode(form.approvalMode, "auto"),
             readOnly: form.readOnly === true,
             s3Endpoint: commands.normalizeS3Endpoint(ed.s3Endpoint.Text()),
             s3Region: String(ed.s3Region.Text()).trim() || "us-east-1",
@@ -555,6 +570,7 @@ module.exports = plugin.defineWindow((ctx) => {
             name: ed.name.Text(),
             kind: form.kind,
             tags: form.tags.slice(),
+            approvalMode: commands.normalizeApprovalMode(form.approvalMode, "auto"),
             readOnly: form.readOnly === true,
             host: ed.host.Text(),
             port: ed.port.Text(),
@@ -671,6 +687,14 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function formLabel(text) {
     return ui.text(text, { size: 12, weight: "medium", color: "text-weak" });
+  }
+
+  function approvalModeOptions() {
+    return [
+      { value: "auto", label: t("approvalMode.auto") },
+      { value: "writes", label: t("approvalMode.writes") },
+      { value: "all", label: t("approvalMode.all") },
+    ];
   }
 
   function buildDialogHeader(view, keyPrefix, title, description, onClose) {
@@ -797,22 +821,56 @@ module.exports = plugin.defineWindow((ctx) => {
     );
 
     body.push(
-      ui.row({ key: "form-readonly", w: "full", gap: 8, align: "center" }, [
-        ui.switch({
-          key: "form-readonly-switch",
-          checked: form.readOnly === true,
-          onChange: view.Handler((ev) => {
-            form.readOnly = !!(ev && ev.checked);
-            clearFormTest(true);
-            form.error = "";
-            rev.Fire();
-          }),
-        }),
-        ui.col({ key: "form-readonly-text", gap: 1, grow: 1, minW: 0 }, [
-          ui.text(t("form.readOnly"), { size: 12, weight: "medium", color: "text-base" }),
-          ui.text(t("form.readOnlyHint"), { size: 11, color: "text-weaker", wrap: true }),
+      ui.col({ key: "form-safety-section", w: "full", gap: 6 }, kids([
+        ui.row({ key: "form-safety-row", w: "full", gap: 12, align: "end" }, [
+          ui.col({ key: "form-approval-col", grow: 1, minW: 0, gap: 4 }, [
+            formLabel(t("form.approvalMode")),
+            ui.select({
+              key: "form-approval-mode",
+              w: "full",
+              value: form.approvalMode,
+              options: approvalModeOptions(),
+              onChange: view.Handler((ev) => {
+                form.approvalMode = commands.normalizeApprovalMode(ev && ev.value, "auto");
+                clearFormTest(true);
+                form.error = "";
+                rev.Fire();
+              }),
+            }),
+          ]),
+          ui.col({ key: "form-readonly-col", w: 160, gap: 4 }, [
+            formLabel(t("form.readOnly")),
+            ui.row({ key: "form-readonly", w: "full", gap: 8, align: "center" }, [
+              ui.switch({
+                key: "form-readonly-switch",
+                checked: form.readOnly === true,
+                onChange: view.Handler((ev) => {
+                  form.readOnly = !!(ev && ev.checked);
+                  clearFormTest(true);
+                  form.error = "";
+                  rev.Fire();
+                }),
+              }),
+              ui.text(t("form.readOnlyHint"), {
+                key: "form-readonly-text",
+                size: 11,
+                color: "text-weaker",
+                wrap: true,
+                grow: 1,
+                minW: 0,
+              }),
+            ]),
+          ]),
         ]),
-      ])
+        form.readOnly === true
+          ? ui.text(t("form.readOnlyApprovalHint"), {
+              key: "form-readonly-approval-hint",
+              size: 10,
+              color: "text-weaker",
+              wrap: true,
+            })
+          : null,
+      ]))
     );
 
     const selectedTagKeys = new Set(form.tags.map((tag) => String(tag).toLowerCase()));
@@ -1668,7 +1726,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            Dialog.Open(SETTINGS_DIALOG_ID);
+            openSettingsDialog();
           }),
         }),
       ]
@@ -1692,15 +1750,234 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  function availableApprovalModels() {
+    try {
+      if (Models && typeof Models.List === "function") {
+        const list = Models.List();
+        return Array.isArray(list) ? list : [];
+      }
+    } catch (e) {
+      // ignore
+    }
+    return [];
+  }
+
+  function approvalModelOptionValue(providerId, modelId) {
+    return JSON.stringify([String(providerId || ""), String(modelId || "")]);
+  }
+
+  function parseApprovalModelOption(value) {
+    try {
+      const parsed = JSON.parse(String(value || ""));
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 2 &&
+        typeof parsed[0] === "string" &&
+        typeof parsed[1] === "string" &&
+        parsed[0] &&
+        parsed[1]
+      ) {
+        return { providerId: parsed[0], modelId: parsed[1] };
+      }
+    } catch (e) {
+      // ignore
+    }
+    return null;
+  }
+
+  function openSettingsDialog() {
+    if (ed.modelSearch.Text()) ed.modelSearch.SetText("");
+    Dialog.Open(SETTINGS_DIALOG_ID);
+  }
+
+  function buildApprovalSettingsSection(view, settings) {
+    const globalMode = commands.normalizeApprovalMode(settings && settings.approvalMode, "writes");
+    const autoScope = commands.normalizeApprovalScope(
+      settings && settings.approvalAutoScope,
+      "required"
+    );
+    const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
+    const rows = [
+      ui.text(t("settings.approvalTitle"), {
+        key: "settings-approval-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.col({ key: "settings-approval-mode-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.approvalModeTitle"), {
+          key: "settings-approval-mode-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-approval-mode",
+          w: "full",
+          value: globalMode,
+          options: approvalModeOptions(),
+          onChange: view.Handler((ev) => {
+            send("updateSettings", {
+              approvalMode: commands.normalizeApprovalMode(ev && ev.value, globalMode),
+            });
+          }),
+        }),
+        ui.text(t("settings.approvalModeHint"), {
+          key: "settings-approval-mode-hint",
+          size: 10,
+          color: "text-weaker",
+          wrap: true,
+        }),
+      ]),
+    ];
+    if (globalMode === "auto") {
+      const allModels = availableApprovalModels().filter(
+        (m) => m && typeof m === "object" && m.providerId && m.modelId
+      );
+      const query = String(ed.modelSearch.Text() || "").trim();
+      const matches = commands.filterApprovalModels(allModels, query);
+      const selectedValue = approvalModel
+        ? approvalModelOptionValue(approvalModel.providerId, approvalModel.modelId)
+        : "";
+      const modelOptions = [
+        { value: "", label: t("settings.approvalModelPlaceholder") },
+      ];
+      const seenValues = new Set([""]);
+      const addModelOption = (value, label) => {
+        if (!value || seenValues.has(value)) return;
+        seenValues.add(value);
+        modelOptions.push({ value, label });
+      };
+      if (approvalModel) {
+        const selectedEntry = allModels.find(
+          (m) =>
+            m.providerId === approvalModel.providerId &&
+            m.modelId === approvalModel.modelId
+        );
+        addModelOption(
+          selectedValue,
+          selectedEntry
+            ? commands.modelDisplayLabel(selectedEntry)
+            : t("settings.approvalModelUnavailable", {
+                model: approvalModel.providerId + "/" + approvalModel.modelId,
+              })
+        );
+      }
+      for (const m of matches) {
+        addModelOption(
+          approvalModelOptionValue(m.providerId, m.modelId),
+          commands.modelDisplayLabel(m)
+        );
+      }
+      const noMatches = query.length > 0 && matches.length === 0;
+      const noModels = allModels.length === 0 && !approvalModel;
+      rows.push(
+        ui.col({ key: "settings-approval-model-col", w: "full", gap: 6 }, kids([
+          ui.text(t("settings.approvalModelTitle"), {
+            key: "settings-approval-model-label",
+            size: 11,
+            color: "text-weak",
+          }),
+          ui.field({
+            key: "remote-ops-approval-model-search",
+            editor: ed.modelSearch,
+            placeholder: t("settings.approvalModelSearchPlaceholder"),
+            icon: "magnifying-glass",
+            clearable: Boolean(ed.modelSearch.Text()),
+            w: "full",
+            dir: "auto",
+          }),
+          ui.select({
+            key: "remote-ops-approval-model",
+            w: "full",
+            value: selectedValue,
+            options: modelOptions,
+            onChange: view.Handler((ev) => {
+              const value = ev && ev.value ? String(ev.value) : "";
+              if (ed.modelSearch.Text()) ed.modelSearch.SetText("");
+              if (!value) {
+                send("updateSettings", { approvalModel: null });
+                return;
+              }
+              const parsed = parseApprovalModelOption(value);
+              if (parsed) send("updateSettings", { approvalModel: parsed });
+            }),
+          }),
+          noMatches
+            ? ui.text(t("settings.approvalModelNoMatches"), {
+                key: "remote-ops-approval-model-empty",
+                size: 10,
+                color: "text-weaker",
+                wrap: true,
+              })
+            : null,
+          noModels
+            ? ui.text(t("settings.approvalModelEmpty"), {
+                key: "remote-ops-approval-model-empty-all",
+                size: 10,
+                color: "text-weaker",
+                wrap: true,
+              })
+            : null,
+        ]))
+      );
+      if (!approvalModel) {
+        rows.push(
+          ui.text(t("settings.approvalModelRequired"), {
+            key: "settings-approval-model-warning",
+            size: 10,
+            color: "status-warning",
+            wrap: true,
+            role: "status",
+          })
+        );
+      }
+      rows.push(
+        ui.text(t("settings.approvalPrivacyHint"), {
+          key: "settings-approval-privacy-hint",
+          size: 10,
+          color: "text-weaker",
+          wrap: true,
+        })
+      );
+      rows.push(
+        ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
+          ui.text(t("settings.approvalScopeTitle"), {
+            key: "settings-approval-scope-label",
+            size: 11,
+            color: "text-weak",
+          }),
+          ui.select({
+            key: "remote-ops-approval-scope",
+            w: "full",
+            value: autoScope,
+            options: [
+              { value: "required", label: t("settings.approvalScopeRequired") },
+              { value: "all", label: t("settings.approvalScopeAll") },
+            ],
+            onChange: view.Handler((ev) => {
+              send("updateSettings", {
+                approvalAutoScope: commands.normalizeApprovalScope(ev && ev.value, autoScope),
+              });
+            }),
+          }),
+        ])
+      );
+    }
+    return ui.col({ key: "settings-approval-section", w: "full", gap: 8 }, rows);
+  }
+
   function buildSettingsDialog(view) {
     const snap = apiNow() || { settings: {}, auditCount: 0 };
-    const saveSummary = !!(snap.settings && snap.settings.saveOutputSummary === true);
+    const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
+    const saveSummary = settings.saveOutputSummary === true;
     const auditCount = Number(snap.auditCount) || 0;
     return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
       buildDialogHeader(view, "settings", t("settings.title"), "", () => {
         Dialog.Close();
       }),
-      ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, [
+      ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true }, [
+        buildApprovalSettingsSection(view, settings),
+        ui.box({ key: "settings-approval-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
         ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
           ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
             ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),
@@ -1772,17 +2049,22 @@ module.exports = plugin.defineWindow((ctx) => {
     return new Promise((resolve) => {
       const kindLabel =
         KIND_LABEL[item.kind] || item.kind || t("confirm.remoteKind");
-      const confirmTitleKey =
-        item.action === "ssh_upload"
-          ? "confirm.uploadTitle"
-          : item.action === "ssh_download"
-            ? "confirm.downloadTitle"
+      const isUpload = item.action === "ssh_upload";
+      const isDownload = item.action === "ssh_download";
+      const isReadOperation = item.write === false;
+      const confirmTitleKey = isUpload
+        ? "confirm.uploadTitle"
+        : isDownload
+          ? "confirm.downloadTitle"
+          : isReadOperation
+            ? "confirm.operationTitle"
             : "confirm.writeTitle";
-      const confirmBodyKey =
-        item.action === "ssh_upload"
-          ? "confirm.uploadBody"
-          : item.action === "ssh_download"
-            ? "confirm.downloadBody"
+      const confirmBodyKey = isUpload
+        ? "confirm.uploadBody"
+        : isDownload
+          ? "confirm.downloadBody"
+          : isReadOperation
+            ? "confirm.operationBody"
             : "confirm.writeBody";
       writeConfirm = {
         jobId: item.jobId,
@@ -2156,7 +2438,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildOperationRow(view, op) {
     const expanded = expandedOpId === op.id;
     const head = [
-      op.status === "running"
+      op.status === "running" || op.status === "approving"
         ? ui.loader({ key: op.id + "-loader", size: 10 })
         : statusDot(opStatusColor(op.status), 7, op.id + "-dot"),
       ui.text(op.summary || t("op.noSummary"), {
@@ -2408,7 +2690,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            Dialog.Open(SETTINGS_DIALOG_ID);
+            openSettingsDialog();
           }),
         }),
       ])
@@ -2544,6 +2826,7 @@ module.exports = plugin.defineWindow((ctx) => {
         form.kind,
         form.auth,
         form.readOnly ? "1" : "0",
+        form.approvalMode,
         form.sshTunnel,
         form.s3VirtualHostedStyle ? "1" : "0",
         form.tags.join("|"),
@@ -2597,7 +2880,14 @@ module.exports = plugin.defineWindow((ctx) => {
     title: t("settings.title"),
     size: "normal",
     render: (view) => {
-      const version = [localeId(), live.State(), live.Generation(), rev.Version()].join("|");
+      const editorVersion = editorList.map((editor) => editor.Version()).join(",");
+      const version = [
+        localeId(),
+        live.State(),
+        live.Generation(),
+        rev.Version(),
+        editorVersion,
+      ].join("|");
       return view.Memo("remote-ops-settings-dialog", version, () => buildSettingsDialog(view));
     },
     onDismiss: () => {

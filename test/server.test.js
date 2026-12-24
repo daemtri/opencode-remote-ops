@@ -83,6 +83,7 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
   ]);
   assert.equal(rpc.definition.id, "remoteops");
   assert.deepEqual(Object.keys(rpc.definition.methods).sort(), [
+    "approveOperation",
     "dbCancel",
     "dbRun",
     "driverStatus",
@@ -105,6 +106,81 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
   assert.ok(rpc.definition.events.changed);
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
+  await cleanup();
+});
+
+function approvalInput(overrides = {}) {
+  return {
+    model: { providerId: "openai", modelId: "gpt-4o-mini" },
+    action: "ssh_exec",
+    connectionKind: "ssh",
+    connectionName: "prod-web",
+    connectionReadOnly: false,
+    readOnly: false,
+    write: true,
+    summary: "ssh: rm -rf /tmp/x",
+    command: "rm -rf /tmp/x",
+    ...overrides,
+  };
+}
+
+test("approveOperation calls the stateless approval model and parses the verdict", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  ctx.experimental = {
+    generate: {
+      text: async (input) => {
+        calls.push(input);
+        return { text: '{"decision":"approve","reason":"low risk"}' };
+      },
+    },
+  };
+  const cleanup = await createRemoteOps(ctx);
+  const result = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.deepEqual(result, { ok: true, decision: "approve", reason: "low risk" });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].model, { providerID: "openai", id: "gpt-4o-mini" });
+  assert.match(calls[0].prompt, /rm -rf \/tmp\/x/);
+  assert.equal(Object.prototype.hasOwnProperty.call(calls[0], "sessionID"), false);
+
+  ctx.experimental.generate.text = async () => ({
+    text: '```json\n{"decision":"deny","reason":"destructive"}\n```',
+  });
+  const denied = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.deepEqual(denied, { ok: true, decision: "deny", reason: "destructive" });
+  await cleanup();
+});
+
+test("approveOperation fails closed on invalid input, invalid output and model errors", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+
+  const missingProvider = await rpc.handlers.approveOperation(
+    approvalInput({ model: { providerId: "", modelId: "m" } }),
+    {}
+  );
+  assert.equal(missingProvider.ok, false);
+  assert.match(missingProvider.error, /providerId|model/i);
+
+  const missingService = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.equal(missingService.ok, false);
+  assert.match(missingService.error, /审批模型/);
+
+  ctx.experimental = { generate: { text: async () => ({ text: "not json" }) } };
+  const invalidOutput = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.equal(invalidOutput.ok, false);
+  assert.match(invalidOutput.error, /无效/);
+
+  ctx.experimental = {
+    generate: {
+      text: async () => {
+        throw new Error("provider unavailable");
+      },
+    },
+  };
+  const failed = await rpc.handlers.approveOperation(approvalInput(), {});
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /provider unavailable/);
   await cleanup();
 });
 

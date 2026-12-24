@@ -57,6 +57,74 @@ function validateName(value) {
 
 const MAX_CONNECTION_TAGS = 12;
 const MAX_CONNECTION_TAG_CHARS = 32;
+const APPROVAL_MODES = ["auto", "writes", "all"];
+const APPROVAL_SCOPES = ["required", "all"];
+const APPROVAL_STRICTNESS = { auto: 0, writes: 1, all: 2 };
+
+function normalizeApprovalMode(value, fallback = "auto") {
+  const fb = APPROVAL_MODES.indexOf(fallback) >= 0 ? fallback : "auto";
+  return APPROVAL_MODES.indexOf(value) >= 0 ? value : fb;
+}
+
+function normalizeApprovalScope(value, fallback = "required") {
+  const fb = APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "required";
+  return APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
+}
+
+function normalizeApprovalModel(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const providerId = String(value.providerId ?? "").trim();
+  const modelId = String(value.modelId ?? "").trim();
+  if (!providerId || !modelId) return null;
+  if (providerId.length > 256 || modelId.length > 256) return null;
+  return { providerId, modelId };
+}
+
+function modelDisplayLabel(model) {
+  if (!model || typeof model !== "object") return "";
+  const provider = String(model.providerName || model.providerId || "").trim();
+  const name = String(model.name || model.modelId || "").trim();
+  if (provider && name) return provider + "/" + name;
+  return provider || name;
+}
+
+function filterApprovalModels(models, query) {
+  const list = Array.isArray(models) ? models : [];
+  const q = String(query ?? "").trim().toLowerCase();
+  const valid = list.filter(
+    (m) => m && typeof m === "object" && m.providerId && m.modelId
+  );
+  if (!q) return valid;
+  return valid.filter((m) =>
+    [m.providerId, m.modelId, m.name, m.providerName, modelDisplayLabel(m)]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(q)
+  );
+}
+
+function stricterApprovalMode(a, b) {
+  const left = normalizeApprovalMode(a, "auto");
+  const right = normalizeApprovalMode(b, "auto");
+  return APPROVAL_STRICTNESS[left] >= APPROVAL_STRICTNESS[right] ? left : right;
+}
+
+function effectiveApprovalMode(globalMode, connectionMode) {
+  return stricterApprovalMode(
+    normalizeApprovalMode(globalMode, "writes"),
+    normalizeApprovalMode(connectionMode, "auto")
+  );
+}
+
+function approvalPolicy(globalMode, autoScope, connectionMode, operationNeedsApproval) {
+  const mode = effectiveApprovalMode(globalMode, connectionMode);
+  const needs = operationNeedsApproval === true;
+  if (mode === "all") return "human";
+  if (mode === "writes") return needs ? "human" : "none";
+  const scope = normalizeApprovalScope(autoScope, "required");
+  return needs || scope === "all" ? "ai" : "none";
+}
 
 function normalizeTags(value) {
   if (!Array.isArray(value)) return [];
@@ -340,6 +408,7 @@ function sanitizeConnection(conn) {
     name: String(c.name ?? ""),
     kind,
     tags: normalizeTags(c.tags),
+    approvalMode: normalizeApprovalMode(c.approvalMode, "auto"),
     readOnly: c.readOnly === true,
     host: isSsh ? String(c.host ?? "") : "",
     port: isSsh ? (Number.isInteger(port) && port > 0 ? port : 22) : 0,
@@ -419,6 +488,10 @@ function validateConnectionInput(input, existing = null) {
       )
     );
     return { ok: false, errors };
+  }
+
+  if (form.approvalMode !== undefined && APPROVAL_MODES.indexOf(form.approvalMode) < 0) {
+    errors.push(msg("validation.approvalMode.invalid", "审批模式无效"));
   }
 
   if (form.tags !== undefined) {
@@ -586,6 +659,14 @@ module.exports = {
   normalizeTags,
   MAX_CONNECTION_TAGS,
   MAX_CONNECTION_TAG_CHARS,
+  normalizeApprovalMode,
+  normalizeApprovalScope,
+  normalizeApprovalModel,
+  modelDisplayLabel,
+  filterApprovalModels,
+  stricterApprovalMode,
+  effectiveApprovalMode,
+  approvalPolicy,
   validateLocalPath,
   validateRemotePath,
   normalizeS3Endpoint,

@@ -8,7 +8,7 @@
 
 ## Funktionen
 
-- **Einheitliche Verbindungsverwaltung**: Das Seitenpanel wechselt zwischen **Vorgänge** und **Verbindungen**; die Verbindungsansicht bietet Suche nach Name, Host oder Tags, Filter nach Protokoll und Tags sowie Verwaltung von SSH-, MySQL-, PostgreSQL-, Redis- und S3-Verbindungen. Erstellen/Bearbeiten erfolgt in einem eigenen Dialog; schreibgeschützte Verbindungen und automatisches Verbinden werden unterstützt.
+- **Einheitliche Verbindungsverwaltung**: Das Seitenpanel wechselt zwischen **Vorgänge** und **Verbindungen**; die Verbindungsansicht bietet Suche nach Name, Host oder Tags, Filter nach Protokoll und Tags sowie Verwaltung von SSH-, MySQL-, PostgreSQL-, Redis- und S3-Verbindungen. Erstellen/Bearbeiten erfolgt in einem eigenen Dialog; Verbindungs- und globale Genehmigungsmodi (automatisch / Schreibvorgänge / alle Vorgänge, der strengere gilt) sowie schreibgeschützte Verbindungen werden unterstützt.
 - **Mehrsprachige Oberfläche**: Oberflächentexte folgen der Spracheinstellung von OpenCode; enthalten sind vereinfachtes Chinesisch, traditionelles Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Spanisch und Französisch; andere Sprachen fallen auf Englisch zurück, bei Sprachwechsel werden Panel und Dialoge sofort aktualisiert.
 - **KI-Tool-Integration**: 13 Tools für SSH-Ausführung, SSH-Datei-Upload/Download, SQL-Abfragen, Tabellenstrukturansicht, Redis-Befehle und S3-Objektoperationen.
 - **Integrierte Treiber**: Die Server-Seite nutzt `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` aus der in OpenCode Desktop mitgelieferten Bun-Laufzeit und `ssh2` für SSH/SFTP/Tunnel (kein lokales `ssh`/`scp`). Datenbank-Clients, Redis-CLI, AWS CLI oder eine OpenSSH-Installation sind nicht erforderlich.
@@ -130,13 +130,13 @@ Die KI ruft zuerst `remote_list_connections` auf, um die `connectionId` zu erhal
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, z. B. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
 
-Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick auf **Ausführen** ausgeführt; ein Klick auf **Ablehnen** oder das Schließen des Dialogs wird im Audit protokolliert.
+Je nach wirksamem Genehmigungsmodus laufen Vorgänge direkt, werden vom konfigurierten Genehmigungsmodell geprüft (automatische Genehmigung) oder öffnen einen Bestätigungsdialog und laufen erst nach Klick auf **Ausführen**. Ein Klick auf **Ablehnen** oder das Schließen wird im Audit protokolliert.
 
 ### 3. Panel und Audit
 
 - **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
 - **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
-- **Einstellungsdialog**: Option „Redigierte Ausgabezusammenfassung im Audit speichern“ ein-/ausschalten, Audit-Einträge löschen (mit Bestätigung).
+- **Einstellungsdialog**: globaler Genehmigungsmodus, Genehmigungsmodell und Umfang der automatischen Genehmigung, Option „Redigierte Ausgabezusammenfassung im Audit speichern“ und Audit-Einträge löschen (mit Bestätigung).
 - **Leeren** im Operationsstream entfernt nur die Anzeige und Filter im Speicher; Audit-Einträge werden nicht gelöscht. Das Audit behält maximal 500 Einträge.
 
 ## Sicherheitsmodell
@@ -146,6 +146,7 @@ Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick au
 - **Prüfung auf gleicher Maschine**: Die integrierten Treiber werden nur aktiviert, wenn `Servers.Endpoint().sameMachine === true`; ist dies nicht bestätigbar oder läuft der Server auf einer anderen Maschine, schlägt die Verbindung fail-closed fehl, statt auf System-Clients zurückzufallen.
 - **Automatisches Verbinden**: Bei der ersten Nutzung einer Verbindung durch die KI wird automatisch verbunden; Schreibvorgänge erfordern weiterhin vorher eine Bestätigung. Bei Verbindungsfehlern wird ein redigierter Fehler angezeigt und beim nächsten KI-Vorgang automatisch erneut versucht.
 - **Schreibbestätigung und Schreibschutz**: `classifyCommand` / `classifySql` / `classifyRedisCommand` behandeln unbekannte Operationen konservativ als Schreib-/sensible Operation; `s3_write` / `s3_delete` erfordern immer eine Bestätigung. Die Schreibschutz-Klassifizierung ist nur eine Bestätigungsrichtlinie, keine Sandbox; verwenden Sie Konten mit minimalen Berechtigungen.
+- **Genehmigungsmodi**: Jede Verbindung hat einen Genehmigungsmodus (automatisch / Schreibvorgänge / alle Vorgänge), die globalen Einstellungen liefern einen Standardmodus; der strengere Wert gilt. Die automatische Genehmigung ruft das konfigurierte Modell über die zustandslose `experimental.generate`-API des Server-Plugins auf (ohne Verlauf oder Tools) und sendet nur Vorgangsmetadaten sowie redigierte Befehls-/SQL-Details, niemals Zugangsdaten. Lehnt das Modell ab, wird der Vorgang abgelehnt; fehlendes Modell, Timeout, RPC-Fehler oder ungültiges Ergebnis fallen auf manuelle Bestätigung zurück; schreibgeschützte Verbindungen lehnen Schreibvorgänge weiterhin sofort ab.
 - **Redis**: Lesende Whitelist-Befehle ohne Bestätigung, alle übrigen mit Bestätigung; Abonnement-/Blockier-/Transaktionssteuerungsbefehle werden direkt abgelehnt; das Passwort darf leer sein.
 - **S3**: Secret Access Key / Session Token werden im Schlüsselbund gespeichert; S3-Zugangsdatenmuster sowie `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` werden in Zusammenfassungen/Audits redigiert; die von `s3_presign` zurückgegebene vorab signierte URL wird unverändert wie angefordert angezeigt, die Audit-Zusammenfassung bleibt jedoch redigiert. Der S3-Client erhält Verbindungsparameter explizit und liest weder `S3_*`- / `AWS_*`-Umgebungsvariablen noch `.env` im Arbeitsverzeichnis (cwd).
 - **SSH**: Verbindungsdaten und Zugangsdaten pro Operation werden über lokales RPC vorübergehend an den server-seitigen integrierten `ssh2`-Treiber übergeben (nur Server auf derselben Maschine); Hostschlüssel werden gegen `known_hosts` im Plugin-Datenverzeichnis geprüft, unbekannte Hosts werden per accept-new akzeptiert und zurückgeschrieben; keine temporären Dateien für private Schlüssel und kein System-OpenSSH.
@@ -158,7 +159,7 @@ Schreibvorgänge öffnen einen Bestätigungsdialog und werden erst nach Klick au
 - **Redis**: Hängt vom nativen `Bun.RedisClient` ab und erfordert Redis 7.2+; keine Unterstützung für Sentinel, Cluster, TLS-Konfiguration, Pub/Sub-/Blocking-Warteschlangen-Konsum oder Transaktionsorchestrierung; nur einzelne Befehle.
 - **S3**: Kein Erstellen/Löschen von Buckets, keine Bucket-übergreifenden Operationen, keine mehrteiligen Uploads großer Dateien, keine Binärschreibvorgänge, kein Kopieren/Verschieben von Objekten, keine Versionierung/ACL/Tags/SSE, kein benutzerdefiniertes TLS-CA und kein SSH-Tunnel; `s3_read` liefert standardmäßig höchstens 64KB, `s3_write` akzeptiert bis zu 256K Zeichen, `s3_presign` unterstützt nur GET/HEAD. `Bun.S3Client` bietet keine Schnittstelle zum Schließen/Abbrechen; nach Timeout/Abbruch kann die zugrunde liegende HTTP-Anfrage serverseitig noch abgeschlossen werden.
 - **MySQL**: Bei direkten Verbindungen zu remote MySQL 8 mit `caching_sha2_password` ohne TLS kann die Authentifizierung fehlschlagen, da `allowPublicKeyRetrieval` bewusst deaktiviert ist, um RSA-Public-Key-Substitution zu vermeiden; verwenden Sie einen SSH-Tunnel oder ein `mysql_native_password`-Konto. Derzeit keine TLS-CA-UI.
-- **Schreibschutz-Klassifizierung**: Basiert auf einer heuristischen Whitelist und dient nur der Entscheidung, ob eine Bestätigung erforderlich ist; keine Sandbox. Schreibgeschützte Verbindungen lehnen als Schreibvorgang klassifizierte Operationen ab, Leseoperationen können jedoch weiterhin sensible Daten lesen und der KI anzeigen.
+- **Schreibschutz-Klassifizierung**: Basiert auf einer heuristischen Whitelist und dient nur der Entscheidung, ob eine Bestätigung erforderlich ist; keine Sandbox. Schreibgeschützte Verbindungen lehnen als Schreibvorgang klassifizierte Operationen ab, Leseoperationen können jedoch weiterhin sensible Daten lesen und der KI anzeigen. Die KI-Genehmigung ist eine unterstützende Prüfung, keine Garantie, und sendet Vorgangsdetails (ohne Zugangsdaten) an den gewählten Modellanbieter.
 - **Mehrere Arbeitsbereiche**: Ohne Fenster-Polling schlagen Aufgaben nach dem Timeout für nicht abgeholte Aufgaben fehl und fordern zum Öffnen des Panels auf.
 - **Kompatibilität**: Verifiziert mit OpenCode Desktop 2.6.7 (Bun 1.4.4) unter Windows; POSIX-Privatschlüsselberechtigungen und Keychain-/Secret-Service-Backends unter macOS/Linux sind gemäß Dienstvertrag implementiert, wurden aber nicht einzeln auf echter Hardware verifiziert.
 
@@ -169,6 +170,7 @@ src/
   index.js              Server-Plugin-Einstieg (@opencode/plugin)
   server.js             Tool-Registrierung, RPC, Aufgabenwarteschlange/Timeouts/Formatierung
   lib/
+    approval.js         Aufbau des Genehmigungs-Prompts und striktes Parsen der Modellantwort
     classify.js         Lese-/Schreibklassifizierung für SSH/SQL/Redis
     db-driver.js        Integrierter Bun.SQL-Treiber (MySQL/PostgreSQL)
     redis-driver.js     Integrierter Bun.RedisClient-Treiber
@@ -184,7 +186,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (261 Tests, 19 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (278 Tests, 19 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -197,7 +199,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `261/261` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsmodi und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `278/278` Tests.
 
 ```bash
 node --check src/server.js

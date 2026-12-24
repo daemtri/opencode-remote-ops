@@ -86,6 +86,12 @@ const mockUi = {
   select(props) {
     return makeUiNode("select", props, []);
   },
+  listbox(props, children) {
+    return makeUiNode("listbox", props, children);
+  },
+  option(props, children) {
+    return makeUiNode("option", props, children);
+  },
   loader(props) {
     return makeUiNode("loader", props, []);
   },
@@ -225,8 +231,34 @@ function createInitHost(options = {}) {
   host.setLocale = (locale) => {
     i18n.setLocale(locale);
   };
+  const modelsChanged = createSignal();
+  host.models = options.models || [
+    {
+      providerId: "openai",
+      modelId: "gpt-4o-mini",
+      name: "GPT-4o mini",
+      providerName: "OpenAI",
+      free: false,
+      paid: true,
+    },
+    {
+      providerId: "anthropic",
+      modelId: "claude-haiku",
+      name: "Claude Haiku",
+      providerName: "Anthropic",
+      free: false,
+      paid: true,
+    },
+  ];
+  host.modelsChanged = modelsChanged;
   const services = {
     I18n: i18n,
+    Models: {
+      List() {
+        return host.models;
+      },
+      Changed: modelsChanged,
+    },
     Contracts: {
       Use() {
         return live;
@@ -1902,6 +1934,276 @@ test("connection form edits tags with suggestions and validates tag input", asyn
       chips.map((node) => node.content),
       ["prod", "web"]
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("connection form edits approval mode and saves it", async () => {
+  const host = startWindow({
+    connections: [{ ...sshConnection, approvalMode: "all" }],
+  });
+  try {
+    const opened = openNewConnectionForm(host);
+    const dialog = opened.dialog;
+    let dialogTree = opened.tree;
+    const modeSelect = findByKey(dialogTree, "form-approval-mode");
+    assert.ok(modeSelect);
+    assert.equal(modeSelect.props.value, "auto");
+    assert.deepEqual(modeSelect.props.options, [
+      { value: "auto", label: "自动审批" },
+      { value: "writes", label: "写操作审批" },
+      { value: "all", label: "所有操作需审批" },
+    ]);
+    findByKey(dialogTree, "form-approval-mode").props.onChange({ value: "writes" });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-approval-mode").props.value, "writes");
+    assert.equal(findByKey(dialogTree, "form-readonly-approval-hint"), null);
+    const safetyRow = findByKey(dialogTree, "form-safety-row");
+    assert.ok(safetyRow);
+    assert.ok(findByKey(safetyRow, "form-approval-mode"));
+    assert.ok(findByKey(safetyRow, "form-readonly-switch"));
+
+    // Read-only is a hard guard; the form explains that approval mode only applies to reads.
+    findByKey(dialogTree, "form-readonly-switch").props.onChange({ checked: true });
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByKey(dialogTree, "form-readonly-approval-hint"));
+    assert.ok(findByText(dialogTree, "只读连接会直接拒绝写操作"));
+    findByKey(dialogTree, "form-readonly-switch").props.onChange({ checked: false });
+    dialogTree = dialog.render(view, {});
+    assert.equal(findByKey(dialogTree, "form-readonly-approval-hint"), null);
+
+    const fields = allNodes(dialogTree).filter((node) => node.type === "field");
+    const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+    editorFor("form-name").SetText("approval-ssh");
+    editorFor("form-host").SetText("10.0.0.9");
+    editorFor("form-username").SetText("root");
+    editorFor("form-sshkey").SetText(
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+    );
+    dialogTree = dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].payload.approvalMode, "writes");
+
+    // Editing loads the saved approval mode and saves changes.
+    const edits = openEditConnectionForm(host, "c1");
+    dialogTree = edits.tree;
+    assert.equal(findByKey(dialogTree, "form-approval-mode").props.value, "all");
+    findByKey(dialogTree, "form-approval-mode").props.onChange({ value: "auto" });
+    dialogTree = edits.dialog.render(view, {});
+    findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
+    const editSaves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(editSaves.length, 2);
+    assert.equal(editSaves[1].payload.id, "c1");
+    assert.equal(editSaves[1].payload.approvalMode, "auto");
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("settings dialog configures global approval mode, scope and model", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    settings: {
+      saveOutputSummary: false,
+      approvalMode: "writes",
+      approvalAutoScope: "required",
+      approvalModel: null,
+    },
+  });
+  try {
+    const tree = host.panel.render(view, panelProps);
+    // Status bar only shows status; approval controls are not in the footer.
+    assert.equal(findByKey(tree, "footer-approval"), null);
+    assert.equal(findByKey(tree, "remote-ops-approval-mode"), null);
+
+    findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+    const dialog = host.dialogs["remote-ops-settings"];
+    let settingsTree = dialog.render(view, {});
+    assert.ok(findByText(settingsTree, "审批"));
+    const modeSelect = findByKey(settingsTree, "remote-ops-approval-mode");
+    assert.ok(modeSelect);
+    assert.equal(modeSelect.props.value, "writes");
+    assert.deepEqual(modeSelect.props.options, [
+      { value: "auto", label: "自动审批" },
+      { value: "writes", label: "写操作审批" },
+      { value: "all", label: "所有操作需审批" },
+    ]);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-scope"), null);
+
+    // Switching to auto sends a partial update.
+    modeSelect.props.onChange({ value: "auto" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      { kind: "updateSettings", payload: { approvalMode: "auto" } },
+    ]);
+
+    // Auto mode without a model shows the search field + dropdown, warning, privacy hint and scope picker.
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        settings: {
+          saveOutputSummary: false,
+          approvalMode: "auto",
+          approvalAutoScope: "required",
+          approvalModel: null,
+        },
+      })
+    );
+    settingsTree = dialog.render(view, {});
+    const modelSearch = findByKey(settingsTree, "remote-ops-approval-model-search");
+    assert.ok(modelSearch);
+    const modelSearchEditor = modelSearch.props.editor;
+    assert.equal(modelSearchEditor.Text(), "");
+
+    // The settings dialog memo version must include Editor.Version() so fields can focus in Desktop.
+    memoLog.length = 0;
+    dialog.render(view, {});
+    const beforeSearchFocus = memoLog.find((m) => m.key === "remote-ops-settings-dialog").version;
+    modelSearchEditor.Focus();
+    memoLog.length = 0;
+    dialog.render(view, {});
+    const afterSearchFocus = memoLog.find((m) => m.key === "remote-ops-settings-dialog").version;
+    assert.notEqual(afterSearchFocus, beforeSearchFocus);
+    settingsTree = dialog.render(view, {});
+
+    const modelSelect = findByKey(settingsTree, "remote-ops-approval-model");
+    assert.ok(modelSelect);
+    assert.equal(modelSelect.props.value, "");
+    assert.deepEqual(
+      modelSelect.props.options.map((o) => o.label),
+      ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
+    );
+    assert.ok(findByText(settingsTree, "启用自动审批需要选择审批模型"));
+    assert.ok(findByText(settingsTree, "自动审批会将操作内容发送给所选模型提供商"));
+    const scopeSelect = findByKey(settingsTree, "remote-ops-approval-scope");
+    assert.ok(scopeSelect);
+    assert.equal(scopeSelect.props.value, "required");
+    assert.deepEqual(scopeSelect.props.options, [
+      { value: "required", label: "仅需确认的操作" },
+      { value: "all", label: "所有操作" },
+    ]);
+
+    // Search filters the dropdown options by provider or model name and shows a no-match state.
+    modelSearchEditor.SetText("claude");
+    settingsTree = dialog.render(view, {});
+    assert.deepEqual(
+      findByKey(settingsTree, "remote-ops-approval-model").props.options.map((o) => o.label),
+      ["选择审批模型", "Anthropic/Claude Haiku"]
+    );
+    modelSearchEditor.SetText("zzz");
+    settingsTree = dialog.render(view, {});
+    assert.deepEqual(
+      findByKey(settingsTree, "remote-ops-approval-model").props.options.map((o) => o.label),
+      ["选择审批模型"]
+    );
+    assert.ok(findByText(settingsTree, "没有匹配的模型"));
+    modelSearchEditor.SetText("");
+    settingsTree = dialog.render(view, {});
+
+    // Choosing a model from the dropdown and scope sends normalized updates.
+    findByKey(settingsTree, "remote-ops-approval-model").props.onChange({
+      value: JSON.stringify(["anthropic", "claude-haiku"]),
+    });
+    findByKey(settingsTree, "remote-ops-approval-scope").props.onChange({ value: "all" });
+    const updates = host.requests.filter((r) => r.kind === "updateSettings");
+    assert.deepEqual(updates.slice(-2), [
+      {
+        kind: "updateSettings",
+        payload: { approvalModel: { providerId: "anthropic", modelId: "claude-haiku" } },
+      },
+      { kind: "updateSettings", payload: { approvalAutoScope: "all" } },
+    ]);
+
+    // Saved model renders selected and clears the warning; missing catalog models stay visible.
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        settings: {
+          saveOutputSummary: false,
+          approvalMode: "auto",
+          approvalAutoScope: "all",
+          approvalModel: { providerId: "gone", modelId: "old-model" },
+        },
+      })
+    );
+    settingsTree = dialog.render(view, {});
+    const selectedModelSelect = findByKey(settingsTree, "remote-ops-approval-model");
+    assert.equal(selectedModelSelect.props.value, JSON.stringify(["gone", "old-model"]));
+    assert.deepEqual(
+      selectedModelSelect.props.options.map((o) => o.label),
+      ["选择审批模型", "gone/old-model（不可用）", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
+    );
+    assert.equal(findByText(settingsTree, "启用自动审批需要选择审批模型"), null);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "all");
+
+    // A selected catalog model stays selectable while search filters other options out.
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        settings: {
+          saveOutputSummary: false,
+          approvalMode: "auto",
+          approvalAutoScope: "required",
+          approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+        },
+      })
+    );
+    modelSearchEditor.SetText("claude");
+    settingsTree = dialog.render(view, {});
+    const filteredSelected = findByKey(settingsTree, "remote-ops-approval-model");
+    assert.equal(filteredSelected.props.value, JSON.stringify(["openai", "gpt-4o-mini"]));
+    assert.deepEqual(
+      filteredSelected.props.options.map((o) => o.label),
+      ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
+    );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("all-operations approval uses generic remote operation wording and accepts approving status", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingConfirms: [
+      {
+        jobId: "job-read",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        kind: "ssh",
+        action: "ssh_exec",
+        summary: "ssh: ls -la",
+        command: "ls -la",
+        write: false,
+      },
+    ],
+    operations: [
+      makeOperation({
+        id: "job-approving",
+        summary: "sql: DELETE FROM users",
+        status: "approving",
+      }),
+    ],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    const dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认远程操作"));
+    assert.match(nodeText(dialogTree), /请求执行操作/);
+    assert.match(nodeText(dialogTree), /ssh: ls -la/);
+    findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
+    await flush();
+    assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
+      { kind: "confirm", payload: { jobId: "job-read", allow: true } },
+    ]);
+
+    const tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "审批中"));
+    assert.ok(findByText(tree, "1 进行中"));
   } finally {
     cleanupWindow(host);
   }
