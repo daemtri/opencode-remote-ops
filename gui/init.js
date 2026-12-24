@@ -2093,15 +2093,33 @@ module.exports = plugin.defineWindow((ctx) => {
           : isReadOperation
             ? "confirm.operationBody"
             : "confirm.writeBody";
+      const body = t(confirmBodyKey, {
+        name: item.connectionName || item.connectionId,
+        kind: kindLabel,
+        summary: item.summary || "",
+      });
+      const split = body.indexOf("\n\n");
+      const lead = split >= 0 ? body.slice(0, split) : body;
+      const command = String(item.command || item.summary || "");
+      const danger = !isReadOperation;
+      const icon = isUpload
+        ? "cloud-upload"
+        : isDownload
+          ? "arrow-down-to-line"
+          : isReadOperation
+            ? "info"
+            : "circle-exclamation";
       writeConfirm = {
         jobId: item.jobId,
         title: t(confirmTitleKey),
-        body: t(confirmBodyKey, {
-          name: item.connectionName || item.connectionId,
-          kind: kindLabel,
-          summary: item.summary || "",
-        }),
-        command: String(item.command || item.summary || ""),
+        lead,
+        body,
+        kindLabel,
+        connectionName: item.connectionName || item.connectionId || "-",
+        write: danger,
+        tone: danger ? "danger" : "info",
+        icon,
+        command,
         summary: String(item.summary || ""),
         resolve,
       };
@@ -2121,31 +2139,112 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!current) {
       return ui.col({ key: "remote-ops-write-confirm-dialog", w: "full", gap: 0 }, []);
     }
+    const danger = current.tone === "danger";
+    const iconTone = danger ? "status-danger" : "status-info";
     return ui.col({ key: "remote-ops-write-confirm-dialog", w: "full", gap: 0 }, [
-      buildDialogHeader(
-        view,
-        "write-confirm",
-        current.title,
-        "",
-        () => {
-          settleWriteConfirm(false);
-        }
-      ),
-      ui.col(
-        { key: "write-confirm-body", w: "full", px: 16, pt: 12, pb: 12, gap: 12 },
+      ui.row(
+        { key: "write-confirm-head", w: "full", px: 18, pt: 16, pb: 14, gap: 12, align: "center" },
         [
-          ui.text(current.body, {
-            key: "write-confirm-text",
-            size: 12,
-            color: "text-base",
-            wrap: true,
-            selectable: true,
-            dir: "auto",
+          ui.col(
+            {
+              key: "write-confirm-icon",
+              w: 36,
+              h: 36,
+              radius: 10,
+              center: true,
+              fill: danger ? "status-danger-bg" : "status-info-bg",
+            },
+            [
+              ui.icon(current.icon, {
+                key: "write-confirm-icon-glyph",
+                size: 18,
+                color: iconTone,
+              }),
+            ]
+          ),
+          ui.col({ key: "write-confirm-titles", grow: 1, minW: 0, gap: 3 }, [
+            ui.text(current.title, {
+              key: "write-confirm-title",
+              size: 14,
+              weight: "semibold",
+              color: "text-strong",
+            }),
+            ui.text(current.lead, {
+              key: "write-confirm-lead",
+              size: 11,
+              color: "text-weak",
+              wrap: true,
+            }),
+          ]),
+          ui.iconButton({
+            key: "write-confirm-close",
+            icon: "close",
+            label: t("common.close"),
+            size: "small",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              settleWriteConfirm(false);
+            }),
           }),
         ]
       ),
+      ui.box({ key: "write-confirm-head-divider", w: "full", h: 1, opacity: 0.6, fill: "border-weak" }),
+      ui.col(
+        { key: "write-confirm-body", w: "full", px: 18, pt: 14, pb: 14, gap: 10 },
+        [
+          ui.row(
+            { key: "write-confirm-meta", w: "full", gap: 6, align: "center", wrap: true },
+            kids([
+              ui.badge({
+                key: "write-confirm-kind",
+                text: current.kindLabel,
+                variant: "subtle",
+              }),
+              ui.text(current.connectionName, {
+                key: "write-confirm-connection",
+                size: 11,
+                weight: "medium",
+                color: "text-base",
+                maxW: 260,
+                truncate: true,
+              }),
+              current.write
+                ? ui.badge({
+                    key: "write-confirm-write",
+                    text: t("op.writeBadge"),
+                    variant: "warning",
+                  })
+                : null,
+            ])
+          ),
+          ui.col(
+            {
+              key: "write-confirm-command-card",
+              w: "full",
+              maxH: 180,
+              scrollY: true,
+              pad: 12,
+              radius: 8,
+              fill: "bg-weak",
+              border: "border-weak",
+            },
+            [
+              ui.text(current.command || current.summary, {
+                key: "write-confirm-command",
+                size: 12,
+                color: "text-base",
+                mono: true,
+                wrap: true,
+                selectable: true,
+                dir: "auto",
+              }),
+            ]
+          ),
+        ]
+      ),
+      ui.box({ key: "write-confirm-footer-divider", w: "full", h: 1, opacity: 0.6, fill: "border-weak" }),
       ui.row(
-        { key: "write-confirm-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" },
+        { key: "write-confirm-actions", w: "full", px: 18, py: 12, gap: 8, align: "center" },
         [
           ui.button({
             key: "write-confirm-copy",
@@ -2158,7 +2257,7 @@ module.exports = plugin.defineWindow((ctx) => {
               if (cur) copyText(cur.command || cur.summary || "");
             }),
           }),
-          ui.spacer(),
+          ui.spacer({ key: "write-confirm-spacer" }),
           ui.button({
             key: "write-confirm-deny",
             text: t("confirm.deny"),
@@ -2171,7 +2270,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.button({
             key: "write-confirm-run",
             text: t("confirm.run"),
-            variant: "danger",
+            variant: danger ? "danger" : "primary",
             size: "small",
             onPress: view.Handler(() => {
               settleWriteConfirm(true);
@@ -2885,7 +2984,17 @@ module.exports = plugin.defineWindow((ctx) => {
       const version = [
         localeId(),
         writeConfirm
-          ? [writeConfirm.jobId, writeConfirm.title, writeConfirm.body, writeConfirm.command].join("|")
+          ? [
+              writeConfirm.jobId,
+              writeConfirm.title,
+              writeConfirm.lead,
+              writeConfirm.kindLabel,
+              writeConfirm.connectionName,
+              writeConfirm.tone,
+              writeConfirm.icon,
+              writeConfirm.write ? "1" : "0",
+              writeConfirm.command,
+            ].join("|")
           : "none",
       ].join("|");
       return view.Memo("remote-ops-write-confirm-dialog", version, () =>

@@ -1318,6 +1318,22 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
     assert.ok(findByText(dialogTree, "确认远程写操作"));
     assert.match(nodeText(dialogTree), /prod-web/);
     assert.match(nodeText(dialogTree), /rm -rf \/tmp\/x/);
+    assert.equal(findByKey(dialogTree, "write-confirm-icon").props.fill, "status-danger-bg");
+    assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "circle-exclamation");
+    assert.equal(findByKey(dialogTree, "write-confirm-kind").props.text, "SSH");
+    assert.equal(findByKey(dialogTree, "write-confirm-connection").content, "prod-web");
+    assert.ok(findByKey(dialogTree, "write-confirm-write"));
+    const commandCard = findByKey(dialogTree, "write-confirm-command-card");
+    assert.equal(commandCard.props.fill, "bg-weak");
+    assert.equal(commandCard.props.border, "border-weak");
+    assert.equal(commandCard.props.radius, 8);
+    const commandText = findByKey(dialogTree, "write-confirm-command");
+    assert.equal(commandText.props.mono, true);
+    assert.equal(commandText.props.selectable, true);
+    assert.equal(commandText.content, "rm -rf /tmp/x");
+    assert.equal(findByKey(dialogTree, "write-confirm-copy").props.variant, "outline");
+    assert.equal(findByKey(dialogTree, "write-confirm-deny").props.variant, "ghost");
+    assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "danger");
     findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
     assert.deepEqual(host.copied, ["rm -rf /tmp/x"]);
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
@@ -1410,6 +1426,7 @@ test("SSH transfer confirmations use upload and download wording", async () => {
     assert.ok(findByText(dialogTree, "确认上传文件"));
     assert.match(nodeText(dialogTree), /请求上传文件/);
     assert.match(nodeText(dialogTree), /ssh upload \/ws\/a\.txt/);
+    assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "cloud-upload");
     findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
     await new Promise((resolve) => setTimeout(resolve, 80));
 
@@ -1434,6 +1451,7 @@ test("SSH transfer confirmations use upload and download wording", async () => {
     assert.ok(findByText(dialogTree, "确认下载文件"));
     assert.match(nodeText(dialogTree), /下载文件到本地/);
     assert.match(nodeText(dialogTree), /ssh download \/srv\/b\.txt/);
+    assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "arrow-down-to-line");
     findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
     await new Promise((resolve) => setTimeout(resolve, 80));
   } finally {
@@ -2211,7 +2229,11 @@ test("all-operations approval uses generic remote operation wording and accepts 
     const dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "确认远程操作"));
     assert.match(nodeText(dialogTree), /请求执行操作/);
-    assert.match(nodeText(dialogTree), /ssh: ls -la/);
+    assert.match(nodeText(dialogTree), /ls -la/);
+    assert.equal(findByKey(dialogTree, "write-confirm-icon").props.fill, "status-info-bg");
+    assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "info");
+    assert.equal(findByKey(dialogTree, "write-confirm-write"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "primary");
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
     await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
