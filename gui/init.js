@@ -15,6 +15,7 @@ const commands = require("./lib/commands.js");
 const messages = require("./lib/messages.js");
 
 const PANEL_ID = "remote-ops";
+const CONNECTIONS_DIALOG_ID = "remote-ops-connections-dialog";
 const CONNECTION_FORM_DIALOG_ID = "remote-ops-connection-form-dialog";
 const SETTINGS_DIALOG_ID = "remote-ops-settings";
 const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
@@ -162,9 +163,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.tag.Submitted.Connect(() => addFormTag(ed.tag.Text()));
   }
 
-  // Local UI state. The panel switches between the operations view and the
-  // connection management view; the connection form opens as its own dialog.
-  let panelView = "operations";
+  // Local UI state. The side panel only shows the operation stream; connection
+  // management and the connection form are separate modal dialogs.
   const connFilter = { kind: "all", tags: new Set() };
   const form = {
     editingId: "",
@@ -179,6 +179,8 @@ module.exports = plugin.defineWindow((ctx) => {
     testId: "",
   };
   let formTestSeq = 0;
+  let formOpenedFromManager = false;
+  let settingsOpenedFromManager = false;
   let lastReportedDir = "";
   let lastReportedLocale = "";
   let latestDirectory = "";
@@ -343,13 +345,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return conn && isConnectionKind(conn.kind) ? conn.kind : "ssh";
   }
 
-  function switchPanelView(next) {
-    const view = next === "connections" ? "connections" : "operations";
-    if (panelView === view) return;
-    panelView = view;
-    rev.Fire();
-  }
-
   function allConnectionTags(conns) {
     const list = Array.isArray(conns) ? conns : [];
     const seen = new Set();
@@ -484,19 +479,49 @@ module.exports = plugin.defineWindow((ctx) => {
     form.tags = [];
   }
 
+  function isDialogOpen(id) {
+    try {
+      return typeof Dialog.IsOpen === "function" && Dialog.IsOpen(id) === true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function openConnectionsDialog() {
+    const snap = apiNow();
+    if (!snap) {
+      engineNotReady();
+      return;
+    }
+    rev.Fire();
+    try {
+      Dialog.Open(CONNECTIONS_DIALOG_ID);
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function closeConnectionsDialog() {
+    try {
+      Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
+  }
+
   function openConnectionForm(conn) {
     const snap = apiNow();
     if (!snap) {
       engineNotReady();
       return;
     }
+    formOpenedFromManager = isDialogOpen(CONNECTIONS_DIALOG_ID);
     clearFormTest(true);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     let defaultKind = "ssh";
     if (connFilter.kind !== "all") defaultKind = connFilter.kind;
     else if (conns.length) defaultKind = connectionKindOf(conns[0]);
     const kind = conn ? connectionKindOf(conn) : defaultKind;
-    panelView = "connections";
     resetFormFor(conn, kind);
     rev.Fire();
     try {
@@ -507,25 +532,17 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function closeConnectionForm() {
+    const backToManager = formOpenedFromManager;
+    formOpenedFromManager = false;
     clearFormTest(true);
     resetManager();
     rev.Fire();
     try {
-      Dialog.Close();
+      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
+      else Dialog.Close();
     } catch (e) {
       // ignore
     }
-  }
-
-  function openConnectionsView(openForm) {
-    const snap = apiNow();
-    if (!snap) {
-      engineNotReady();
-      return;
-    }
-    panelView = "connections";
-    if (openForm) openConnectionForm(null);
-    else rev.Fire();
   }
 
   function addFormTag(raw) {
@@ -688,6 +705,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // Close the form back to the connection list: the saved connection shows up
     // there once the app half publishes, and a failed save surfaces as a notice.
     const savedKind = isConnectionKind(form.kind) ? form.kind : "all";
+    const backToManager = formOpenedFromManager;
+    formOpenedFromManager = false;
     clearFormTest(false);
     if (connFilter.kind !== "all" && savedKind !== "all" && connFilter.kind !== savedKind) {
       connFilter.kind = savedKind;
@@ -696,7 +715,8 @@ module.exports = plugin.defineWindow((ctx) => {
     if (ed.connSearch.Text()) ed.connSearch.SetText("");
     resetManager();
     try {
-      Dialog.Close();
+      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
+      else Dialog.Close();
     } catch (e) {
       // ignore
     }
@@ -1782,7 +1802,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            openSettingsDialog();
+            openSettingsDialog(true);
           }),
         }),
       ]
@@ -1804,6 +1824,31 @@ module.exports = plugin.defineWindow((ctx) => {
       ),
       footer,
     ]);
+  }
+
+  function buildConnectionsDialog(view) {
+    const snap = apiNow() || { connections: [], secretsAvailable: true, notice: null };
+    return ui.col(
+      {
+        key: "remote-ops-connections-dialog-view",
+        w: "full",
+        h: "full",
+        minH: 0,
+        gap: 0,
+      },
+      [
+        buildDialogHeader(
+          view,
+          "connections-dialog",
+          t("panel.connections"),
+          "",
+          () => {
+            closeConnectionsDialog();
+          }
+        ),
+        buildConnectionsView(view, snap),
+      ]
+    );
   }
 
   function availableApprovalModels() {
@@ -1841,9 +1886,22 @@ module.exports = plugin.defineWindow((ctx) => {
     return null;
   }
 
-  function openSettingsDialog() {
+  function openSettingsDialog(fromManager) {
+    settingsOpenedFromManager = fromManager === true;
     if (ed.modelSearch.Text()) ed.modelSearch.SetText("");
     Dialog.Open(SETTINGS_DIALOG_ID);
+  }
+
+  function closeSettingsDialog() {
+    const backToManager = settingsOpenedFromManager;
+    settingsOpenedFromManager = false;
+    rev.Fire();
+    try {
+      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
+      else Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
   }
 
   function buildApprovalSettingsSection(view, settings) {
@@ -2036,7 +2094,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const auditCount = Number(snap.auditCount) || 0;
     return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
       buildDialogHeader(view, "settings", t("settings.title"), "", () => {
-        Dialog.Close();
+        closeSettingsDialog();
       }),
       ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true }, [
         buildApprovalSettingsSection(view, settings),
@@ -2475,7 +2533,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildHeader(view, snap) {
     const conns = snap && Array.isArray(snap.connections) ? snap.connections : [];
-    const onConnections = panelView === "connections";
     return ui.frame(
       {
         key: "remote-ops-header",
@@ -2502,15 +2559,15 @@ module.exports = plugin.defineWindow((ctx) => {
           buildConnectionSummary(conns),
         ]),
         ui.button({
-          key: "remote-ops-view-toggle",
-          text: onConnections ? t("panel.back") : t("panel.connections"),
-          icon: onConnections ? "arrow-left" : "sliders",
+          key: "remote-ops-open-connections",
+          text: t("panel.connections"),
+          icon: "sliders",
           variant: "outline",
           size: "small",
           disabled: !snap,
-          help: onConnections ? undefined : t("panel.connectionsHelp"),
+          help: t("panel.connectionsHelp"),
           onPress: view.Handler(() => {
-            switchPanelView(onConnections ? "operations" : "connections");
+            openConnectionsDialog();
           }),
         }),
       ]
@@ -2838,7 +2895,7 @@ module.exports = plugin.defineWindow((ctx) => {
             variant: "primary",
             size: "small",
             onPress: view.Handler(() => {
-              openConnectionsView(true);
+              openConnectionForm(null);
             }),
           })
         : null,
@@ -2889,7 +2946,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            openSettingsDialog();
+            openSettingsDialog(false);
           }),
         }),
       ])
@@ -2907,11 +2964,6 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text(t("panel.waiting"), { size: 12, color: "text-weak" }),
         ])
       );
-      return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
-    }
-
-    if (panelView === "connections") {
-      root.push(buildConnectionsView(view, snap));
       return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
     }
 
@@ -2987,7 +3039,6 @@ module.exports = plugin.defineWindow((ctx) => {
         live.Generation(),
         rev.Version(),
         ed.connSearch.Version(),
-        panelView,
         connFilter.kind,
         Array.from(connFilter.tags).sort().join(","),
         props.width,
@@ -3002,6 +3053,30 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo("remote-ops-panel", version, () => buildPanel(view, props));
     },
     onFocus: () => {
+      rev.Fire();
+    },
+  });
+
+  ctx.AddDialog({
+    id: CONNECTIONS_DIALOG_ID,
+    title: t("panel.connections"),
+    size: "large",
+    render: (view) => {
+      const editorVersion = editorList.map((editor) => editor.Version()).join(",");
+      const version = [
+        localeId(),
+        live.State(),
+        live.Generation(),
+        rev.Version(),
+        editorVersion,
+        connFilter.kind,
+        Array.from(connFilter.tags).sort().join(","),
+      ].join("|");
+      return view.Memo("remote-ops-connections-dialog", version, () =>
+        buildConnectionsDialog(view)
+      );
+    },
+    onDismiss: () => {
       rev.Fire();
     },
   });
@@ -3043,9 +3118,20 @@ module.exports = plugin.defineWindow((ctx) => {
       });
     },
     onDismiss: () => {
+      const backToManager = formOpenedFromManager;
+      formOpenedFromManager = false;
       clearFormTest(true);
       resetManager();
       rev.Fire();
+      if (backToManager) {
+        task.defer(() => {
+          try {
+            Dialog.Open(CONNECTIONS_DIALOG_ID);
+          } catch (e) {
+            // ignore
+          }
+        });
+      }
     },
   });
 
@@ -3111,7 +3197,18 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo("remote-ops-settings-dialog", version, () => buildSettingsDialog(view));
     },
     onDismiss: () => {
+      const backToManager = settingsOpenedFromManager;
+      settingsOpenedFromManager = false;
       rev.Fire();
+      if (backToManager) {
+        task.defer(() => {
+          try {
+            Dialog.Open(CONNECTIONS_DIALOG_ID);
+          } catch (e) {
+            // ignore
+          }
+        });
+      }
     },
   });
 
@@ -3134,21 +3231,7 @@ module.exports = plugin.defineWindow((ctx) => {
     keywords: "remote ssh mysql postgres redis s3 database connection manage",
     requiresSession: true,
     run: () => {
-      panelView = "connections";
-      rev.Fire();
-      try {
-        if (typeof Layout.OpenPanel === "function") {
-          Layout.OpenPanel(PANEL_ID);
-          return;
-        }
-      } catch (e) {
-        // fall back to toggling
-      }
-      try {
-        Layout.TogglePanel(PANEL_ID);
-      } catch (e) {
-        // ignore
-      }
+      openConnectionsDialog();
     },
   });
 

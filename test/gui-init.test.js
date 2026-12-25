@@ -447,15 +447,22 @@ function cleanupWindow(host) {
   if (host.restoreTask) host.restoreTask();
 }
 
+function connectionsDialog(host) {
+  const dialog = host.dialogs["remote-ops-connections-dialog"];
+  assert.ok(dialog, "connections dialog");
+  return dialog;
+}
+
+function renderConnectionsDialog(host) {
+  return connectionsDialog(host).render(view, {});
+}
+
 function renderConnections(host, props = panelProps) {
-  let tree = host.panel.render(view, props);
-  if (!findByKey(tree, "remote-ops-connections-view")) {
-    const toggle = findByKey(tree, "remote-ops-view-toggle");
-    assert.ok(toggle, "view toggle button");
-    toggle.props.onPress({ kind: "press" });
-    tree = host.panel.render(view, props);
-  }
-  return tree;
+  const tree = host.panel.render(view, props);
+  const open = findByKey(tree, "remote-ops-open-connections");
+  assert.ok(open, "open connections button");
+  open.props.onPress({ kind: "press" });
+  return renderConnectionsDialog(host);
 }
 
 function formDialog(host) {
@@ -572,13 +579,14 @@ function makeOperation(overrides = {}) {
   };
 }
 
-test("panel switches between operations and connections views with a single toggle button", async () => {
+test("panel keeps the operation stream and opens connection management as a dialog", async () => {
   const host = startWindow({
     connections: [sshConnection, dbConnection],
     auditCount: 2,
   });
   try {
     assert.equal(host.panel.id, "remote-ops");
+    assert.equal(connectionsDialog(host).id, "remote-ops-connections-dialog");
     assert.equal(formDialog(host).id, "remote-ops-connection-form-dialog");
     assert.equal(host.dialogs["remote-ops-settings"].id, "remote-ops-settings");
     assert.equal(host.commands.open.id, "open");
@@ -588,19 +596,18 @@ test("panel switches between operations and connections views with a single togg
 
     let tree = host.panel.render(view, { ...panelProps, directory: "/ws/a" });
 
-    // header: title, glanceable status summary and a single view toggle button
+    // header: title, status summary and a button that opens connection management
     assert.ok(findByText(tree, "远程操作"));
-    const toggle = findByKey(tree, "remote-ops-view-toggle");
-    assert.ok(toggle);
-    assert.equal(toggle.props.text, "连接管理");
-    assert.equal(toggle.props.icon, "sliders");
-    assert.equal(toggle.props.variant, "outline");
-    assert.equal(findByKey(tree, "remote-ops-tab-operations"), null);
-    assert.equal(findByKey(tree, "remote-ops-tab-connections"), null);
+    const openConnections = findByKey(tree, "remote-ops-open-connections");
+    assert.ok(openConnections);
+    assert.equal(openConnections.props.text, "连接管理");
+    assert.equal(openConnections.props.icon, "sliders");
+    assert.equal(openConnections.props.variant, "outline");
+    assert.equal(findByKey(tree, "remote-ops-view-toggle"), null);
     assert.ok(findByText(tree, "1 已连接"));
     assert.ok(findByText(tree, "1 未连接"));
 
-    // connection configuration is not laid out on the operations view
+    // connection configuration is not laid out in the operation stream
     assert.equal(findByText(tree, "prod-web"), null);
     assert.equal(findByText(tree, "deploy@10.0.0.5:22"), null);
     assert.equal(findAllByType(tree, "field").length, 0);
@@ -624,50 +631,51 @@ test("panel switches between operations and connections views with a single togg
       false
     );
 
-    // switching to the connections view replaces the panel content, without a dialog
-    toggle.props.onPress({ kind: "press" });
-    assert.equal(host.dialogOpens.length, 0);
-    tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.icon, "arrow-left");
-    assert.ok(findByText(tree, "prod-web"));
-    assert.ok(findByText(tree, "app-db"));
-    assert.ok(findByKey(tree, "c1-edit"));
-    assert.ok(findByKey(tree, "c1-delete"));
-    assert.ok(findByKey(tree, "conn-search"));
-    assert.ok(findByKey(tree, "conn-kind-filter"));
-    assert.equal(findByText(tree, "暂无远程操作"), null);
-    assert.equal(findByKey(tree, "c1-connect"), null);
+    // the header button opens connection management as its own dialog
+    openConnections.props.onPress({ kind: "press" });
+    assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-connections-dialog");
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
+    let dialogTree = renderConnectionsDialog(host);
+    assert.ok(findByText(dialogTree, "连接管理"));
+    assert.ok(findByText(dialogTree, "prod-web"));
+    assert.ok(findByText(dialogTree, "app-db"));
+    assert.ok(findByKey(dialogTree, "c1-edit"));
+    assert.ok(findByKey(dialogTree, "c1-delete"));
+    assert.ok(findByKey(dialogTree, "conn-search"));
+    assert.ok(findByKey(dialogTree, "conn-kind-filter"));
+    assert.equal(findByText(dialogTree, "暂无远程操作"), null);
+    assert.equal(findByKey(dialogTree, "c1-connect"), null);
+    assert.equal(findByKey(dialogTree, "remote-ops-view-toggle"), null);
 
-    // the same button switches back and restores the operation stream
-    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
+    // closing the manager dialog leaves the operation stream open in the panel
+    findByKey(dialogTree, "connections-dialog-close").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "");
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "连接管理");
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.icon, "sliders");
     assert.ok(findByText(tree, "暂无远程操作"));
     assert.equal(findByText(tree, "prod-web"), null);
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "连接管理");
 
-    // the palette command opens the panel directly on the connections view
+    // the palette command opens the connection management dialog directly
     host.commands.connections.run();
-    assert.deepEqual(host.panelOpens, ["remote-ops"]);
-    tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
-    assert.ok(findByKey(tree, "c1-edit"));
+    assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-connections-dialog");
+    assert.deepEqual(host.panelOpens, []);
     assert.deepEqual(host.panelToggles, ["remote-ops"]);
   } finally {
     cleanupWindow(host);
   }
 });
 
-test("connections view lists cards, filters by protocol, and keeps edit/delete inside the view", async () => {
+test("connections dialog lists cards, filters by protocol, and keeps edit/delete inside the dialog", async () => {
   const host = startWindow({
     connections: [sshConnection, dbConnection],
     auditCount: 0,
   });
   try {
     let tree = renderConnections(host);
-    assert.equal(host.dialogOpens.length, 0);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
+    assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-connections-dialog");
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
+    assert.ok(findByText(tree, "连接管理"));
+    assert.ok(findByKey(tree, "connections-dialog-close"));
     assert.equal(findByText(tree, "AI 调用工具时自动连接"), null);
     assert.equal(findByText(tree, "写操作每次都要人工确认"), null);
     assert.ok(findByText(tree, "显示 2 / 2 个连接"));
@@ -713,7 +721,7 @@ test("connections view lists cards, filters by protocol, and keeps edit/delete i
 
     // selecting MySQL renders only its cards, still showing the readonly badge
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
     assert.equal(findByKey(tree, "conn-kind-all").props.variant, "ghost");
     assert.ok(findByText(tree, "app-db"));
@@ -732,24 +740,24 @@ test("connections view lists cards, filters by protocol, and keeps edit/delete i
 
     // a protocol without connections shows the filtered empty state and can reset filters
     findByKey(tree, "conn-kind-postgres").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "没有匹配的连接"));
     assert.equal(findByText(tree, "还没有连接"), null);
     assert.ok(findByKey(tree, "conn-reset-filters"));
     findByKey(tree, "conn-reset-filters").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-all").props.variant, "primary");
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "app-db"));
 
-    // no connections: the connections view shows its own empty state with a create action, no filter
+    // no connections: the dialog shows its own empty state with a create action, no filter
     host.setSnapshot(makeSnapshot(host, { connections: [] }));
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "还没有连接"));
     assert.equal(findByKey(tree, "conn-kind-filter"), null);
     assert.equal(findByKey(tree, "conn-toolbar"), null);
     assert.ok(findByKey(tree, "conn-empty-new"));
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
+    assert.ok(findByKey(tree, "connections-dialog-close"));
   } finally {
     cleanupWindow(host);
   }
@@ -810,15 +818,19 @@ test("connection form dialog creates, validates, edits and cancels connections",
     assert.equal(saves[0].payload.kind, "ssh");
     assert.deepEqual(saves[0].payload.tags, ["prod"]);
     assert.match(saves[0].payload.sshKey, /BEGIN OPENSSH PRIVATE KEY/);
-    assert.equal(host.dialogCloses, 1, "saving closes the form dialog");
-    assert.equal(host.openDialogId, "");
+    assert.equal(
+      host.dialogOpens[host.dialogOpens.length - 1].id,
+      "remote-ops-connections-dialog",
+      "saving returns from the form to the connection management dialog"
+    );
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
-    // back on the connections view in the panel
-    let panelTree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(panelTree, "remote-ops-view-toggle").props.text, "返回");
+    // back in the connection management dialog
+    let panelTree = renderConnectionsDialog(host);
     assert.equal(findByKey(panelTree, "form-name"), null);
     assert.ok(findByKey(panelTree, "conn-new"));
     assert.ok(findByText(panelTree, "prod-web"));
+    assert.equal(findByKey(host.panel.render(view, panelProps), "c1-edit"), null);
 
     // edit opens the same form dialog with existing fields prefilled and tags loaded
     const edits = openEditConnectionForm(host, "c1");
@@ -842,27 +854,24 @@ test("connection form dialog creates, validates, edits and cancels connections",
     assert.equal(editSaves[1].payload.sshKey, "");
     assert.equal(editSaves[1].payload.sshPassphrase, "");
     assert.deepEqual(editSaves[1].payload.tags, []);
-    assert.equal(host.dialogCloses, 2);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
-    // "取消" closes the form dialog without saving
-    panelTree = host.panel.render(view, panelProps);
+    // "取消" returns to the connection management dialog without saving
+    panelTree = renderConnectionsDialog(host);
     findByKey(panelTree, "c1-edit").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "编辑连接"));
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
-    assert.equal(host.dialogCloses, 3);
-    assert.equal(host.openDialogId, "");
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
     assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 2);
-    panelTree = host.panel.render(view, panelProps);
+    panelTree = renderConnectionsDialog(host);
     assert.ok(findByKey(panelTree, "c1-edit"));
-    assert.equal(findByKey(panelTree, "remote-ops-view-toggle").props.text, "返回");
 
-    // the dialog header close button also cancels the form
+    // the dialog header close button also returns to the manager dialog
     findByKey(panelTree, "c1-edit").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
     findByKey(dialogTree, "form-close").props.onPress({ kind: "press" });
-    assert.equal(host.dialogCloses, 4);
-    assert.equal(host.openDialogId, "");
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
   } finally {
     cleanupWindow(host);
   }
@@ -942,7 +951,7 @@ test("connection form test button sends current payload and shows testing, succe
     assert.ok(
       host.requests.some((r) => r.kind === "clearConnectionTest" && r.payload.testId === testId)
     );
-    assert.equal(host.dialogCloses, 1);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Editing sends the saved id with blank secrets; the app half reuses stored credentials.
     const edits = openEditConnectionForm(host, "c1");
@@ -1006,7 +1015,7 @@ test("connection form rejects same-kind duplicate names and allows other kinds",
     dialogTree = opened.dialog.render(view, {});
     findByKey(dialogTree, "dialog-save").props.onPress({ kind: "press" });
     assert.equal(host.requests.filter((r) => r.kind === "saveConnection").length, 1);
-    assert.equal(host.dialogCloses, 1);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Same name under another kind (mysql) is allowed.
     opened = openNewConnectionForm(host);
@@ -1026,7 +1035,7 @@ test("connection form rejects same-kind duplicate names and allows other kinds",
     assert.equal(saves.length, 2);
     assert.equal(saves[1].payload.kind, "mysql");
     assert.equal(saves[1].payload.name, "prod-web");
-    assert.equal(host.dialogCloses, 2);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Duplicate existing mysql name is rejected.
     opened = openNewConnectionForm(host);
@@ -1234,7 +1243,7 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     assert.ok(findByText(tree, "暂无远程操作"));
     assert.equal(findByKey(tree, "ops-toolbar"), null, "no filters to show without operations");
 
-    // first run: the empty state opens the connections view straight on the form dialog
+    // first run: the empty state opens the new-connection form dialog directly
     findByKey(tree, "ops-empty-open-connections").props.onPress({ kind: "press" });
     assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-connection-form-dialog");
     const dialog = formDialog(host);
@@ -1242,10 +1251,14 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     assert.ok(findByText(dialogTree, "新建连接"));
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
     assert.equal(host.dialogCloses, 1);
+    assert.equal(host.openDialogId, "");
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "返回");
-    assert.ok(findByText(tree, "还没有连接"));
-    assert.ok(findByKey(tree, "conn-empty-new"));
+    assert.ok(findByText(tree, "尚未配置连接"));
+    // connection management dialog still has its own empty state
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    dialogTree = renderConnectionsDialog(host);
+    assert.ok(findByText(dialogTree, "还没有连接"));
+    assert.ok(findByKey(dialogTree, "conn-empty-new"));
 
     // settings dialog: output summary switch and audit clear
     host.setSnapshot(makeSnapshot(host, { connections: [], auditCount: 5 }));
@@ -1561,7 +1574,7 @@ test("Redis connection form exposes optional auth and database index fields", as
 
     // Creating with the Redis protocol filter selected pre-fills the Redis kind.
     findByKey(tree, "conn-kind-redis").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-redis").props.variant, "primary");
     assert.ok(findByText(tree, "cache"));
     assert.equal(findByText(tree, "prod-web"), null);
@@ -1604,7 +1617,7 @@ test("Redis connection form exposes optional auth and database index fields", as
     assert.equal(saves[0].payload.dbPassword, "");
     assert.equal(saves[0].payload.sshTunnel, "");
     assert.equal(Object.prototype.hasOwnProperty.call(saves[0].payload, "driver"), false);
-    assert.equal(host.dialogCloses, 1);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Edit the saved Redis connection: metadata is prefilled and password stays blank.
     const edits = openEditConnectionForm(host, "c3");
@@ -1623,7 +1636,7 @@ test("Redis connection form exposes optional auth and database index fields", as
     // Empty state mentions Redis too.
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
     host.setSnapshot(makeSnapshot(host, { connections: [] }));
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接"));
   } finally {
     cleanupWindow(host);
@@ -1666,7 +1679,7 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
 
     // Creating with the S3 protocol filter selected pre-fills the S3 kind.
     findByKey(tree, "conn-kind-s3").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
     assert.ok(findByText(tree, "assets"));
     assert.equal(findByText(tree, "prod-web"), null);
@@ -1739,7 +1752,7 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     assert.equal(payload.s3VirtualHostedStyle, true);
     assert.equal(Object.prototype.hasOwnProperty.call(payload, "driver"), false);
     assert.equal(Object.prototype.hasOwnProperty.call(payload, "dbPassword"), false);
-    assert.equal(host.dialogCloses, 1);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Edit the saved S3 connection: metadata is prefilled, secrets stay blank and show a keep placeholder.
     const edits = openEditConnectionForm(host, "c4");
@@ -1770,18 +1783,18 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     assert.equal(editSaves[1].payload.s3SessionToken, "");
     assert.equal(editSaves[1].payload.s3VirtualHostedStyle, false);
     assert.equal(Object.prototype.hasOwnProperty.call(editSaves[1].payload, "dbPassword"), false);
-    assert.equal(host.dialogCloses, 2);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Empty state mentions S3.
     host.setSnapshot(makeSnapshot(host, { connections: [] }));
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "添加 SSH、MySQL / PostgreSQL、Redis 或 S3 连接"));
   } finally {
     cleanupWindow(host);
   }
 });
 
-test("connections view filters by protocol, tags, and search, and remembers filters", async () => {
+test("connections dialog filters by protocol, tags, and search, and remembers filters", async () => {
   const host = startWindow({
     connections: [
       { ...sshConnection, tags: ["prod", "web"] },
@@ -1829,7 +1842,7 @@ test("connections view filters by protocol, tags, and search, and remembers filt
 
     // selecting a protocol renders only that protocol's cards
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
     assert.ok(findByText(tree, "app-db"));
     assert.equal(findByText(tree, "prod-web"), null);
@@ -1838,9 +1851,9 @@ test("connections view filters by protocol, tags, and search, and remembers filt
 
     // tag filter combines with the protocol filter (AND)
     findByKey(tree, "conn-kind-all").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     tagChip("prod").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "app-db"));
     assert.equal(findByText(tree, "assets"), null);
@@ -1850,7 +1863,7 @@ test("connections view filters by protocol, tags, and search, and remembers filt
     // search matches name, host, target or tags and combines with active filters
     const searchEditor = findByKey(tree, "conn-search").props.editor;
     searchEditor.SetText("10.0.0.5");
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "prod-web"));
     assert.equal(findByText(tree, "app-db"), null);
     assert.ok(findByText(tree, "显示 1 / 3 个连接"));
@@ -1858,12 +1871,12 @@ test("connections view filters by protocol, tags, and search, and remembers filt
 
     // no matches: filtered empty state with a reset action
     searchEditor.SetText("zzz");
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "没有匹配的连接"));
     assert.ok(findByKey(tree, "conn-reset-filters"));
     assert.equal(findByText(tree, "还没有连接"), null);
     findByKey(tree, "conn-reset-filters").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-all").props.variant, "primary");
     assert.equal(searchEditor.Text(), "");
     assert.equal(findByKey(tree, "conn-clear-filters"), null);
@@ -1871,14 +1884,14 @@ test("connections view filters by protocol, tags, and search, and remembers filt
     assert.ok(findByText(tree, "app-db"));
     assert.ok(findByText(tree, "assets"));
 
-    // filters are remembered when switching between the panel views
+    // filters are remembered when closing and reopening the manager dialog
     findByKey(tree, "conn-kind-s3").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
-    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
-    assert.ok(findByText(tree, "暂无远程操作"));
-    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
+    findByKey(tree, "connections-dialog-close").props.onPress({ kind: "press" });
+    let panelTree = host.panel.render(view, panelProps);
+    assert.ok(findByText(panelTree, "暂无远程操作"));
+    findByKey(panelTree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
     assert.ok(findByText(tree, "assets"));
     assert.equal(findByText(tree, "prod-web"), null);
@@ -2378,6 +2391,7 @@ test("window UI follows the OpenCode interface language and updates live", async
   );
   try {
     assert.equal(host.panel.title, "Remote Ops");
+    assert.equal(connectionsDialog(host).title, "Connections");
     assert.equal(formDialog(host).title, "Connection");
     assert.equal(host.dialogs["remote-ops-settings"].title, "Settings");
     assert.equal(host.commands.open.title, "Remote Ops: Toggle panel");
@@ -2387,48 +2401,51 @@ test("window UI follows the OpenCode interface language and updates live", async
     assert.ok(findByText(tree, "Remote Ops"));
     assert.ok(findByText(tree, "No remote operations yet"));
     assert.ok(findByText(tree, "Operations 0 · Audit 2"));
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Connections");
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Connections");
     assert.equal(findByKey(tree, "remote-ops-open-settings").props.text, "Settings");
 
-    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Back");
-    assert.ok(findByText(tree, "Protocol"));
-    assert.ok(findByText(tree, "Showing 1 of 1 connections"));
-    assert.equal(findByKey(tree, "manager-count").content, "1 connection");
-    assert.equal(findByKey(tree, "conn-new").props.text, "New connection");
-    findByKey(tree, "conn-new").props.onPress({ kind: "press" });
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    let dialogTree = renderConnectionsDialog(host);
+    assert.ok(findByText(dialogTree, "Connections"));
+    assert.ok(findByText(dialogTree, "Protocol"));
+    assert.ok(findByText(dialogTree, "Showing 1 of 1 connections"));
+    assert.equal(findByKey(dialogTree, "manager-count").content, "1 connection");
+    assert.equal(findByKey(dialogTree, "conn-new").props.text, "New connection");
+    findByKey(dialogTree, "conn-new").props.onPress({ kind: "press" });
     const formTree = formDialog(host).render(view, {});
     assert.ok(findByText(formTree, "New connection"));
     assert.equal(findByKey(formTree, "form-cancel").props.text, "Cancel");
     findByKey(formTree, "form-cancel").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
 
     // Switching the interface language redraws the panel and dialogs immediately.
     host.setLocale("ja");
     tree = host.panel.render(view, panelProps);
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "戻る");
-    assert.ok(findByText(tree, "プロトコル"));
-    assert.ok(findByText(tree, "1 / 1 件の接続を表示"));
-    assert.equal(findByKey(tree, "manager-count").content, "1 件の接続");
-    assert.equal(findByKey(tree, "conn-new").props.text, "新規接続");
-    findByKey(tree, "remote-ops-view-toggle").props.onPress({ kind: "press" });
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "接続管理");
+    dialogTree = renderConnectionsDialog(host);
+    assert.ok(findByText(dialogTree, "接続管理"));
+    assert.ok(findByText(dialogTree, "プロトコル"));
+    assert.ok(findByText(dialogTree, "1 / 1 件の接続を表示"));
+    assert.equal(findByKey(dialogTree, "manager-count").content, "1 件の接続");
+    assert.equal(findByKey(dialogTree, "conn-new").props.text, "新規接続");
+    findByKey(dialogTree, "connections-dialog-close").props.onPress({ kind: "press" });
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "リモート操作"));
     assert.ok(findByText(tree, "リモート操作はまだありません"));
     assert.ok(findByText(tree, "操作 0 件 · 監査 2 件"));
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "接続管理");
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "接続管理");
 
     // Additional bundled locales are picked up from the catalogs.
     host.setLocale("de");
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "Noch keine Remote-Vorgänge"));
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Verbindungen");
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Verbindungen");
 
     // Unsupported locales fall back to English.
     host.setLocale("xx");
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "Remote Ops"));
-    assert.equal(findByKey(tree, "remote-ops-view-toggle").props.text, "Connections");
+    assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "Connections");
   } finally {
     cleanupWindow(host);
   }
@@ -2460,7 +2477,7 @@ test("new connection form follows the selected protocol filter", async () => {
   try {
     let tree = renderConnections(host);
     findByKey(tree, "conn-kind-s3").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "assets"));
     assert.equal(findByText(tree, "prod-web"), null);
     findByKey(tree, "conn-new").props.onPress({ kind: "press" });
@@ -2469,13 +2486,13 @@ test("new connection form follows the selected protocol filter", async () => {
     assert.equal(findByKey(dialogTree, "form-kind").props.value, "s3");
     assert.ok(findByText(dialogTree, "Bucket"));
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
     assert.ok(findByText(tree, "assets"));
 
     // Creating with an empty protocol filter selected pre-fills it and stays there after saving.
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
-    tree = host.panel.render(view, panelProps);
+    tree = renderConnectionsDialog(host);
     assert.ok(findByText(tree, "没有匹配的连接"));
     findByKey(tree, "conn-new").props.onPress({ kind: "press" });
     dialogTree = dialog.render(view, {});
@@ -2492,8 +2509,8 @@ test("new connection form follows the selected protocol filter", async () => {
     const saves = host.requests.filter((r) => r.kind === "saveConnection");
     assert.equal(saves.length, 1);
     assert.equal(saves[0].payload.kind, "mysql");
-    assert.equal(host.dialogCloses, 2);
-    tree = host.panel.render(view, panelProps);
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
+    tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
     assert.ok(findByText(tree, "没有匹配的连接"));
   } finally {
