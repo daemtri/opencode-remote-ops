@@ -875,11 +875,19 @@ test("connection form test button sends current payload and shows testing, succe
     const dialog = opened.dialog;
     let dialogTree = opened.tree;
 
+    const inScrollableFormBody = (tree, key) =>
+      allNodes(findByKey(tree, "form-body")).some((node) => node.props && node.props.key === key);
+
     // Empty required fields are rejected locally without sending a test request.
     findByKey(dialogTree, "dialog-test").props.onPress({ kind: "press" });
     assert.equal(host.requests.filter((r) => r.kind === "testConnection").length, 0);
     dialogTree = dialog.render(view, {});
     assert.ok(findByKey(dialogTree, "form-error"));
+    assert.equal(
+      inScrollableFormBody(dialogTree, "form-error"),
+      false,
+      "validation feedback must stay visible outside the scrollable form body"
+    );
 
     const fields = allNodes(dialogTree).filter((node) => node.type === "field");
     const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
@@ -910,6 +918,11 @@ test("connection form test button sends current payload and shows testing, succe
     dialogTree = dialog.render(view, {});
     assert.equal(findByKey(dialogTree, "dialog-test").props.disabled, true);
     assert.ok(findByText(dialogTree, "正在测试连接"));
+    assert.equal(
+      inScrollableFormBody(dialogTree, "form-test-result"),
+      false,
+      "testing feedback must stay visible outside the scrollable form body"
+    );
 
     host.setSnapshot({
       ...makeSnapshot(host, { connections: [sshConnection] }),
@@ -918,6 +931,11 @@ test("connection form test button sends current payload and shows testing, succe
     dialogTree = dialog.render(view, {});
     assert.equal(findByKey(dialogTree, "dialog-test").props.disabled, false);
     assert.ok(findByText(dialogTree, "连接成功"));
+    assert.equal(
+      inScrollableFormBody(dialogTree, "form-test-result"),
+      false,
+      "test result must stay visible outside the scrollable form body"
+    );
 
     // Cancelling the dialog clears the test state in the app half.
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });

@@ -1335,8 +1335,24 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
 
+    return body;
+  }
+
+  function buildConnectionFormView(view, snap) {
+    const editing = form.editingId
+      ? snap.connections.find((c) => c.id === form.editingId) || null
+      : null;
+    const isEdit = !!form.editingId;
+    const testState =
+      form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
+        ? snap.connectionTest
+        : null;
+    const testing = !!(testState && testState.status === "testing");
+    // Keep validation and test feedback in a fixed status area outside the
+    // scrollable body so it is visible without scrolling, right above the actions.
+    const statusItems = [];
     if (form.error) {
-      body.push(
+      statusItems.push(
         ui.text(t("common.errorPrefix", { message: form.error }), {
           key: "form-error",
           size: 11,
@@ -1346,15 +1362,9 @@ module.exports = plugin.defineWindow((ctx) => {
         })
       );
     }
-
-    const testState =
-      form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
-        ? snap.connectionTest
-        : null;
     if (testState) {
-      const testing = testState.status === "testing";
       const ok = testState.status === "ok";
-      body.push(
+      statusItems.push(
         ui.text(
           testing
             ? t("form.testing")
@@ -1373,21 +1383,7 @@ module.exports = plugin.defineWindow((ctx) => {
         )
       );
     }
-
-    return body;
-  }
-
-  function buildConnectionFormView(view, snap) {
-    const editing = form.editingId
-      ? snap.connections.find((c) => c.id === form.editingId) || null
-      : null;
-    const isEdit = !!form.editingId;
-    const testState =
-      form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
-        ? snap.connectionTest
-        : null;
-    const testing = !!(testState && testState.status === "testing");
-    return ui.col({ key: "remote-ops-connection-form", w: "full", gap: 0 }, [
+    const formChildren = [
       buildDialogHeader(
         view,
         "form",
@@ -1401,6 +1397,13 @@ module.exports = plugin.defineWindow((ctx) => {
         { key: "form-body", w: "full", px: 16, pt: 12, pb: 8, gap: 12, maxH: 460, scrollY: true },
         buildFormFields(view, snap, editing)
       ),
+    ];
+    if (statusItems.length) {
+      formChildren.push(
+        ui.col({ key: "form-status", w: "full", px: 16, pt: 4, gap: 4 }, statusItems)
+      );
+    }
+    formChildren.push(
       ui.row({ key: "form-actions", w: "full", px: 16, py: 12, gap: 8, align: "center" }, [
         ui.button({
           key: "form-cancel",
@@ -1431,8 +1434,12 @@ module.exports = plugin.defineWindow((ctx) => {
             submitConnectionForm();
           }),
         }),
-      ]),
-    ]);
+      ])
+    );
+    return ui.col(
+      { key: "remote-ops-connection-form", w: "full", gap: 0 },
+      formChildren
+    );
   }
 
   function buildConnectionRow(view, c) {
