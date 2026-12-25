@@ -313,5 +313,12 @@
   "common.copyOutput": "Copier la sortie",
   "errors.operationStartFailed": "Impossible de démarrer l'opération distante",
   "errors.operationResultInvalid": "L'opération distante a renvoyé un résultat invalide",
-  "errors.operationPollTimeout": "Délai d'attente dépassé pour le résultat de l'opération distante"
+  "errors.operationPollTimeout": "Délai d'attente dépassé pour le résultat de l'opération distante",
+  "common.export": "Exporter",
+  "settings.exportTitle": "Exporter le journal d'audit",
+  "settings.exportHint": "Enregistre toutes les entrées d'audit dans un fichier JSON du dossier Téléchargements. Enregistrées : {{count}}.",
+  "errors.auditExportEmpty": "Aucune entrée d'audit à exporter.",
+  "errors.auditExportUnavailable": "L'export de fichiers n'est pas disponible dans cet environnement.",
+  "errors.auditExportFailed": "Échec de l'export du journal d'audit : {{detail}}",
+  "toast.auditExported": "Journal d'audit exporté : {{path}}"
 }

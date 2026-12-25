@@ -313,5 +313,12 @@
   "common.copyOutput": "出力をコピー",
   "errors.operationStartFailed": "リモート操作を開始できませんでした",
   "errors.operationResultInvalid": "リモート操作の結果が無効です",
-  "errors.operationPollTimeout": "リモート操作の結果待ちがタイムアウトしました"
+  "errors.operationPollTimeout": "リモート操作の結果待ちがタイムアウトしました",
+  "common.export": "エクスポート",
+  "settings.exportTitle": "監査ログをエクスポート",
+  "settings.exportHint": "すべての監査項目を JSON ファイルとしてダウンロードフォルダーに保存します。保存済み {{count}} 件。",
+  "errors.auditExportEmpty": "エクスポートする監査項目がありません。",
+  "errors.auditExportUnavailable": "この環境ではファイルをエクスポートできません。",
+  "errors.auditExportFailed": "監査ログのエクスポートに失敗しました：{{detail}}",
+  "toast.auditExported": "監査ログをエクスポートしました：{{path}}"
 }

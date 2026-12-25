@@ -313,5 +313,12 @@
   "common.copyOutput": "Copy output",
   "errors.operationStartFailed": "Failed to start the remote operation",
   "errors.operationResultInvalid": "The remote operation returned an invalid result",
-  "errors.operationPollTimeout": "Timed out waiting for the remote operation result"
+  "errors.operationPollTimeout": "Timed out waiting for the remote operation result",
+  "common.export": "Export",
+  "settings.exportTitle": "Export audit log",
+  "settings.exportHint": "Save all audit entries as a JSON file in the Downloads folder. Saved: {{count}}.",
+  "errors.auditExportEmpty": "There are no audit entries to export.",
+  "errors.auditExportUnavailable": "Exporting files is not available in this environment.",
+  "errors.auditExportFailed": "Failed to export the audit log: {{detail}}",
+  "toast.auditExported": "Audit log exported: {{path}}"
 }

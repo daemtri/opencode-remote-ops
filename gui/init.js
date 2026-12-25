@@ -128,7 +128,6 @@ module.exports = plugin.defineWindow((ctx) => {
     s3SessionToken: ctx.CreateEditor(""),
     tag: ctx.CreateEditor(""),
     connSearch: ctx.CreateEditor(""),
-    modelSearch: ctx.CreateEditor(""),
   };
   const editorList = [
     ed.name,
@@ -151,7 +150,6 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3SessionToken,
     ed.tag,
     ed.connSearch,
-    ed.modelSearch,
   ];
   for (const editor of editorList) {
     editor.Changed.Connect(() => {
@@ -1463,13 +1461,14 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildConnectionRow(view, c) {
+    const tags = Array.isArray(c.tags) ? c.tags : [];
     const top = [
       ui.text(c.name || t("common.unnamed"), {
         key: c.id + "-name",
-        size: 13,
+        size: 12,
         weight: "medium",
         color: "text-strong",
-        grow: 1,
+        maxW: 220,
         minW: 0,
         truncate: true,
       }),
@@ -1489,6 +1488,18 @@ module.exports = plugin.defineWindow((ctx) => {
         })
       );
     }
+    top.push(
+      ui.text(c.target || "", {
+        key: c.id + "-target",
+        size: 11,
+        color: "text-weak",
+        mono: true,
+        grow: 1,
+        minW: 0,
+        truncate: true,
+        dir: "ltr",
+      })
+    );
     top.push(
       ui.iconButton({
         key: c.id + "-edit",
@@ -1515,29 +1526,24 @@ module.exports = plugin.defineWindow((ctx) => {
       })
     );
 
-    return ui.col({ key: c.id + "-body", w: "full", gap: 4, px: 12, py: 10 }, [
-      ui.row({ key: c.id + "-top", w: "full", gap: 6, align: "center", minW: 0 }, top),
-      ui.text(c.target || "", {
-        key: c.id + "-target",
-        size: 11,
-        color: "text-weak",
-        mono: true,
-        truncate: true,
-        dir: "ltr",
-      }),
-      Array.isArray(c.tags) && c.tags.length
-        ? ui.row(
-            { key: c.id + "-tags", w: "full", gap: 4, align: "center", wrap: true },
-            c.tags.map((tag, index) =>
-              ui.badge({
-                key: c.id + "-tag-" + index,
-                text: String(tag),
-                variant: "subtle",
-              })
+    return ui.col(
+      { key: c.id + "-body", w: "full", gap: 3, px: 10, py: 6 },
+      kids([
+        ui.row({ key: c.id + "-top", w: "full", gap: 6, align: "center", minW: 0 }, top),
+        tags.length
+          ? ui.row(
+              { key: c.id + "-tags", w: "full", gap: 4, align: "center", wrap: true },
+              tags.map((tag, index) =>
+                ui.badge({
+                  key: c.id + "-tag-" + index,
+                  text: String(tag),
+                  variant: "subtle",
+                })
+              )
             )
-          )
-        : null,
-    ]);
+          : null,
+      ])
+    );
   }
 
   function buildConnectionsToolbar(view) {
@@ -1766,7 +1772,7 @@ module.exports = plugin.defineWindow((ctx) => {
         );
         body.push(
           ui.col(
-            { key: "conn-list", w: "full", grow: 1, minH: 0, gap: 8, scrollY: true, pb: 8 },
+            { key: "conn-list", w: "full", grow: 1, minH: 0, gap: 6, scrollY: true, pb: 4 },
             rows
           )
         );
@@ -1815,10 +1821,10 @@ module.exports = plugin.defineWindow((ctx) => {
           w: "full",
           grow: 1,
           minH: 0,
-          gap: 10,
+          gap: 8,
           px: 12,
-          pt: 10,
-          pb: 8,
+          pt: 8,
+          pb: 6,
         },
         body
       ),
@@ -1888,7 +1894,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function openSettingsDialog(fromManager) {
     settingsOpenedFromManager = fromManager === true;
-    if (ed.modelSearch.Text()) ed.modelSearch.SetText("");
     Dialog.Open(SETTINGS_DIALOG_ID);
   }
 
@@ -1975,8 +1980,6 @@ module.exports = plugin.defineWindow((ctx) => {
       const allModels = availableApprovalModels().filter(
         (m) => m && typeof m === "object" && m.providerId && m.modelId
       );
-      const query = String(ed.modelSearch.Text() || "").trim();
-      const matches = commands.filterApprovalModels(allModels, query);
       const selectedValue = approvalModel
         ? approvalModelOptionValue(approvalModel.providerId, approvalModel.modelId)
         : "";
@@ -2004,13 +2007,12 @@ module.exports = plugin.defineWindow((ctx) => {
               })
         );
       }
-      for (const m of matches) {
+      for (const m of allModels) {
         addModelOption(
           approvalModelOptionValue(m.providerId, m.modelId),
           commands.modelDisplayLabel(m)
         );
       }
-      const noMatches = query.length > 0 && matches.length === 0;
       const noModels = allModels.length === 0 && !approvalModel;
       whoRows.push(
         ui.col({ key: "settings-approval-model-col", w: "full", gap: 6 }, kids([
@@ -2019,15 +2021,6 @@ module.exports = plugin.defineWindow((ctx) => {
             size: 11,
             color: "text-weak",
           }),
-          ui.field({
-            key: "remote-ops-approval-model-search",
-            editor: ed.modelSearch,
-            placeholder: t("settings.approvalModelSearchPlaceholder"),
-            icon: "magnifying-glass",
-            clearable: Boolean(ed.modelSearch.Text()),
-            w: "full",
-            dir: "auto",
-          }),
           ui.select({
             key: "remote-ops-approval-model",
             w: "full",
@@ -2035,7 +2028,6 @@ module.exports = plugin.defineWindow((ctx) => {
             options: modelOptions,
             onChange: view.Handler((ev) => {
               const value = ev && ev.value ? String(ev.value) : "";
-              if (ed.modelSearch.Text()) ed.modelSearch.SetText("");
               if (!value) {
                 send("updateSettings", { approvalModel: null });
                 return;
@@ -2044,14 +2036,6 @@ module.exports = plugin.defineWindow((ctx) => {
               if (parsed) send("updateSettings", { approvalModel: parsed });
             }),
           }),
-          noMatches
-            ? ui.text(t("settings.approvalModelNoMatches"), {
-                key: "remote-ops-approval-model-empty",
-                size: 10,
-                color: "text-weaker",
-                wrap: true,
-              })
-            : null,
           noModels
             ? ui.text(t("settings.approvalModelEmpty"), {
                 key: "remote-ops-approval-model-empty-all",
@@ -2096,48 +2080,73 @@ module.exports = plugin.defineWindow((ctx) => {
       buildDialogHeader(view, "settings", t("settings.title"), "", () => {
         closeSettingsDialog();
       }),
-      ui.col({ key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true }, [
-        buildApprovalSettingsSection(view, settings),
-        ui.box({ key: "settings-approval-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-        ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
-          ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),
-            ui.text(t("settings.summaryHint"), {
-              size: 11,
-              color: "text-weaker",
-              wrap: true,
+      ui.col(
+        { key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true },
+        [
+          buildApprovalSettingsSection(view, settings),
+          ui.box({ key: "settings-approval-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
+            ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
+              ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),
+              ui.text(t("settings.summaryHint"), {
+                size: 11,
+                color: "text-weaker",
+                wrap: true,
+              }),
+            ]),
+            ui.switch({
+              key: "remote-ops-summary-switch",
+              checked: saveSummary,
+              onChange: view.Handler((ev) => {
+                send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+              }),
             }),
           ]),
-          ui.switch({
-            key: "remote-ops-summary-switch",
-            checked: saveSummary,
-            onChange: view.Handler((ev) => {
-              send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
-            }),
-          }),
-        ]),
-        ui.box({ key: "settings-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-        ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
-          ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.text(t("settings.clearTitle"), { size: 12, weight: "medium", color: "text-base" }),
-            ui.text(t("settings.clearHint", { count: auditCount }), {
-              size: 11,
-              color: "text-weaker",
-              wrap: true,
+          ui.box({ key: "settings-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          ui.row({ key: "settings-export-row", w: "full", gap: 12, align: "center" }, [
+            ui.col({ key: "settings-export-text", grow: 1, minW: 0, gap: 2 }, [
+              ui.text(t("settings.exportTitle"), { size: 12, weight: "medium", color: "text-base" }),
+              ui.text(t("settings.exportHint", { count: auditCount }), {
+                size: 11,
+                color: "text-weaker",
+                wrap: true,
+              }),
+            ]),
+            ui.button({
+              key: "remote-ops-export-audit",
+              text: t("common.export"),
+              icon: "download",
+              variant: "outline",
+              size: "small",
+              disabled: !(auditCount > 0),
+              onPress: view.Handler(() => {
+                send("exportAudit", {});
+              }),
             }),
           ]),
-          ui.button({
-            key: "remote-ops-clear-audit",
-            text: t("common.clear"),
-            variant: "danger",
-            size: "small",
-            disabled: !(auditCount > 0),
-            onPress: view.Handler(() => {
-              confirmClearAudit();
+          ui.box({ key: "settings-export-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
+            ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
+              ui.text(t("settings.clearTitle"), { size: 12, weight: "medium", color: "text-base" }),
+              ui.text(t("settings.clearHint", { count: auditCount }), {
+                size: 11,
+                color: "text-weaker",
+                wrap: true,
+              }),
+            ]),
+            ui.button({
+              key: "remote-ops-clear-audit",
+              text: t("common.clear"),
+              variant: "danger",
+              size: "small",
+              disabled: !(auditCount > 0),
+              onPress: view.Handler(() => {
+                confirmClearAudit();
+              }),
             }),
-          }),
-        ]),
-      ]),
+          ]),
+        ]
+      ),
     ]);
   }
 

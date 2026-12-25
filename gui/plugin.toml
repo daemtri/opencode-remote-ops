@@ -6,7 +6,7 @@ description = "SSH / MySQL / PostgreSQL / Redis / S3 远程操作：系统钥匙
 license = "MIT"
 app = "app.js"
 entry = "init.js"
-capabilities = ["secrets", "server-rpc"]
+capabilities = ["secrets", "server-rpc", "workspace-write"]
 
 [[stores]]
 name = "connections"

@@ -6,7 +6,13 @@ const plugin = require("@opencode/plugin");
 const commands = require("./lib/commands.js");
 const secretsLib = require("./lib/secrets.js");
 const { redactSecrets } = require("./lib/redact.js");
-const { pushAudit, makeOutputSummary, AUDIT_LIMIT } = require("./lib/audit.js");
+const {
+  pushAudit,
+  makeOutputSummary,
+  AUDIT_LIMIT,
+  buildAuditExport,
+  auditExportFileName,
+} = require("./lib/audit.js");
 const { formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
 const messages = require("./lib/messages.js");
@@ -83,6 +89,18 @@ module.exports = plugin.defineApp((ctx) => {
     Servers = ctx.GetService("Servers");
   } catch (e) {
     Servers = null;
+  }
+  let Workspace = null;
+  try {
+    Workspace = ctx.GetService("Workspace");
+  } catch (e) {
+    Workspace = null;
+  }
+  let Toast = null;
+  try {
+    Toast = ctx.GetService("Toast");
+  } catch (e) {
+    Toast = null;
   }
 
   const connectionsStore = Store.Value("connections", []);
@@ -3395,6 +3413,49 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
+  function showToast(kind, message) {
+    const title = t("toast.title");
+    const text = String(message || "");
+    try {
+      if (!Toast) return;
+      if (kind === "error") {
+        if (typeof Toast.Error === "function") Toast.Error(title, text);
+      } else if (typeof Toast.Success === "function") {
+        Toast.Success(title, text);
+      } else if (typeof Toast.Info === "function") {
+        Toast.Info(title, text);
+      }
+    } catch (e) {
+      logWarn("[remote-ops] toast failed: " + errorText(e));
+    }
+  }
+
+  async function handleExportAudit() {
+    const entries = readAudit();
+    if (!entries.length) {
+      showToast("error", t("errors.auditExportEmpty"));
+      return;
+    }
+    if (!Workspace || typeof Workspace.SaveDownloadAsync !== "function") {
+      showToast("error", t("errors.auditExportUnavailable"));
+      return;
+    }
+    try {
+      const now = System.Now();
+      const content = buildAuditExport(entries, now);
+      const name = auditExportFileName(now);
+      const res = await Workspace.SaveDownloadAsync(name, content);
+      if (res && res.error) {
+        showToast("error", t("errors.auditExportFailed", { detail: String(res.error) }));
+        return;
+      }
+      const path = res && res.path ? String(res.path) : name;
+      showToast("success", t("toast.auditExported", { path }));
+    } catch (e) {
+      showToast("error", t("errors.auditExportFailed", { detail: errorText(e) }));
+    }
+  }
+
   function request(kind, payload) {
     const id = ++requestSeq;
     try {
@@ -3416,6 +3477,10 @@ module.exports = plugin.defineApp((ctx) => {
       else if (kind === "clearAudit") {
         auditStore.Set([]);
         bump(true);
+      } else if (kind === "exportAudit") {
+        task.spawn(async () => {
+          await handleExportAudit();
+        });
       } else if (kind === "watchDirectory") {
         const dir = String(p.directory || "").trim();
         if (dir) {

@@ -48,7 +48,7 @@ test("plugin.toml requests only known capabilities and declares its stores", () 
     "shaders",
   ]);
   const caps = stringArray("capabilities");
-  assert.deepEqual(caps.sort(), ["secrets", "server-rpc"]);
+  assert.deepEqual(caps.sort(), ["secrets", "server-rpc", "workspace-write"]);
   assert.ok(caps.every((cap) => allowed.has(cap)));
   const stores = [...toml.matchAll(/\[\[stores\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nscope\s*=\s*"([^"]+)"/g)].map(
     (m) => `${m[1]}:${m[2]}`

@@ -313,5 +313,12 @@
   "common.copyOutput": "複製輸出",
   "errors.operationStartFailed": "無法啟動遠端操作",
   "errors.operationResultInvalid": "遠端操作傳回的結果無效",
-  "errors.operationPollTimeout": "等待遠端操作結果逾時"
+  "errors.operationPollTimeout": "等待遠端操作結果逾時",
+  "common.export": "匯出",
+  "settings.exportTitle": "匯出稽核記錄",
+  "settings.exportHint": "將所有稽核記錄匯出為 JSON 檔案並儲存至下載資料夾。已儲存 {{count}} 筆。",
+  "errors.auditExportEmpty": "沒有可匯出的稽核記錄。",
+  "errors.auditExportUnavailable": "目前環境不支援匯出檔案。",
+  "errors.auditExportFailed": "匯出稽核記錄失敗：{{detail}}",
+  "toast.auditExported": "稽核記錄已匯出：{{path}}"
 }

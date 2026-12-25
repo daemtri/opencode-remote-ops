@@ -1272,15 +1272,24 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
       { kind: "updateSettings", payload: { saveOutputSummary: true } },
     ]);
 
+    // audit export asks the app half for a JSON export; feedback is shown as a toast.
+    const exportBtn = findByKey(settingsTree, "remote-ops-export-audit");
+    assert.ok(exportBtn);
+    assert.equal(exportBtn.props.text, "导出");
+    assert.equal(exportBtn.props.disabled, false);
+    exportBtn.props.onPress({ kind: "press" });
+    assert.ok(host.requests.some((r) => r.kind === "exportAudit"));
+
     host.confirmQueue.push(true);
     findByKey(settingsTree, "remote-ops-clear-audit").props.onPress({ kind: "press" });
     await flush();
     assert.ok(host.confirmCalls.some((c) => /清空审计记录/.test(c.title)));
     assert.ok(host.requests.some((r) => r.kind === "clearAudit"));
 
-    // with nothing stored the clear action is disabled
+    // with nothing stored the export and clear actions are disabled
     host.setSnapshot(makeSnapshot(host, { connections: [], auditCount: 0 }));
     const emptySettings = host.dialogs["remote-ops-settings"].render(view, {});
+    assert.equal(findByKey(emptySettings, "remote-ops-export-audit").props.disabled, true);
     assert.equal(findByKey(emptySettings, "remote-ops-clear-audit").props.disabled, true);
   } finally {
     cleanupWindow(host);
@@ -2110,7 +2119,7 @@ test("settings dialog configures global approver, scope and model", async () => 
       { kind: "updateSettings", payload: { approvalScope: "all" } },
     ]);
 
-    // Automatic approval without a model shows the search field + dropdown, warning and privacy hint.
+    // Automatic approval without a model shows the dropdown, warning and privacy hint (no search field).
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
@@ -2126,24 +2135,9 @@ test("settings dialog configures global approver, scope and model", async () => 
     const whoCol = findByKey(settingsTree, "settings-approval-who");
     assert.ok(whoCol);
     assert.ok(findByKey(whoCol, "remote-ops-approval-approver"));
-    assert.ok(findByKey(whoCol, "remote-ops-approval-model-search"));
+    assert.equal(findByKey(whoCol, "remote-ops-approval-model-search"), null);
     assert.ok(findByKey(whoCol, "remote-ops-approval-model"));
     assert.equal(findByKey(whoCol, "remote-ops-approval-scope"), null);
-    const modelSearch = findByKey(settingsTree, "remote-ops-approval-model-search");
-    assert.ok(modelSearch);
-    const modelSearchEditor = modelSearch.props.editor;
-    assert.equal(modelSearchEditor.Text(), "");
-
-    // The settings dialog memo version must include Editor.Version() so fields can focus in Desktop.
-    memoLog.length = 0;
-    dialog.render(view, {});
-    const beforeSearchFocus = memoLog.find((m) => m.key === "remote-ops-settings-dialog").version;
-    modelSearchEditor.Focus();
-    memoLog.length = 0;
-    dialog.render(view, {});
-    const afterSearchFocus = memoLog.find((m) => m.key === "remote-ops-settings-dialog").version;
-    assert.notEqual(afterSearchFocus, beforeSearchFocus);
-    settingsTree = dialog.render(view, {});
 
     const modelSelect = findByKey(settingsTree, "remote-ops-approval-model");
     assert.ok(modelSelect);
@@ -2156,22 +2150,11 @@ test("settings dialog configures global approver, scope and model", async () => 
     assert.ok(findByText(settingsTree, "自动审批会将操作内容发送给所选模型提供商"));
     assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "writes");
 
-    // Search filters the dropdown options by provider or model name and shows a no-match state.
-    modelSearchEditor.SetText("claude");
-    settingsTree = dialog.render(view, {});
+    // The dropdown lists all available models without a search filter.
     assert.deepEqual(
       findByKey(settingsTree, "remote-ops-approval-model").props.options.map((o) => o.label),
-      ["选择审批模型", "Anthropic/Claude Haiku"]
+      ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
     );
-    modelSearchEditor.SetText("zzz");
-    settingsTree = dialog.render(view, {});
-    assert.deepEqual(
-      findByKey(settingsTree, "remote-ops-approval-model").props.options.map((o) => o.label),
-      ["选择审批模型"]
-    );
-    assert.ok(findByText(settingsTree, "没有匹配的模型"));
-    modelSearchEditor.SetText("");
-    settingsTree = dialog.render(view, {});
 
     // Choosing a model from the dropdown sends a normalized update.
     findByKey(settingsTree, "remote-ops-approval-model").props.onChange({
@@ -2206,7 +2189,7 @@ test("settings dialog configures global approver, scope and model", async () => 
     assert.equal(findByText(settingsTree, "启用自动审批需要选择审批模型"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "all");
 
-    // A selected catalog model stays selectable while search filters other options out.
+    // A selected catalog model stays selectable with the full model list shown.
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
@@ -2218,12 +2201,11 @@ test("settings dialog configures global approver, scope and model", async () => 
         },
       })
     );
-    modelSearchEditor.SetText("claude");
     settingsTree = dialog.render(view, {});
-    const filteredSelected = findByKey(settingsTree, "remote-ops-approval-model");
-    assert.equal(filteredSelected.props.value, JSON.stringify(["openai", "gpt-4o-mini"]));
+    const selectedCatalogModel = findByKey(settingsTree, "remote-ops-approval-model");
+    assert.equal(selectedCatalogModel.props.value, JSON.stringify(["openai", "gpt-4o-mini"]));
     assert.deepEqual(
-      filteredSelected.props.options.map((o) => o.label),
+      selectedCatalogModel.props.options.map((o) => o.label),
       ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
     );
   } finally {

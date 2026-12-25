@@ -74,6 +74,10 @@ function createHost(options = {}) {
     dataFiles: new Map(),
     dataWrites: [],
     dataDeletes: [],
+    stores: {},
+    downloadsWrites: [],
+    saveDownloadHandler: null,
+    toasts: [],
     processes: [],
     tunnels: [],
     listeners: [],
@@ -180,7 +184,7 @@ function createHost(options = {}) {
     let version = 0;
     const changed = createSignal();
     host.storeValues[name] = clone(initial);
-    return {
+    const store = {
       Get() {
         return clone(value);
       },
@@ -195,6 +199,8 @@ function createHost(options = {}) {
       },
       Changed: changed,
     };
+    host.stores[name] = store;
+    return store;
   }
 
   function dataKey(rel, opts) {
@@ -613,6 +619,26 @@ function createHost(options = {}) {
       host.logs.error.push(args.join(" "));
     },
   };
+  services.Workspace = {
+    async SaveDownloadAsync(name, content) {
+      host.downloadsWrites.push({ name, content });
+      if (typeof host.saveDownloadHandler === "function") {
+        return host.saveDownloadHandler(name, content, host);
+      }
+      return { path: "/downloads/" + name };
+    },
+  };
+  services.Toast = {
+    Info(title, description) {
+      host.toasts.push({ kind: "info", title, description });
+    },
+    Success(title, description) {
+      host.toasts.push({ kind: "success", title, description });
+    },
+    Error(title, description) {
+      host.toasts.push({ kind: "error", title, description });
+    },
+  };
 
   const disposers = createSignal();
   host.ctx = {
@@ -697,6 +723,81 @@ function sshPayload(host, extra = {}) {
     ...extra,
   };
 }
+
+test("exportAudit saves a JSON audit file to Downloads and reports success or failure", async () => {
+  const host = start();
+  try {
+    host.stores.audit.Set([
+      { id: "e1", ts: 1, status: "ok", tool: "ssh_exec", summary: "ssh: ls" },
+      { id: "e2", ts: 2, status: "error", tool: "db_query", summary: "sql: SELECT 1" },
+    ]);
+    host.latest.request("exportAudit", {});
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const write = host.downloadsWrites[0];
+    assert.match(write.name, /^remote-ops-audit-\d{8}-\d{6}\.json$/);
+    const parsed = JSON.parse(write.content);
+    assert.equal(parsed.format, "remote-ops.audit.v1");
+    assert.equal(parsed.count, 2);
+    assert.deepEqual(parsed.entries.map((e) => e.id), ["e1", "e2"]);
+    await waitFor(() => host.toasts.some((t) => t.kind === "success"));
+    const successToast = host.toasts.find((t) => t.kind === "success");
+    assert.equal(successToast.title, "远程操作");
+    assert.match(successToast.description, /审计记录已导出/);
+    assert.ok(successToast.description.includes("/downloads/" + write.name));
+    assert.equal(host.latest.notice, null, "export must not publish a snapshot notice");
+    host.downloadsWrites.length = 0;
+
+    host.saveDownloadHandler = () => ({ error: "disk full" });
+    const beforeFailure = host.toasts.length;
+    host.latest.request("exportAudit", {});
+    await waitFor(
+      () =>
+        host.toasts.length > beforeFailure &&
+        host.toasts[host.toasts.length - 1].kind === "error"
+    );
+    assert.match(host.toasts[host.toasts.length - 1].description, /disk full/);
+    assert.equal(host.latest.notice, null);
+
+    host.stores.audit.Set([]);
+    host.saveDownloadHandler = null;
+    const beforeEmpty = host.toasts.length;
+    host.latest.request("exportAudit", {});
+    await waitFor(
+      () =>
+        host.toasts.length > beforeEmpty &&
+        host.toasts[host.toasts.length - 1].kind === "error"
+    );
+    assert.match(host.toasts[host.toasts.length - 1].description, /没有可导出的审计记录/);
+    assert.equal(host.downloadsWrites.length, 1);
+    assert.equal(host.latest.notice, null);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("exportAudit reports when the Workspace service is unavailable", async () => {
+  const host = createHost();
+  const originalGetService = host.ctx.GetService;
+  host.ctx.GetService = function (name) {
+    if (name === "Workspace") throw new Error("service unavailable");
+    return originalGetService.call(this, name);
+  };
+  const previousTask = globalThis.task;
+  globalThis.task = host.task;
+  setupApp(host.ctx);
+  host.restoreTask = () => {
+    globalThis.task = previousTask;
+  };
+  try {
+    host.stores.audit.Set([{ id: "e1", ts: 1, status: "ok" }]);
+    host.latest.request("exportAudit", {});
+    await waitFor(() => host.toasts.some((t) => t.kind === "error"));
+    assert.match(host.toasts[host.toasts.length - 1].description, /不支持导出文件/);
+    assert.equal(host.latest.notice, null);
+  } finally {
+    cleanupHost(host);
+  }
+});
 
 test("saveConnection stores database metadata and drops legacy driver fields", async () => {
   const host = start();

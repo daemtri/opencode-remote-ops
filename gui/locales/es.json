@@ -313,5 +313,12 @@
   "common.copyOutput": "Copiar salida",
   "errors.operationStartFailed": "No se pudo iniciar la operación remota",
   "errors.operationResultInvalid": "La operación remota devolvió un resultado no válido",
-  "errors.operationPollTimeout": "Se agotó el tiempo de espera del resultado de la operación remota"
+  "errors.operationPollTimeout": "Se agotó el tiempo de espera del resultado de la operación remota",
+  "common.export": "Exportar",
+  "settings.exportTitle": "Exportar registro de auditoría",
+  "settings.exportHint": "Guarda todas las entradas de auditoría como archivo JSON en la carpeta Descargas. Guardadas: {{count}}.",
+  "errors.auditExportEmpty": "No hay entradas de auditoría para exportar.",
+  "errors.auditExportUnavailable": "La exportación de archivos no está disponible en este entorno.",
+  "errors.auditExportFailed": "Error al exportar el registro de auditoría: {{detail}}",
+  "toast.auditExported": "Registro de auditoría exportado: {{path}}"
 }

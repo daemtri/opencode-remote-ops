@@ -313,5 +313,12 @@
   "common.copyOutput": "Ausgabe kopieren",
   "errors.operationStartFailed": "Der Remote-Vorgang konnte nicht gestartet werden",
   "errors.operationResultInvalid": "Der Remote-Vorgang hat ein ungültiges Ergebnis geliefert",
-  "errors.operationPollTimeout": "Zeitüberschreitung beim Warten auf das Ergebnis des Remote-Vorgangs"
+  "errors.operationPollTimeout": "Zeitüberschreitung beim Warten auf das Ergebnis des Remote-Vorgangs",
+  "common.export": "Exportieren",
+  "settings.exportTitle": "Audit-Protokoll exportieren",
+  "settings.exportHint": "Speichert alle Audit-Einträge als JSON-Datei im Downloads-Ordner. Gespeichert: {{count}}.",
+  "errors.auditExportEmpty": "Es gibt keine Audit-Einträge zum Exportieren.",
+  "errors.auditExportUnavailable": "Das Exportieren von Dateien ist in dieser Umgebung nicht verfügbar.",
+  "errors.auditExportFailed": "Export des Audit-Protokolls fehlgeschlagen: {{detail}}",
+  "toast.auditExported": "Audit-Protokoll exportiert: {{path}}"
 }

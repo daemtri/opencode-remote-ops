@@ -313,5 +313,12 @@
   "common.copyOutput": "复制输出",
   "errors.operationStartFailed": "无法启动远程操作",
   "errors.operationResultInvalid": "远程操作返回的结果无效",
-  "errors.operationPollTimeout": "等待远程操作结果超时"
+  "errors.operationPollTimeout": "等待远程操作结果超时",
+  "common.export": "导出",
+  "settings.exportTitle": "导出审计记录",
+  "settings.exportHint": "将全部审计记录导出为 JSON 文件并保存到下载目录。已保存 {{count}} 条。",
+  "errors.auditExportEmpty": "没有可导出的审计记录。",
+  "errors.auditExportUnavailable": "当前环境不支持导出文件。",
+  "errors.auditExportFailed": "导出审计记录失败：{{detail}}",
+  "toast.auditExported": "审计记录已导出：{{path}}"
 }
