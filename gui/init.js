@@ -1460,7 +1460,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.button({
           key: "dialog-save",
           text: t("common.save"),
-          variant: "primary",
+          variant: "outline",
           size: "small",
           onPress: view.Handler(() => {
             submitConnectionForm();
@@ -1579,8 +1579,8 @@ module.exports = plugin.defineWindow((ctx) => {
           key: "conn-new",
           text: t("common.newConnection"),
           icon: "plus",
-          variant: "primary",
-          size: "small",
+          variant: "outline",
+          size: "normal",
           onPress: view.Handler(() => {
             openConnectionForm(null);
           }),
@@ -1600,7 +1600,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.button({
         key: "conn-kind-all",
         text: t("conn.allKinds", { count: counts.all }),
-        variant: connFilter.kind === "all" ? "primary" : "ghost",
+        variant: connFilter.kind === "all" ? "contrast" : "ghost",
         size: "small",
         onPress: view.Handler(() => {
           setConnectionKind("all");
@@ -1610,7 +1610,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.button({
           key: "conn-kind-" + kind,
           text: KIND_LABEL[kind] + " " + String(counts[kind] || 0),
-          variant: connFilter.kind === kind ? "primary" : "ghost",
+          variant: connFilter.kind === kind ? "contrast" : "ghost",
           size: "small",
           onPress: view.Handler(() => {
             setConnectionKind(kind);
@@ -1646,7 +1646,7 @@ module.exports = plugin.defineWindow((ctx) => {
               ui.button({
                 key: "conn-tag-filter-" + index,
                 text: tag,
-                variant: isTagSelected(tag) ? "primary" : "outline",
+                variant: isTagSelected(tag) ? "contrast" : "ghost",
                 size: "small",
                 onPress: view.Handler(() => {
                   toggleConnectionTag(tag);
@@ -1695,7 +1695,7 @@ module.exports = plugin.defineWindow((ctx) => {
               key: "conn-empty-new",
               text: t("common.newConnection"),
               icon: "plus",
-              variant: "primary",
+              variant: "outline",
               size: "small",
               onPress: view.Handler(() => {
                 openConnectionForm(null);
@@ -2835,7 +2835,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.button({
             key: "write-confirm-run",
             text: t("confirm.run"),
-            variant: danger ? "danger" : "primary",
+            variant: danger ? "danger" : "outline",
             size: "small",
             onPress: view.Handler(() => {
               settleWriteConfirm(true);
@@ -3326,7 +3326,7 @@ module.exports = plugin.defineWindow((ctx) => {
             key: "ops-empty-open-connections",
             text: t("ops.addConnection"),
             icon: "plus",
-            variant: "primary",
+            variant: "outline",
             size: "small",
             onPress: view.Handler(() => {
               openConnectionForm(null);

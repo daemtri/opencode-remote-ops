@@ -725,13 +725,15 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.ok(findByText(tree, "显示 2 / 2 个连接"));
     assert.ok(findByKey(tree, "conn-search"));
     assert.ok(findByKey(tree, "conn-new"));
+    assert.equal(findByKey(tree, "conn-new").props.variant, "outline");
+    assert.equal(findByKey(tree, "conn-new").props.size, "normal");
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "app-db"));
 
     // filters work inside the settings page
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
     tree = page.render(view, {});
-    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "contrast");
     assert.ok(findByText(tree, "app-db"));
     assert.equal(findByText(tree, "prod-web"), null);
 
@@ -831,7 +833,7 @@ test("connections dialog lists cards, filters by protocol, and keeps edit/delete
 
     // protocol filter chips with counts
     assert.equal(findByKey(tree, "conn-kind-all").props.text, "全部 2");
-    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "contrast");
     assert.equal(findByKey(tree, "conn-kind-ssh").props.text, "SSH 1");
     assert.equal(findByKey(tree, "conn-kind-mysql").props.text, "MySQL 1");
     assert.equal(findByKey(tree, "conn-kind-postgres").props.text, "PostgreSQL 0");
@@ -854,7 +856,7 @@ test("connections dialog lists cards, filters by protocol, and keeps edit/delete
     // selecting MySQL renders only its cards, still showing the readonly badge
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "contrast");
     assert.equal(findByKey(tree, "conn-kind-all").props.variant, "ghost");
     assert.ok(findByText(tree, "app-db"));
     assert.ok(findByKey(tree, "c2-readonly"));
@@ -878,7 +880,7 @@ test("connections dialog lists cards, filters by protocol, and keeps edit/delete
     assert.ok(findByKey(tree, "conn-reset-filters"));
     findByKey(tree, "conn-reset-filters").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "contrast");
     assert.ok(findByText(tree, "prod-web"));
     assert.ok(findByText(tree, "app-db"));
 
@@ -1733,7 +1735,7 @@ test("Redis connection form exposes optional auth and database index fields", as
     // Creating with the Redis protocol filter selected pre-fills the Redis kind.
     findByKey(tree, "conn-kind-redis").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-redis").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-redis").props.variant, "contrast");
     assert.ok(findByText(tree, "cache"));
     assert.equal(findByText(tree, "prod-web"), null);
     findByKey(tree, "conn-new").props.onPress({ kind: "press" });
@@ -1838,7 +1840,7 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     // Creating with the S3 protocol filter selected pre-fills the S3 kind.
     findByKey(tree, "conn-kind-s3").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "contrast");
     assert.ok(findByText(tree, "assets"));
     assert.equal(findByText(tree, "prod-web"), null);
     findByKey(tree, "conn-new").props.onPress({ kind: "press" });
@@ -2001,7 +2003,7 @@ test("connections dialog filters by protocol, tags, and search, and remembers fi
     // selecting a protocol renders only that protocol's cards
     findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "contrast");
     assert.ok(findByText(tree, "app-db"));
     assert.equal(findByText(tree, "prod-web"), null);
     assert.equal(findByText(tree, "assets"), null);
@@ -2016,7 +2018,8 @@ test("connections dialog filters by protocol, tags, and search, and remembers fi
     assert.ok(findByText(tree, "app-db"));
     assert.equal(findByText(tree, "assets"), null);
     assert.ok(findByText(tree, "显示 2 / 3 个连接"));
-    assert.equal(tagChip("prod").props.variant, "primary");
+    assert.equal(tagChip("prod").props.variant, "contrast");
+    assert.equal(tagChip("web").props.variant, "ghost");
 
     // search matches name, host, target or tags and combines with active filters
     const searchEditor = findByKey(tree, "conn-search").props.editor;
@@ -2035,7 +2038,7 @@ test("connections dialog filters by protocol, tags, and search, and remembers fi
     assert.equal(findByText(tree, "还没有连接"), null);
     findByKey(tree, "conn-reset-filters").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-all").props.variant, "contrast");
     assert.equal(searchEditor.Text(), "");
     assert.equal(findByKey(tree, "conn-clear-filters"), null);
     assert.ok(findByText(tree, "prod-web"));
@@ -2050,7 +2053,7 @@ test("connections dialog filters by protocol, tags, and search, and remembers fi
     assert.ok(findByText(panelTree, "暂无远程操作"));
     findByKey(panelTree, "remote-ops-open-connections").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "contrast");
     assert.ok(findByText(tree, "assets"));
     assert.equal(findByText(tree, "prod-web"), null);
     assert.ok(findByText(tree, "显示 1 / 3 个连接"));
@@ -2513,7 +2516,7 @@ test("all-operations approval uses generic remote operation wording and accepts 
     assert.equal(findByKey(dialogTree, "write-confirm-icon").props.fill, "status-info-bg");
     assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "info");
     assert.equal(findByKey(dialogTree, "write-confirm-write"), null);
-    assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "primary");
+    assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "outline");
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
     await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
@@ -2631,7 +2634,7 @@ test("new connection form follows the selected protocol filter", async () => {
     assert.ok(findByText(dialogTree, "Bucket"));
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "contrast");
     assert.ok(findByText(tree, "assets"));
 
     // Creating with an empty protocol filter selected pre-fills it and stays there after saving.
@@ -2655,7 +2658,7 @@ test("new connection form follows the selected protocol filter", async () => {
     assert.equal(saves[0].payload.kind, "mysql");
     assert.equal(host.openDialogId, "remote-ops-connections-dialog");
     tree = renderConnectionsDialog(host);
-    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
+    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "contrast");
     assert.ok(findByText(tree, "没有匹配的连接"));
   } finally {
     cleanupWindow(host);
