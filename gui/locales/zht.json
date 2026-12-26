@@ -129,6 +129,8 @@
   "confirm.remoteKind": "遠端",
   "confirm.run": "執行",
   "confirm.deny": "拒絕",
+  "confirm.always": "始終允許",
+  "confirm.reasonRemembered": "已記住的授權",
   "confirm.reasonTitle": "人工確認原因",
   "confirm.reasonHighRisk": "自動審批判斷此操作風險較高，需要人工確認。",
   "confirm.reasonNoModel": "未設定審批模型，需要人工確認。",

@@ -129,6 +129,8 @@
   "confirm.remoteKind": "원격",
   "confirm.run": "실행",
   "confirm.deny": "거부",
+  "confirm.always": "항상 허용",
+  "confirm.reasonRemembered": "저장된 승인",
   "confirm.reasonTitle": "수동 확인 사유",
   "confirm.reasonHighRisk": "자동 승인이 이 작업을 고위험으로 판단하여 수동 확인이 필요합니다.",
   "confirm.reasonNoModel": "승인 모델이 설정되지 않아 수동 확인이 필요합니다.",

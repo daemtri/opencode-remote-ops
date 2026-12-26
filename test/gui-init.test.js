@@ -1773,13 +1773,18 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
     assert.equal(findByKey(dialogTree, "write-confirm-copy").props.variant, "outline");
     assert.equal(findByKey(dialogTree, "write-confirm-deny").props.variant, "ghost");
     assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "danger");
+    const alwaysButton = findByKey(dialogTree, "write-confirm-always");
+    assert.ok(alwaysButton);
+    assert.equal(alwaysButton.props.text, "始终允许");
+    assert.equal(alwaysButton.props.variant, "outline");
+    assert.equal(alwaysButton.props.size, "small");
     assert.equal(findByKey(dialogTree, "write-confirm-reason"), null);
     findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
     assert.deepEqual(host.copied, ["rm -rf /tmp/x"]);
-    findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
+    alwaysButton.props.onPress({ kind: "press" });
     await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
-      { kind: "confirm", payload: { jobId: "job-1", allow: true } },
+      { kind: "confirm", payload: { jobId: "job-1", decision: "always" } },
     ]);
     assert.equal(host.openDialogId, "");
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -1836,7 +1841,39 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
     const confirms = host.requests.filter((r) => r.kind === "confirm");
     assert.deepEqual(confirms[confirms.length - 1], {
       kind: "confirm",
-      payload: { jobId: "job-2", allow: false },
+      payload: { jobId: "job-2", decision: "reject" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        pendingConfirms: [
+          {
+            jobId: "job-3",
+            connectionId: "c1",
+            connectionName: "prod-web",
+            kind: "ssh",
+            action: "ssh_exec",
+            summary: "ssh: echo ok",
+            command: "echo ok",
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(
+      host.dialogOpens.filter((o) => o.id === "remote-ops-write-confirm").length,
+      3
+    );
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "echo ok"));
+    findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
+    await flush();
+    const allConfirms = host.requests.filter((r) => r.kind === "confirm");
+    assert.deepEqual(allConfirms[allConfirms.length - 1], {
+      kind: "confirm",
+      payload: { jobId: "job-3", decision: "once" },
     });
     await new Promise((resolve) => setTimeout(resolve, 80));
   } finally {
@@ -2674,7 +2711,7 @@ test("dismissing confirmation outside the dialog does not deny and reopens it", 
     findByKey(dialogTree, "write-confirm-close").props.onPress({ kind: "press" });
     await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
-      { kind: "confirm", payload: { jobId: "job-dismiss", allow: false } },
+      { kind: "confirm", payload: { jobId: "job-dismiss", decision: "reject" } },
     ]);
     assert.equal(host.openDialogId, "");
   } finally {
@@ -2776,7 +2813,7 @@ test("all-operations approval uses generic remote operation wording and accepts 
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
     await flush();
     assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
-      { kind: "confirm", payload: { jobId: "job-read", allow: true } },
+      { kind: "confirm", payload: { jobId: "job-read", decision: "once" } },
     ]);
 
     const tree = host.panel.render(view, panelProps);

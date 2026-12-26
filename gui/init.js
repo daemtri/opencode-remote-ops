@@ -3017,7 +3017,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function settleWriteConfirm(allow) {
+  function normalizeConfirmDecision(decision) {
+    if (decision === "always" || decision === "once" || decision === "reject") return decision;
+    return "reject";
+  }
+
+  function settleWriteConfirm(decision) {
     const current = writeConfirm;
     if (!current) return;
     writeConfirm = null;
@@ -3027,7 +3032,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (e) {
       // ignore
     }
-    current.resolve(allow === true);
+    current.resolve(normalizeConfirmDecision(decision));
   }
 
   function requestWriteConfirm(item) {
@@ -3087,7 +3092,7 @@ module.exports = plugin.defineWindow((ctx) => {
       } catch (e) {
         writeConfirm = null;
         rev.Fire();
-        resolve(false);
+        resolve("reject");
       }
     });
   }
@@ -3141,7 +3146,7 @@ module.exports = plugin.defineWindow((ctx) => {
             size: "small",
             variant: "ghost",
             onPress: view.Handler(() => {
-              settleWriteConfirm(false);
+              settleWriteConfirm("reject");
             }),
           }),
         ]
@@ -3259,7 +3264,16 @@ module.exports = plugin.defineWindow((ctx) => {
             variant: "ghost",
             size: "small",
             onPress: view.Handler(() => {
-              settleWriteConfirm(false);
+              settleWriteConfirm("reject");
+            }),
+          }),
+          ui.button({
+            key: "write-confirm-always",
+            text: t("confirm.always"),
+            variant: "outline",
+            size: "small",
+            onPress: view.Handler(() => {
+              settleWriteConfirm("always");
             }),
           }),
           ui.button({
@@ -3268,7 +3282,7 @@ module.exports = plugin.defineWindow((ctx) => {
             variant: danger ? "danger" : "outline",
             size: "small",
             onPress: view.Handler(() => {
-              settleWriteConfirm(true);
+              settleWriteConfirm("once");
             }),
           }),
         ]
@@ -3295,15 +3309,15 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (!next) break;
         promptedConfirms[next.jobId] = true;
-        let allow = false;
+        let decision = "reject";
         try {
-          allow = await requestWriteConfirm(next);
+          decision = normalizeConfirmDecision(await requestWriteConfirm(next));
         } catch (e) {
-          allow = false;
+          decision = "reject";
         }
         const cur = apiNow();
         if (cur && typeof cur.request === "function") {
-          cur.request("confirm", { jobId: next.jobId, allow: allow === true });
+          cur.request("confirm", { jobId: next.jobId, decision });
         }
         await task.wait(0.05);
       }
@@ -4081,7 +4095,7 @@ module.exports = plugin.defineWindow((ctx) => {
     },
     onDismiss: () => {
       // Clicking outside or pressing Esc must not deny the operation. Reopen the
-      // same confirmation and keep waiting; only explicit Deny/Close settles false.
+      // same confirmation and keep waiting; only explicit Deny/Close settles reject.
       if (!writeConfirm) return;
       task.defer(() => {
         const current = writeConfirm;
@@ -4092,7 +4106,7 @@ module.exports = plugin.defineWindow((ctx) => {
           if (writeConfirm === current) {
             writeConfirm = null;
             rev.Fire();
-            current.resolve(false);
+            current.resolve("reject");
           }
         }
       });
@@ -4192,7 +4206,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (writeConfirm) {
       const current = writeConfirm;
       writeConfirm = null;
-      current.resolve(false);
+      current.resolve("reject");
     }
   });
 });

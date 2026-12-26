@@ -129,6 +129,8 @@
   "confirm.remoteKind": "リモート",
   "confirm.run": "実行",
   "confirm.deny": "拒否",
+  "confirm.always": "常に許可",
+  "confirm.reasonRemembered": "記憶された承認",
   "confirm.reasonTitle": "手動確認の理由",
   "confirm.reasonHighRisk": "自動承認でこの操作が高リスクと判断されたため、手動確認が必要です。",
   "confirm.reasonNoModel": "承認モデルが設定されていないため、手動確認が必要です。",

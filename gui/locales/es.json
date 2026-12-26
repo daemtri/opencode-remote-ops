@@ -129,6 +129,8 @@
   "confirm.remoteKind": "Remota",
   "confirm.run": "Ejecutar",
   "confirm.deny": "Denegar",
+  "confirm.always": "Permitir siempre",
+  "confirm.reasonRemembered": "Aprobación recordada",
   "confirm.reasonTitle": "Motivo de la confirmación manual",
   "confirm.reasonHighRisk": "La aprobación automática marcó esta operación como de alto riesgo; se requiere confirmación manual.",
   "confirm.reasonNoModel": "No hay un modelo de aprobación configurado; se requiere confirmación manual.",

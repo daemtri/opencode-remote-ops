@@ -129,6 +129,8 @@
   "confirm.remoteKind": "Remote",
   "confirm.run": "Run",
   "confirm.deny": "Deny",
+  "confirm.always": "Always allow",
+  "confirm.reasonRemembered": "Remembered approval",
   "confirm.reasonTitle": "Reason for manual confirmation",
   "confirm.reasonHighRisk": "Auto-approval flagged this operation as high risk and requires manual confirmation.",
   "confirm.reasonNoModel": "No approval model is configured; manual confirmation is required.",
