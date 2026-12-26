@@ -4,6 +4,7 @@ import { createRemoteOps, rpcDefinition } from "../src/server.js";
 
 function createMockCtx() {
   const tools = new Map();
+  const skills = new Map();
   const rpc = {
     definition: null,
     handlers: null,
@@ -11,6 +12,7 @@ function createMockCtx() {
     disposed: 0,
   };
   let toolsDisposed = 0;
+  let skillsDisposed = 0;
   const ctx = {
     tool: {
       async transform(callback) {
@@ -23,6 +25,31 @@ function createMockCtx() {
         return {
           async dispose() {
             toolsDisposed++;
+          },
+        };
+      },
+    },
+    skill: {
+      async transform(callback) {
+        const editor = {
+          add(skill) {
+            skills.set(skill.id, skill);
+          },
+          get(id) {
+            return skills.get(id);
+          },
+          list() {
+            return [...skills.values()];
+          },
+          update() {},
+          remove(id) {
+            skills.delete(id);
+          },
+        };
+        callback(editor);
+        return {
+          async dispose() {
+            skillsDisposed++;
           },
         };
       },
@@ -45,7 +72,14 @@ function createMockCtx() {
       },
     },
   };
-  return { ctx, tools, rpc, getToolsDisposed: () => toolsDisposed };
+  return {
+    ctx,
+    tools,
+    skills,
+    rpc,
+    getToolsDisposed: () => toolsDisposed,
+    getSkillsDisposed: () => skillsDisposed,
+  };
 }
 
 function makeToolContext() {
@@ -278,6 +312,29 @@ test("remote_list_connections reports when no connections exist", async () => {
   const result = await pending;
   assert.match(result.content, /没有已保存的连接/);
   await cleanup();
+});
+
+test("setup registers the remote-ops skill and connection discovery guidance", async () => {
+  const { ctx, tools, skills, getSkillsDisposed } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const listDesc = tools.get("remote_list_connections").description;
+  assert.match(listDesc, /局域网/);
+  assert.match(listDesc, /不要先用本机/);
+  assert.match(listDesc, /connectionId/);
+  const addDesc = tools.get("remote_add_connection").description;
+  assert.match(addDesc, /添加前先调用 remote_list_connections/);
+  assert.doesNotMatch(addDesc, /添加前可先调用 remote_list_connections/);
+  const skill = skills.get("remote-ops");
+  assert.ok(skill);
+  assert.equal(skill.name, "Remote Ops");
+  assert.match(skill.description, /remote_list_connections/);
+  assert.match(skill.description, /局域网/);
+  assert.match(skill.content, /remote_list_connections/);
+  assert.match(skill.content, /remote_add_connection/);
+  assert.match(skill.content, /密钥|密码/);
+  assert.match(skill.path, /remote-ops/);
+  await cleanup();
+  assert.equal(getSkillsDisposed(), 1);
 });
 
 function addConnectionInput(overrides = {}) {

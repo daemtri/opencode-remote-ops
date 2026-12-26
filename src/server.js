@@ -26,6 +26,20 @@ const ADD_CONNECTION_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ADD_CONNECTION_SECRET_CHARS = 64 * 1024;
 const ADD_CONNECTION_KINDS = new Set(["ssh", "mysql", "postgres", "redis", "s3"]);
 const ADD_CONNECTION_APPROVAL_SCOPES = new Set(["inherit", "writes", "all"]);
+const REMOTE_OPS_SKILL_ID = "remote-ops";
+const REMOTE_OPS_SKILL_NAME = "Remote Ops";
+const REMOTE_OPS_SKILL_DESCRIPTION =
+  "当用户提到局域网/远程服务器、MySQL/PostgreSQL/Redis/S3、已保存连接或连接名称，或要求启动/重启/排查远程服务但未给出地址时使用：" +
+  "先调用 remote_list_connections 匹配已保存连接，再用 remote-ops 工具操作，不要先翻本机 ssh 配置、shell 历史或猜测地址。";
+const REMOTE_OPS_SKILL_CONTENT = `# Remote Ops 连接优先
+
+当用户要求操作远程服务器、MySQL / PostgreSQL / Redis / S3，或启动、重启、排查远端服务时：
+
+1. 先调用 \`remote_list_connections\`，按名称、标签、目标或协议匹配已保存连接，获取 \`connectionId\`。不要把"局域网服务器"或数据库当作本机环境去翻本机 SSH 配置、shell 历史或猜测地址。
+2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\`，Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
+3. 用户要求新增连接时调用 \`remote_add_connection\`：先调用 \`remote_list_connections\` 检查是否已有同名或可复用的连接；用户未直接给出的密码、私钥、口令或 S3 密钥等敏感字段必须省略，插件会弹出安全输入框（SSH 私钥会打开预填连接表单），不要在聊天里用 question 向用户索要密码；连接测试通过才会保存。
+4. 工具结果返回 \`connectionId\` 后可直接用于后续操作。
+`;
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
 const DEFAULT_SSH_TRANSFER_TIMEOUT_SEC = 300;
 const MAX_SSH_TIMEOUT_SEC = 3600;
@@ -1831,6 +1845,7 @@ export async function createRemoteOps(ctx, options = {}) {
   const OPERATION_RESULT_TTL_MS = 60 * 1000;
   let rpcRegistration = null;
   let toolRegistration = null;
+  let skillRegistration = null;
   let permissionHookRegistration = null;
   let permissionHookReady = false;
   let cleanedUp = false;
@@ -2475,12 +2490,29 @@ export async function createRemoteOps(ctx, options = {}) {
     }
   }
 
+  if (ctx.skill && typeof ctx.skill.transform === "function") {
+    try {
+      skillRegistration = await ctx.skill.transform((editor) => {
+        editor.add({
+          id: REMOTE_OPS_SKILL_ID,
+          name: REMOTE_OPS_SKILL_NAME,
+          description: REMOTE_OPS_SKILL_DESCRIPTION,
+          path: "skill://remote-ops/SKILL.md",
+          content: REMOTE_OPS_SKILL_CONTENT,
+        });
+      });
+    } catch {
+      skillRegistration = null;
+    }
+  }
+
   toolRegistration = await ctx.tool.transform((editor) => {
     editor.add({
       name: "remote_list_connections",
       description:
         "列出远程操作插件中已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（仅安全元数据，不含密码、私钥或 S3 密钥，包含连接标签）。" +
-        "执行远程操作前先调用它获取 connectionId；调用操作工具时若连接未连接会自动连接，无需用户手动点连接。",
+        "当用户提到局域网/远程服务器、数据库、Redis、S3、连接名称，或要求启动/重启/排查远程服务但未给出地址时，先调用本工具按名称/标签/目标匹配已保存连接并获取 connectionId，不要先用本机 ssh、历史记录或配置文件猜测。" +
+        "调用后续操作工具时连接未连接会自动连接，无需用户手动点连接。",
       input: {
         type: "object",
         properties: {},
@@ -2505,7 +2537,7 @@ export async function createRemoteOps(ctx, options = {}) {
       name: "remote_add_connection",
       description:
         "添加一个已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（只新增，不修改或删除；保存前会先测试连接，测试通过才会保存）。" +
-        "添加前可先调用 remote_list_connections 避免同类重名。" +
+        "添加前先调用 remote_list_connections 检查是否已有同名或可复用的连接。" +
         "密码、私钥、口令或 S3 密钥等敏感字段只有在用户已在本对话中直接给出时才填写（password、privateKey、passphrase、secretAccessKey、sessionToken）；" +
         "如果用户没有直接给出，请省略这些字段，不要用 question 在聊天里向用户索要密码——插件会弹出安全输入框让用户填写（SSH 私钥会打开预填的连接表单）。" +
         "连接测试失败时不会保存连接，并返回脱敏错误；成功后返回 connectionId，可直接用于后续工具。",
@@ -3237,12 +3269,20 @@ export async function createRemoteOps(ctx, options = {}) {
       // Ignore disposal errors.
     }
     try {
+      if (skillRegistration && typeof skillRegistration.dispose === "function") {
+        await skillRegistration.dispose();
+      }
+    } catch {
+      // Ignore disposal errors.
+    }
+    try {
       if (permissionHookRegistration && typeof permissionHookRegistration.dispose === "function") {
         await permissionHookRegistration.dispose();
       }
     } catch {
       // Ignore disposal errors.
     }
+    skillRegistration = null;
     permissionHookReady = false;
     permissionHookRegistration = null;
     jobProgress.clear();

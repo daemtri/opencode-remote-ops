@@ -10,7 +10,7 @@
 
 - **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持连接级审批范围（跟随全局设置，默认 / 仅写操作 / 所有操作；跟随全局时使用全局范围，否则取更严格的一项）、全局审批方式（人工 / 自动审批模型）、只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
-- **AI 工具集成**：提供添加连接（缺失凭据时安全弹窗收集、保存前必须测试通过）、SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 14 个工具。
+- **AI 工具集成**：提供添加连接（缺失凭据时安全弹窗收集、保存前必须测试通过）、SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 14 个工具；并注册简短的 `remote-ops` skill，提示 AI 在用户提到局域网/远程服务器、数据库或已保存连接时先调用 `remote_list_connections`。
 - **内置驱动**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 隧道使用 `ssh2` 库（不调用本机 `ssh`/`scp`）；不需要安装数据库客户端、Redis 客户端、AWS CLI 或 OpenSSH。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
 - **写操作确认**：写命令、写 SQL、Redis 写/敏感命令、S3 写入和删除默认弹出人工确认；只读连接直接拒绝写操作。

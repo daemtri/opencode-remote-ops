@@ -10,7 +10,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 
 - **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; per-connection approval scope (follow global setting by default / writes only / all operations), a global approval approver (human / automatic model) and scope (inherit uses global; otherwise the stricter scope applies), and read-only connections are supported.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
-- **AI tool integration**: 14 tools covering connection creation (secure credential prompt for missing secrets, saved only after a passing connection test), SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations.
+- **AI tool integration**: 14 tools covering connection creation (secure credential prompt for missing secrets, saved only after a passing connection test), SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations. Also registers a short `remote-ops` skill that tells AI to call `remote_list_connections` first when a LAN/remote server, database, or saved connection is mentioned.
 - **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
 - **Write confirmation**: write commands, write SQL, Redis write/sensitive commands, S3 writes, and S3 deletes require explicit confirmation. Read-only connections reject writes outright.
@@ -188,7 +188,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (325 tests, 20 files)
+test/                   unit tests and host simulation tests (326 tests, 20 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -201,7 +201,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add-connection credential prompts/form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `325/325` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add-connection credential prompts/form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `326/326` tests pass.
 
 ```bash
 node --check src/server.js
