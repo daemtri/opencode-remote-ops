@@ -1646,80 +1646,100 @@ module.exports = plugin.defineWindow((ctx) => {
     return rows;
   }
 
-  function buildConnectionsView(view, snap) {
+  function buildConnectionListNodes(view, snap, options) {
+    const scroll = !!(options && options.scroll);
     const conns = Array.isArray(snap.connections) ? snap.connections : [];
     const visible = filteredConnections(snap);
-    const body = [];
-    if (!snap.secretsAvailable) body.push(buildSecretsBanner(view, "manager-secrets-warning"));
-    if (snap.notice) body.push(buildNoticeBanner(view, snap.notice, "manager-notice"));
-
+    const nodes = [];
     if (!conns.length) {
-      body.push(
-        ui.col({ key: "conn-empty", w: "full", grow: 1, center: true, gap: 8, py: 24, px: 12 }, [
-          ui.icon("server", { size: 22, color: "icon-weaker" }),
-          ui.text(t("manager.emptyTitle"), {
-            size: 13,
-            weight: "semibold",
-            color: "text-strong",
-          }),
-          ui.text(t("manager.emptyHint"), {
-            size: 11,
-            color: "text-weak",
-            textAlign: "center",
-            wrap: true,
-            maxW: 340,
-          }),
-          ui.button({
-            key: "conn-empty-new",
-            text: t("common.newConnection"),
-            icon: "plus",
-            variant: "primary",
-            size: "small",
-            onPress: view.Handler(() => {
-              openConnectionForm(null);
+      nodes.push(
+        ui.col(
+          {
+            key: "conn-empty",
+            w: "full",
+            ...(scroll ? { grow: 1 } : {}),
+            center: true,
+            gap: 8,
+            py: scroll ? 24 : 20,
+            px: 12,
+          },
+          [
+            ui.icon("server", { size: 22, color: "icon-weaker" }),
+            ui.text(t("manager.emptyTitle"), {
+              size: 13,
+              weight: "semibold",
+              color: "text-strong",
             }),
-          }),
-        ])
-      );
-    } else {
-      body.push(buildConnectionsToolbar(view));
-      body.push(...buildConnectionsFilters(view, conns));
-      const hasFilters =
-        connFilter.kind !== "all" ||
-        connFilter.tags.size > 0 ||
-        String(ed.connSearch.Text() || "").trim().length > 0;
-      body.push(
-        ui.row(
-          { key: "conn-result-line", w: "full", gap: 8, align: "center" },
-          kids([
-            ui.text(
-              t("conn.filteredCount", { visible: visible.length, total: conns.length }),
-              {
-                key: "conn-result-count",
-                size: 11,
-                color: "text-weaker",
-                grow: 1,
-                minW: 0,
-                truncate: true,
-              }
-            ),
-            hasFilters
-              ? ui.button({
-                  key: "conn-clear-filters",
-                  text: t("common.clearFilters"),
-                  variant: "ghost",
-                  size: "small",
-                  onPress: view.Handler(() => {
-                    resetConnectionFilters();
-                  }),
-                })
-              : null,
-          ])
+            ui.text(t("manager.emptyHint"), {
+              size: 11,
+              color: "text-weak",
+              textAlign: "center",
+              wrap: true,
+              maxW: 340,
+            }),
+            ui.button({
+              key: "conn-empty-new",
+              text: t("common.newConnection"),
+              icon: "plus",
+              variant: "primary",
+              size: "small",
+              onPress: view.Handler(() => {
+                openConnectionForm(null);
+              }),
+            }),
+          ]
         )
       );
-      if (!visible.length) {
-        body.push(
-          ui.col({ key: "conn-empty-filter", w: "full", grow: 1, center: true, gap: 6, py: 22, px: 12 }, [
+      return nodes;
+    }
+    nodes.push(buildConnectionsToolbar(view));
+    nodes.push(...buildConnectionsFilters(view, conns));
+    const hasFilters =
+      connFilter.kind !== "all" ||
+      connFilter.tags.size > 0 ||
+      String(ed.connSearch.Text() || "").trim().length > 0;
+    nodes.push(
+      ui.row(
+        { key: "conn-result-line", w: "full", gap: 8, align: "center" },
+        kids([
+          ui.text(
+            t("conn.filteredCount", { visible: visible.length, total: conns.length }),
+            {
+              key: "conn-result-count",
+              size: 11,
+              color: "text-weaker",
+              grow: 1,
+              minW: 0,
+              truncate: true,
+            }
+          ),
+          hasFilters
+            ? ui.button({
+                key: "conn-clear-filters",
+                text: t("common.clearFilters"),
+                variant: "ghost",
+                size: "small",
+                onPress: view.Handler(() => {
+                  resetConnectionFilters();
+                }),
+              })
+            : null,
+        ])
+      )
+    );
+    if (!visible.length) {
+      nodes.push(
+        ui.col(
+          {
+            key: "conn-empty-filter",
+            w: "full",
+            ...(scroll ? { grow: 1 } : {}),
+            center: true,
+            gap: 6,
+            py: scroll ? 22 : 18,
+            px: 12,
+          },
+          [
             ui.icon("server", { size: 20, color: "icon-weaker" }),
             ui.text(t("conn.noMatchesTitle"), {
               size: 12,
@@ -1742,42 +1762,56 @@ module.exports = plugin.defineWindow((ctx) => {
                 resetConnectionFilters();
               }),
             }),
-          ])
-        );
-      } else {
-        const rows = ui.each(
-          visible,
-          "id",
-          (c) =>
-            [
-              live.Generation(),
-              c.id,
-              c.name,
-              c.readOnly ? "1" : "0",
-              c.target,
-              ...(Array.isArray(c.tags) ? c.tags : []),
-            ].join("|"),
-          (c) =>
-            ui.col(
-              {
-                key: c.id + "-card",
-                w: "full",
-                radius: 8,
-                border: "border-weak",
-                fill: "surface-1",
-                clip: true,
-              },
-              [buildConnectionRow(view, c)]
-            )
-        );
-        body.push(
-          ui.col(
-            { key: "conn-list", w: "full", grow: 1, minH: 0, gap: 6, scrollY: true, pb: 4 },
-            rows
-          )
-        );
-      }
+          ]
+        )
+      );
+      return nodes;
     }
+    const rows = ui.each(
+      visible,
+      "id",
+      (c) =>
+        [
+          live.Generation(),
+          c.id,
+          c.name,
+          c.readOnly ? "1" : "0",
+          c.target,
+          ...(Array.isArray(c.tags) ? c.tags : []),
+        ].join("|"),
+      (c) =>
+        ui.col(
+          {
+            key: c.id + "-card",
+            w: "full",
+            radius: 8,
+            border: "border-weak",
+            fill: "surface-1",
+            clip: true,
+          },
+          [buildConnectionRow(view, c)]
+        )
+    );
+    nodes.push(
+      ui.col(
+        {
+          key: "conn-list",
+          w: "full",
+          ...(scroll ? { grow: 1, minH: 0, scrollY: true, pb: 4 } : {}),
+          gap: 6,
+        },
+        rows
+      )
+    );
+    return nodes;
+  }
+
+  function buildConnectionsView(view, snap) {
+    const conns = Array.isArray(snap.connections) ? snap.connections : [];
+    const body = [];
+    if (!snap.secretsAvailable) body.push(buildSecretsBanner(view, "manager-secrets-warning"));
+    if (snap.notice) body.push(buildNoticeBanner(view, snap.notice, "manager-notice"));
+    body.push(...buildConnectionListNodes(view, snap, { scroll: true }));
 
     const footer = ui.frame(
       {
@@ -1858,15 +1892,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildSettingsPageApprovalSection(view, settings) {
-    const globalApprover = commands.normalizeApprovalApprover(
-      settings && settings.approvalApprover,
-      "human"
-    );
-    const globalScope = commands.normalizeApprovalScope(
-      settings && settings.approvalScope,
-      "writes"
-    );
-    const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
+    const approval = approvalSettingsState(settings);
     const rows = [
       ui.settingsRow(
         {
@@ -1876,80 +1902,34 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         ui.select({
           key: "remote-ops-approval-approver",
-          value: globalApprover,
+          value: approval.globalApprover,
           options: approvalApproverOptions(),
           onChange: view.Handler((ev) => {
-            send("updateSettings", {
-              approvalApprover: commands.normalizeApprovalApprover(
-                ev && ev.value,
-                globalApprover
-              ),
-            });
+            updateApprovalApprover(ev, approval.globalApprover);
           }),
         })
       ),
     ];
     let missingModel = false;
-    if (globalApprover === "auto") {
-      const allModels = availableApprovalModels().filter(
-        (m) => m && typeof m === "object" && m.providerId && m.modelId
-      );
-      const selectedValue = approvalModel
-        ? approvalModelOptionValue(approvalModel.providerId, approvalModel.modelId)
-        : "";
-      const modelOptions = [
-        { value: "", label: t("settings.approvalModelPlaceholder") },
-      ];
-      const seenValues = new Set([""]);
-      const addModelOption = (value, label) => {
-        if (!value || seenValues.has(value)) return;
-        seenValues.add(value);
-        modelOptions.push({ value, label });
-      };
-      if (approvalModel) {
-        const selectedEntry = allModels.find(
-          (m) =>
-            m.providerId === approvalModel.providerId &&
-            m.modelId === approvalModel.modelId
-        );
-        addModelOption(
-          selectedValue,
-          selectedEntry
-            ? commands.modelDisplayLabel(selectedEntry)
-            : t("settings.approvalModelUnavailable", {
-                model: approvalModel.providerId + "/" + approvalModel.modelId,
-              })
-        );
-      }
-      for (const m of allModels) {
-        addModelOption(
-          approvalModelOptionValue(m.providerId, m.modelId),
-          commands.modelDisplayLabel(m)
-        );
-      }
-      missingModel = !approvalModel;
+    if (approval.isAuto) {
+      const model = approval.modelState;
+      missingModel = model.missingModel;
       rows.push(
         ui.settingsRow(
           {
             key: "settings-page-model-row",
             id: "remote-ops-approval-model",
             title: t("settings.approvalModelTitle"),
-            description: allModels.length === 0 && !approvalModel
+            description: model.noModels
               ? t("settings.approvalModelEmpty")
               : t("settings.approvalPrivacyHint"),
           },
           ui.select({
             key: "remote-ops-approval-model",
-            value: selectedValue,
-            options: modelOptions,
+            value: model.selectedValue,
+            options: model.modelOptions,
             onChange: view.Handler((ev) => {
-              const value = ev && ev.value ? String(ev.value) : "";
-              if (!value) {
-                send("updateSettings", { approvalModel: null });
-                return;
-              }
-              const parsed = parseApprovalModelOption(value);
-              if (parsed) send("updateSettings", { approvalModel: parsed });
+              updateApprovalModelSelection(ev && ev.value);
             }),
           })
         )
@@ -1965,12 +1945,10 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         ui.select({
           key: "remote-ops-approval-scope",
-          value: globalScope,
+          value: approval.globalScope,
           options: globalApprovalScopeOptions(),
           onChange: view.Handler((ev) => {
-            send("updateSettings", {
-              approvalScope: commands.normalizeApprovalScope(ev && ev.value, globalScope),
-            });
+            updateApprovalScope(ev, approval.globalScope);
           }),
         })
       )
@@ -2000,10 +1978,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildSettingsPage(view, snap) {
     const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
-    const saveSummary = settings.saveOutputSummary === true;
-    const auditCount = Number(snap.auditCount) || 0;
-    const conns = Array.isArray(snap.connections) ? snap.connections : [];
-    const visible = filteredConnections(snap);
+    const audit = auditSettingsState(snap);
     const noticeBanners = [];
     if (!snap.secretsAvailable) noticeBanners.push(buildSecretsBanner(view, "settings-page-secrets-warning"));
     if (snap.notice) noticeBanners.push(buildNoticeBanner(view, snap.notice, "settings-page-notice"));
@@ -2018,9 +1993,9 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         ui.switch({
           key: "remote-ops-summary-switch",
-          checked: saveSummary,
+          checked: audit.saveSummary,
           onChange: view.Handler((ev) => {
-            send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+            updateSaveOutputSummary(ev);
           }),
         })
       ),
@@ -2029,7 +2004,7 @@ module.exports = plugin.defineWindow((ctx) => {
           key: "settings-page-export-row",
           id: "remote-ops-export-audit",
           title: t("settings.exportTitle"),
-          description: t("settings.exportHint", { count: auditCount }),
+          description: t("settings.exportHint", { count: audit.auditCount }),
         },
         ui.button({
           key: "remote-ops-export-audit",
@@ -2037,9 +2012,9 @@ module.exports = plugin.defineWindow((ctx) => {
           icon: "download",
           variant: "outline",
           size: "small",
-          disabled: !(auditCount > 0),
+          disabled: !audit.hasAudit,
           onPress: view.Handler(() => {
-            send("exportAudit", {});
+            requestExportAudit();
           }),
         })
       ),
@@ -2048,144 +2023,22 @@ module.exports = plugin.defineWindow((ctx) => {
           key: "settings-page-clear-row",
           id: "remote-ops-clear-audit",
           title: t("settings.clearTitle"),
-          description: t("settings.clearHint", { count: auditCount }),
+          description: t("settings.clearHint", { count: audit.auditCount }),
         },
         ui.button({
           key: "remote-ops-clear-audit",
           text: t("common.clear"),
           variant: "danger",
           size: "small",
-          disabled: !(auditCount > 0),
+          disabled: !audit.hasAudit,
           onPress: view.Handler(() => {
-            confirmClearAudit();
+            requestClearAudit();
           }),
         })
       ),
     ];
 
-    const connBody = [];
-    if (!conns.length) {
-      connBody.push(
-        ui.col({ key: "settings-page-conn-empty", w: "full", center: true, gap: 8, py: 20, px: 12 }, [
-          ui.icon("server", { size: 22, color: "icon-weaker" }),
-          ui.text(t("manager.emptyTitle"), {
-            size: 13,
-            weight: "semibold",
-            color: "text-strong",
-          }),
-          ui.text(t("manager.emptyHint"), {
-            size: 11,
-            color: "text-weak",
-            textAlign: "center",
-            wrap: true,
-            maxW: 340,
-          }),
-          ui.button({
-            key: "conn-empty-new",
-            text: t("common.newConnection"),
-            icon: "plus",
-            variant: "primary",
-            size: "small",
-            onPress: view.Handler(() => {
-              openConnectionForm(null);
-            }),
-          }),
-        ])
-      );
-    } else {
-      connBody.push(buildConnectionsToolbar(view));
-      connBody.push(...buildConnectionsFilters(view, conns));
-      const hasFilters =
-        connFilter.kind !== "all" ||
-        connFilter.tags.size > 0 ||
-        String(ed.connSearch.Text() || "").trim().length > 0;
-      connBody.push(
-        ui.row(
-          { key: "conn-result-line", w: "full", gap: 8, align: "center" },
-          kids([
-            ui.text(
-              t("conn.filteredCount", { visible: visible.length, total: conns.length }),
-              {
-                key: "conn-result-count",
-                size: 11,
-                color: "text-weaker",
-                grow: 1,
-                minW: 0,
-                truncate: true,
-              }
-            ),
-            hasFilters
-              ? ui.button({
-                  key: "conn-clear-filters",
-                  text: t("common.clearFilters"),
-                  variant: "ghost",
-                  size: "small",
-                  onPress: view.Handler(() => {
-                    resetConnectionFilters();
-                  }),
-                })
-              : null,
-          ])
-        )
-      );
-      if (!visible.length) {
-        connBody.push(
-          ui.col({ key: "conn-empty-filter", w: "full", center: true, gap: 6, py: 18, px: 12 }, [
-            ui.icon("server", { size: 20, color: "icon-weaker" }),
-            ui.text(t("conn.noMatchesTitle"), {
-              size: 12,
-              weight: "semibold",
-              color: "text-strong",
-            }),
-            ui.text(t("conn.noMatchesHint"), {
-              size: 11,
-              color: "text-weak",
-              textAlign: "center",
-              wrap: true,
-              maxW: 300,
-            }),
-            ui.button({
-              key: "conn-reset-filters",
-              text: t("common.clearFilters"),
-              variant: "outline",
-              size: "small",
-              onPress: view.Handler(() => {
-                resetConnectionFilters();
-              }),
-            }),
-          ])
-        );
-      } else {
-        const rows = ui.each(
-          visible,
-          "id",
-          (c) =>
-            [
-              live.Generation(),
-              c.id,
-              c.name,
-              c.readOnly ? "1" : "0",
-              c.target,
-              ...(Array.isArray(c.tags) ? c.tags : []),
-            ].join("|"),
-          (c) =>
-            ui.col(
-              {
-                key: c.id + "-card",
-                w: "full",
-                radius: 8,
-                border: "border-weak",
-                fill: "surface-1",
-                clip: true,
-              },
-              [buildConnectionRow(view, c)]
-            )
-        );
-        connBody.push(
-          ui.col({ key: "conn-list", w: "full", gap: 6 }, rows)
-        );
-      }
-    }
+    const connBody = buildConnectionListNodes(view, snap, { scroll: false });
 
     return ui.col(
       { key: "remote-ops-settings-page", w: "full", gap: 16, pb: 24 },
@@ -2245,24 +2098,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return null;
   }
 
-  function openSettingsDialog(fromManager) {
-    settingsOpenedFromManager = fromManager === true;
-    Dialog.Open(SETTINGS_DIALOG_ID);
-  }
-
-  function closeSettingsDialog() {
-    const backToManager = settingsOpenedFromManager;
-    settingsOpenedFromManager = false;
-    rev.Fire();
-    try {
-      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
-      else Dialog.Close();
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  function buildApprovalSettingsSection(view, settings) {
+  function approvalSettingsState(settings) {
     const globalApprover = commands.normalizeApprovalApprover(
       settings && settings.approvalApprover,
       "human"
@@ -2272,64 +2108,9 @@ module.exports = plugin.defineWindow((ctx) => {
       "writes"
     );
     const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
-    const whoRows = [
-      ui.col({ key: "settings-approval-approver-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.approvalApproverTitle"), {
-          key: "settings-approval-approver-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-approval-approver",
-          w: "full",
-          value: globalApprover,
-          options: approvalApproverOptions(),
-          onChange: view.Handler((ev) => {
-            send("updateSettings", {
-              approvalApprover: commands.normalizeApprovalApprover(
-                ev && ev.value,
-                globalApprover
-              ),
-            });
-          }),
-        }),
-      ]),
-    ];
-    const scopeRows = [
-      ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.approvalScopeTitle"), {
-          key: "settings-approval-scope-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-approval-scope",
-          w: "full",
-          value: globalScope,
-          options: globalApprovalScopeOptions(),
-          onChange: view.Handler((ev) => {
-            send("updateSettings", {
-              approvalScope: commands.normalizeApprovalScope(ev && ev.value, globalScope),
-            });
-          }),
-        }),
-      ]),
-      ui.text(t("settings.approvalModeHint"), {
-        key: "settings-approval-mode-hint",
-        size: 10,
-        color: "text-weaker",
-        wrap: true,
-      }),
-    ];
-    const rows = [
-      ui.text(t("settings.approvalTitle"), {
-        key: "settings-approval-title",
-        size: 12,
-        weight: "semibold",
-        color: "text-strong",
-      }),
-    ];
-    if (globalApprover === "auto") {
+    const isAuto = globalApprover === "auto";
+    let modelState = null;
+    if (isAuto) {
       const allModels = availableApprovalModels().filter(
         (m) => m && typeof m === "object" && m.providerId && m.modelId
       );
@@ -2366,7 +2147,132 @@ module.exports = plugin.defineWindow((ctx) => {
           commands.modelDisplayLabel(m)
         );
       }
-      const noModels = allModels.length === 0 && !approvalModel;
+      modelState = {
+        allModels,
+        selectedValue,
+        modelOptions,
+        noModels: allModels.length === 0 && !approvalModel,
+        missingModel: !approvalModel,
+      };
+    }
+    return { globalApprover, globalScope, approvalModel, isAuto, modelState };
+  }
+
+  function updateApprovalApprover(ev, fallback) {
+    send("updateSettings", {
+      approvalApprover: commands.normalizeApprovalApprover(ev && ev.value, fallback),
+    });
+  }
+
+  function updateApprovalScope(ev, fallback) {
+    send("updateSettings", {
+      approvalScope: commands.normalizeApprovalScope(ev && ev.value, fallback),
+    });
+  }
+
+  function updateApprovalModelSelection(value) {
+    const text = value ? String(value) : "";
+    if (!text) {
+      send("updateSettings", { approvalModel: null });
+      return;
+    }
+    const parsed = parseApprovalModelOption(text);
+    if (parsed) send("updateSettings", { approvalModel: parsed });
+  }
+
+  function auditSettingsState(snap) {
+    const settings = snap && snap.settings && typeof snap.settings === "object" ? snap.settings : {};
+    const auditCount = Number(snap && snap.auditCount) || 0;
+    return {
+      saveSummary: settings.saveOutputSummary === true,
+      auditCount,
+      hasAudit: auditCount > 0,
+    };
+  }
+
+  function updateSaveOutputSummary(ev) {
+    send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+  }
+
+  function requestExportAudit() {
+    send("exportAudit", {});
+  }
+
+  function requestClearAudit() {
+    confirmClearAudit();
+  }
+
+  function openSettingsDialog(fromManager) {
+    settingsOpenedFromManager = fromManager === true;
+    Dialog.Open(SETTINGS_DIALOG_ID);
+  }
+
+  function closeSettingsDialog() {
+    const backToManager = settingsOpenedFromManager;
+    settingsOpenedFromManager = false;
+    rev.Fire();
+    try {
+      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
+      else Dialog.Close();
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function buildApprovalSettingsSection(view, settings) {
+    const approval = approvalSettingsState(settings);
+    const whoRows = [
+      ui.col({ key: "settings-approval-approver-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.approvalApproverTitle"), {
+          key: "settings-approval-approver-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-approval-approver",
+          w: "full",
+          value: approval.globalApprover,
+          options: approvalApproverOptions(),
+          onChange: view.Handler((ev) => {
+            updateApprovalApprover(ev, approval.globalApprover);
+          }),
+        }),
+      ]),
+    ];
+    const scopeRows = [
+      ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.approvalScopeTitle"), {
+          key: "settings-approval-scope-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-approval-scope",
+          w: "full",
+          value: approval.globalScope,
+          options: globalApprovalScopeOptions(),
+          onChange: view.Handler((ev) => {
+            updateApprovalScope(ev, approval.globalScope);
+          }),
+        }),
+      ]),
+      ui.text(t("settings.approvalModeHint"), {
+        key: "settings-approval-mode-hint",
+        size: 10,
+        color: "text-weaker",
+        wrap: true,
+      }),
+    ];
+    const rows = [
+      ui.text(t("settings.approvalTitle"), {
+        key: "settings-approval-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+    ];
+    if (approval.isAuto) {
+      const model = approval.modelState;
       whoRows.push(
         ui.col({ key: "settings-approval-model-col", w: "full", gap: 6 }, kids([
           ui.text(t("settings.approvalModelTitle"), {
@@ -2377,19 +2283,13 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.select({
             key: "remote-ops-approval-model",
             w: "full",
-            value: selectedValue,
-            options: modelOptions,
+            value: model.selectedValue,
+            options: model.modelOptions,
             onChange: view.Handler((ev) => {
-              const value = ev && ev.value ? String(ev.value) : "";
-              if (!value) {
-                send("updateSettings", { approvalModel: null });
-                return;
-              }
-              const parsed = parseApprovalModelOption(value);
-              if (parsed) send("updateSettings", { approvalModel: parsed });
+              updateApprovalModelSelection(ev && ev.value);
             }),
           }),
-          noModels
+          model.noModels
             ? ui.text(t("settings.approvalModelEmpty"), {
                 key: "remote-ops-approval-model-empty-all",
                 size: 10,
@@ -2399,7 +2299,7 @@ module.exports = plugin.defineWindow((ctx) => {
             : null,
         ]))
       );
-      if (!approvalModel) {
+      if (model.missingModel) {
         whoRows.push(
           ui.text(t("settings.approvalModelRequired"), {
             key: "settings-approval-model-warning",
@@ -2427,8 +2327,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildSettingsDialog(view) {
     const snap = apiNow() || { settings: {}, auditCount: 0 };
     const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
-    const saveSummary = settings.saveOutputSummary === true;
-    const auditCount = Number(snap.auditCount) || 0;
+    const audit = auditSettingsState(snap);
     return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
       buildDialogHeader(view, "settings", t("settings.title"), "", () => {
         closeSettingsDialog();
@@ -2449,9 +2348,9 @@ module.exports = plugin.defineWindow((ctx) => {
             ]),
             ui.switch({
               key: "remote-ops-summary-switch",
-              checked: saveSummary,
+              checked: audit.saveSummary,
               onChange: view.Handler((ev) => {
-                send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+                updateSaveOutputSummary(ev);
               }),
             }),
           ]),
@@ -2459,7 +2358,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.row({ key: "settings-export-row", w: "full", gap: 12, align: "center" }, [
             ui.col({ key: "settings-export-text", grow: 1, minW: 0, gap: 2 }, [
               ui.text(t("settings.exportTitle"), { size: 12, weight: "medium", color: "text-base" }),
-              ui.text(t("settings.exportHint", { count: auditCount }), {
+              ui.text(t("settings.exportHint", { count: audit.auditCount }), {
                 size: 11,
                 color: "text-weaker",
                 wrap: true,
@@ -2471,9 +2370,9 @@ module.exports = plugin.defineWindow((ctx) => {
               icon: "download",
               variant: "outline",
               size: "small",
-              disabled: !(auditCount > 0),
+              disabled: !audit.hasAudit,
               onPress: view.Handler(() => {
-                send("exportAudit", {});
+                requestExportAudit();
               }),
             }),
           ]),
@@ -2481,7 +2380,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
             ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
               ui.text(t("settings.clearTitle"), { size: 12, weight: "medium", color: "text-base" }),
-              ui.text(t("settings.clearHint", { count: auditCount }), {
+              ui.text(t("settings.clearHint", { count: audit.auditCount }), {
                 size: 11,
                 color: "text-weaker",
                 wrap: true,
@@ -2492,9 +2391,9 @@ module.exports = plugin.defineWindow((ctx) => {
               text: t("common.clear"),
               variant: "danger",
               size: "small",
-              disabled: !(auditCount > 0),
+              disabled: !audit.hasAudit,
               onPress: view.Handler(() => {
-                confirmClearAudit();
+                requestClearAudit();
               }),
             }),
           ]),
