@@ -125,6 +125,48 @@ function normalizeApprovalExtraPrompt(value) {
   return value.trim().slice(0, MAX_APPROVAL_EXTRA_PROMPT_CHARS);
 }
 
+const MAX_APPROVAL_SCOPE_CONNECTION_CHARS = 128;
+const MAX_APPROVAL_SCOPE_TOOL_CHARS = 64;
+const MAX_REMEMBERED_APPROVALS = 200;
+
+function approvalScopeKey(connectionId, tool, write) {
+  if (typeof write !== "boolean") return "";
+  const rawConnection = String(connectionId ?? "");
+  const rawTool = String(tool ?? "");
+  if (/[|\x00-\x1f\x7f]/.test(rawConnection)) return "";
+  if (/[|\x00-\x1f\x7f]/.test(rawTool)) return "";
+  const connection = rawConnection.trim();
+  const toolName = rawTool.trim();
+  if (!connection || connection.length > MAX_APPROVAL_SCOPE_CONNECTION_CHARS) return "";
+  if (!toolName || toolName.length > MAX_APPROVAL_SCOPE_TOOL_CHARS) return "";
+  return `${connection}|${toolName}|${write ? "write" : "read"}`;
+}
+
+function normalizeRememberedApprovals(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const key = approvalScopeKey(raw.connectionId, raw.tool, raw.write);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const createdAt =
+      typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) && raw.createdAt > 0
+        ? raw.createdAt
+        : 0;
+    out.push({
+      key,
+      connectionId: String(raw.connectionId ?? "").trim(),
+      tool: String(raw.tool ?? "").trim(),
+      write: raw.write,
+      createdAt,
+    });
+    if (out.length >= MAX_REMEMBERED_APPROVALS) break;
+  }
+  return out;
+}
+
 function modelDisplayLabel(model) {
   if (!model || typeof model !== "object") return "";
   const provider = String(model.providerName || model.providerId || "").trim();
@@ -741,6 +783,8 @@ module.exports = {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  approvalScopeKey,
+  normalizeRememberedApprovals,
   OPERATION_LIMIT_OPTIONS,
   AUDIT_LIMIT_OPTIONS,
   DEFAULT_OPERATION_LIMIT_PER_SESSION,

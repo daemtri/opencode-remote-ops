@@ -16,6 +16,8 @@ const {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  approvalScopeKey,
+  normalizeRememberedApprovals,
   OPERATION_LIMIT_OPTIONS,
   AUDIT_LIMIT_OPTIONS,
   normalizeOperationLimitPerSession,
@@ -861,4 +863,43 @@ test("scp upload/download args reuse SSH auth options and validate transfer path
   assert.match(validateRemotePath("   "), /必填/);
   assert.throws(() => buildScpUploadArgs(sshConn, "", "/x", keyOpts), /必填/);
   assert.throws(() => buildScpDownloadArgs(sshConn, "/x", "bad\nlocal", keyOpts), /控制字符/);
+});
+
+test("approvalScopeKey builds connection-tool-mode keys and rejects invalid input", () => {
+  assert.equal(approvalScopeKey("c1", "ssh_exec", true), "c1|ssh_exec|write");
+  assert.equal(approvalScopeKey(" c1 ", " ssh_exec ", false), "c1|ssh_exec|read");
+  assert.equal(approvalScopeKey("", "ssh_exec", true), "");
+  assert.equal(approvalScopeKey("c1", "", true), "");
+  assert.equal(approvalScopeKey("a|b", "ssh_exec", true), "");
+  assert.equal(approvalScopeKey("c1", "ssh_exec", "yes"), "");
+  assert.equal(approvalScopeKey("c\n1", "ssh_exec", true), "");
+  assert.equal(approvalScopeKey("c".repeat(129), "ssh_exec", true), "");
+  assert.equal(approvalScopeKey("c1", "t".repeat(65), true), "");
+});
+
+test("normalizeRememberedApprovals validates, dedupes, and caps entries", () => {
+  assert.deepEqual(normalizeRememberedApprovals("bad"), []);
+  const out = normalizeRememberedApprovals([
+    { key: "stale", connectionId: " c1 ", tool: "ssh_exec", write: true, createdAt: 50 },
+    { connectionId: "c1", tool: "ssh_exec", write: true, createdAt: 99 },
+    { connectionId: "c1", tool: "ssh_exec", write: "yes", createdAt: 10 },
+    { connectionId: "c1", tool: "db_query", write: false, createdAt: -1 },
+    { connectionId: "c1", tool: "s3_delete" },
+    { connectionId: "bad|id", tool: "ssh_exec", write: true },
+    null,
+  ]);
+  assert.deepEqual(out, [
+    { key: "c1|ssh_exec|write", connectionId: "c1", tool: "ssh_exec", write: true, createdAt: 50 },
+    { key: "c1|db_query|read", connectionId: "c1", tool: "db_query", write: false, createdAt: 0 },
+  ]);
+  const many = Array.from({ length: 205 }, (_, i) => ({
+    connectionId: "c" + i,
+    tool: "ssh_exec",
+    write: true,
+    createdAt: i + 1,
+  }));
+  const capped = normalizeRememberedApprovals(many);
+  assert.equal(capped.length, 200);
+  assert.equal(capped[0].key, "c0|ssh_exec|write");
+  assert.equal(capped[199].key, "c199|ssh_exec|write");
 });
