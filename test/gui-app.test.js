@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
-import { createI18nMock } from "../test-support/i18n.js";
+import { catalogs, createI18nMock } from "../test-support/i18n.js";
 
 const require = createRequire(import.meta.url);
 
@@ -1617,6 +1617,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.metadata.connectionId, conn.id);
     assert.equal(permissionCall.metadata.connectionName, conn.name);
     assert.equal(permissionCall.metadata.write, true);
+    assert.equal(permissionCall.metadata.reason, "远程操作需要人工确认");
     assert.deepEqual(permissionCall.metadata.input, {
       command: "touch /tmp/host-allow",
       connection: conn.name + " (" + conn.id + ")",
@@ -4436,7 +4437,7 @@ test("S3 read passes binary/truncated resultText with capped output and presign 
     assert.equal(readOp.summary, "s3 read bin/data.bin");
     assert.ok(readOp.output.length < longText.length);
     assert.ok(readOp.output.length <= 65536 + 30);
-    assert.ok(readOp.output.endsWith("(output truncated)"));
+    assert.ok(readOp.output.endsWith(catalogs.zh["op.outputTruncated"]));
     const readAudit = host.storeValues.audit.find((e) => e.id === "job-s3-read");
     assert.equal(readAudit.tool, "s3_read");
     assert.equal(readAudit.status, "ok");
@@ -4900,7 +4901,7 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-upload"));
     const uploadConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-upload");
-    assert.match(uploadConfirm.summary, /ssh upload \/ws\/upload\.txt -> \/srv\/upload\.txt/);
+    assert.match(uploadConfirm.summary, /ssh 上传 \/ws\/upload\.txt -> \/srv\/upload\.txt/);
     assert.equal(transferCalls().length, 0);
     host.latest.request("confirm", { jobId: "job-upload", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-upload"));
@@ -4923,7 +4924,7 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     const uploadOp = host.latest.operations.find((op) => op.id === "job-upload");
     assert.equal(uploadOp.write, true);
     assert.equal(uploadOp.readOnly, false);
-    assert.match(uploadOp.summary, /ssh upload/);
+    assert.match(uploadOp.summary, /ssh 上传/);
 
     // Download is allowed on a read-only connection but still requires confirmation.
     host.latest.request("saveConnection", {
@@ -4949,7 +4950,7 @@ test("SSH file upload and download resolve workspace paths, confirm, enforce rea
     );
     await waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === "job-download"));
     const downloadConfirm = host.latest.pendingConfirms.find((p) => p.jobId === "job-download");
-    assert.match(downloadConfirm.summary, /ssh download \/srv\/report\.txt -> \/ws\/report\.txt/);
+    assert.match(downloadConfirm.summary, /ssh 下载 \/srv\/report\.txt -> \/ws\/report\.txt/);
     host.latest.request("confirm", { jobId: "job-download", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-download"));
     const downloadFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-download");
@@ -5443,7 +5444,7 @@ test("add_connection saves after a passing probe when the password is supplied d
     assert.equal(op.sessionId, "s1");
     assert.equal(op.write, true);
     assert.equal(op.readOnly, false);
-    assert.match(op.summary, /add mysql connection "prompt-db"/);
+    assert.match(op.summary, /添加 mysql 连接「prompt-db」/);
     assert.equal(op.command.includes("pw-direct"), false);
     assert.equal(op.output.includes("pw-direct"), false);
     const audit = host.storeValues.audit.find((e) => e.id === "job-add-direct");
@@ -6127,7 +6128,7 @@ test("update_connection changes non-secret fields without prompting and reuses s
       host.latest.operations.some((op) => op.id === "job-upd-host" && op.status === "ok")
     );
     const op = host.latest.operations.find((o) => o.id === "job-upd-host");
-    assert.match(op.summary, /^update mysql connection "app-db-renamed"/);
+    assert.match(op.summary, /^更新 mysql 连接「app-db-renamed」/);
     assert.equal(op.tool, "update_connection");
     assert.equal(op.write, true);
     const audit = host.storeValues.audit.find((e) => e.id === "job-upd-host");

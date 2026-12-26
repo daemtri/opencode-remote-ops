@@ -2685,8 +2685,8 @@ export async function createRemoteOps(ctx, options = {}) {
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata : {};
         const reason = typeof metadata.reason === "string" ? metadata.reason.trim() : "";
         event.effect = "ask";
-        if (!event.message) {
-          event.message = reason ? reason.slice(0, 500) : "远程操作需要人工确认";
+        if (!event.message && reason) {
+          event.message = reason.slice(0, 500);
         }
       });
       permissionHookReady = true;

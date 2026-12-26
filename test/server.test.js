@@ -739,6 +739,10 @@ test("permissionAssert delegates to host permission dialog and supports async op
   hooks[0].callback(evaluateEvent);
   assert.equal(evaluateEvent.effect, "ask");
   assert.equal(evaluateEvent.message, "高风险操作");
+  const noReasonEvent = { action: "remote_ops", effect: "allow", metadata: {} };
+  hooks[0].callback(noReasonEvent);
+  assert.equal(noReasonEvent.effect, "ask");
+  assert.equal(noReasonEvent.message, undefined);
   const otherEvent = { action: "read", effect: "allow" };
   hooks[0].callback(otherEvent);
   assert.equal(otherEvent.effect, "allow");

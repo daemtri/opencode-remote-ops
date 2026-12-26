@@ -653,12 +653,18 @@ function validateConnectionInput(input, existing = null, options = {}) {
     if (endpointError) errors.push(endpointError);
 
     const regionRaw = String(form.s3Region ?? "").trim();
-    const regionError = validateToken(regionRaw || "us-east-1", "Region");
+    const regionError = validateToken(
+      regionRaw || "us-east-1",
+      msg("fields.region", "区域")
+    );
     if (regionError) errors.push(regionError);
 
-    const bucketError = validateToken(form.s3Bucket, "Bucket");
+    const bucketError = validateToken(form.s3Bucket, msg("fields.bucket", "存储桶"));
     if (bucketError) errors.push(bucketError);
-    const accessKeyError = validateToken(form.s3AccessKeyId, "Access Key ID");
+    const accessKeyError = validateToken(
+      form.s3AccessKeyId,
+      msg("fields.accessKeyId", "访问密钥 ID")
+    );
     if (accessKeyError) errors.push(accessKeyError);
 
     const secret = String(form.s3SecretAccessKey ?? "");

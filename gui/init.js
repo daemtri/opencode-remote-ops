@@ -1324,7 +1324,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const savedS3 = editing && editing.kind === "s3";
       body.push(
         ui.col({ key: "form-s3endpoint-col", w: "full", gap: 4 }, [
-          formLabel("Endpoint"),
+          formLabel(t("form.s3Endpoint")),
           ui.field({
             key: "form-s3endpoint",
             editor: ed.s3Endpoint,
@@ -1338,7 +1338,7 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         ui.row({ key: "form-s3-location", w: "full", gap: 8, align: "end" }, [
           ui.col({ key: "form-s3region-col", w: 160, gap: 4 }, [
-            formLabel("Region"),
+            formLabel(t("form.s3Region")),
             ui.field({
               key: "form-s3region",
               editor: ed.s3Region,
@@ -1349,7 +1349,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ]),
           ui.col({ key: "form-s3bucket-col", grow: 1, minW: 0, gap: 4 }, [
-            formLabel("Bucket"),
+            formLabel(t("form.s3Bucket")),
             ui.field({
               key: "form-s3bucket",
               editor: ed.s3Bucket,
@@ -1363,7 +1363,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
       body.push(
         ui.col({ key: "form-s3accesskeyid-col", w: "full", gap: 4 }, [
-          formLabel("Access Key ID"),
+          formLabel(t("form.s3AccessKeyId")),
           ui.field({
             key: "form-s3accesskeyid",
             editor: ed.s3AccessKeyId,
@@ -1376,7 +1376,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
       body.push(
         ui.col({ key: "form-s3secretaccesskey-col", w: "full", gap: 4 }, [
-          formLabel("Secret Access Key"),
+          formLabel(t("form.s3SecretAccessKey")),
           ui.field({
             key: "form-s3secretaccesskey",
             editor: ed.s3SecretAccessKey,
@@ -1391,7 +1391,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
       body.push(
         ui.col({ key: "form-s3sessiontoken-col", w: "full", gap: 4 }, [
-          formLabel("Session Token"),
+          formLabel(t("form.s3SessionToken")),
           ui.field({
             key: "form-s3sessiontoken",
             editor: ed.s3SessionToken,
@@ -1417,7 +1417,11 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           }),
           ui.col({ key: "form-s3virtualhostedstyle-text", gap: 1, grow: 1, minW: 0 }, [
-            ui.text("Virtual Hosted Style", { size: 12, weight: "medium", color: "text-base" }),
+            ui.text(t("form.s3VirtualHostedStyle"), {
+              size: 12,
+              weight: "medium",
+              color: "text-base",
+            }),
             ui.text(t("form.vhsHint"), { size: 11, color: "text-weaker", wrap: true }),
           ]),
         ])
@@ -3600,7 +3604,7 @@ module.exports = plugin.defineWindow((ctx) => {
     meta.push(ui.spacer({ key: op.id + "-spacer" }));
     if (op.exitCode !== undefined && op.exitCode !== null) {
       meta.push(
-        ui.text("exit " + op.exitCode, {
+        ui.text(t("op.exitCode", { code: op.exitCode }), {
           key: op.id + "-exit",
           size: 10,
           color: "text-weaker",

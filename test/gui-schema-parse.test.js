@@ -10,7 +10,7 @@ test("gui buildSchemaSql matches the server implementation", () => {
       assert.equal(guiSchema.buildSchemaSql(kind, table), serverBuildSchemaSql(kind, table));
     }
   }
-  assert.throws(() => guiSchema.buildSchemaSql("oracle"), /Unsupported/);
+  assert.throws(() => guiSchema.buildSchemaSql("oracle"), /不支持的数据库类型：oracle/);
 });
 
 test("gui formatDbRows renders tab-separated operation output", () => {

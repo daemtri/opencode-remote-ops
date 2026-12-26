@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
-import { createI18nMock } from "../test-support/i18n.js";
+import { catalogs, createI18nMock } from "../test-support/i18n.js";
 
 const require = createRequire(import.meta.url);
 
@@ -1399,6 +1399,7 @@ test("panel streams operations: expand, filter, only-write, clear and reset", as
     tree = host.panel.render(view, panelProps);
     assert.ok(findByText(tree, "错误：boom-error"));
     assert.ok(findByText(tree, "bad-output"));
+    assert.ok(findByText(tree, "退出码 1"));
 
     // only-write filter
     findByKey(tree, "ops-only-write").props.onChange({ checked: true });
@@ -2107,17 +2108,25 @@ test("S3 connection form exposes S3 fields, validates and saves without legacy c
     );
     kindSelect.props.onChange({ value: "s3" });
     dialogTree = dialog.render(view, {});
-    for (const label of [
-      "Endpoint",
-      "Region",
-      "Bucket",
-      "Access Key ID",
-      "Secret Access Key",
-      "Session Token",
-      "Virtual Hosted Style",
+    for (const key of [
+      "form.s3Endpoint",
+      "form.s3Region",
+      "form.s3Bucket",
+      "form.s3AccessKeyId",
+      "form.s3SecretAccessKey",
+      "form.s3SessionToken",
+      "form.s3VirtualHostedStyle",
     ]) {
-      assert.ok(findByText(dialogTree, label), label);
+      assert.ok(findByText(dialogTree, catalogs.zh[key]), key);
     }
+    assert.equal(findByText(dialogTree, "Region"), null);
+    assert.equal(findByText(dialogTree, "Bucket"), null);
+    host.setLocale("ja");
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, catalogs.ja["form.s3Region"]));
+    assert.ok(findByText(dialogTree, catalogs.ja["form.s3Bucket"]));
+    host.setLocale("zh");
+    dialogTree = dialog.render(view, {});
     for (const text of ["SSH 隧道", "端口", "数据库驱动", "内置驱动", "执行引擎", "系统客户端"]) {
       assert.equal(findByText(dialogTree, text), null, text);
     }
@@ -2878,7 +2887,7 @@ test("new connection form follows the selected protocol filter", async () => {
     const dialog = formDialog(host);
     let dialogTree = dialog.render(view, {});
     assert.equal(findByKey(dialogTree, "form-kind").props.value, "s3");
-    assert.ok(findByText(dialogTree, "Bucket"));
+    assert.ok(findByText(dialogTree, catalogs.zh["form.s3Bucket"]));
     findByKey(dialogTree, "form-cancel").props.onPress({ kind: "press" });
     tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-s3").props.variant, "contrast");

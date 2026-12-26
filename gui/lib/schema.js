@@ -51,7 +51,9 @@ function buildSchemaSql(kind, table) {
     );
   }
 
-  throw new Error(`Unsupported database kind: ${String(kind)}`);
+  throw new Error(
+    msg("errors.unsupportedDbKind", "不支持的数据库类型：{{kind}}", { kind: String(kind) })
+  );
 }
 
 module.exports = { buildSchemaSql };

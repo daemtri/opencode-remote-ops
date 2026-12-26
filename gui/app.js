@@ -248,7 +248,7 @@ module.exports = plugin.defineApp((ctx) => {
   function capSnapshotOutput(text) {
     const value = String(text || "");
     if (value.length <= MAX_SNAPSHOT_OUTPUT_CHARS) return value;
-    return value.slice(0, MAX_SNAPSHOT_OUTPUT_CHARS) + "\n… (output truncated)";
+    return value.slice(0, MAX_SNAPSHOT_OUTPUT_CHARS) + "\n" + t("op.outputTruncated");
   }
 
   function readConnections() {
@@ -1716,20 +1716,34 @@ module.exports = plugin.defineApp((ctx) => {
       const kindText = collapse(p.kind, 20);
       const nameText = collapse(p.name, 60);
       const targetText = collapse(addConnectionTarget(p), 180);
-      return `add ${kindText} connection "${nameText}"${targetText ? " " + targetText : ""}`;
+      return t("summary.addConnection", {
+        kind: kindText,
+        name: nameText,
+        target: targetText ? " " + targetText : "",
+      });
     }
     if (action === "update_connection") {
       const kindText = collapse(p.kind, 20);
       const nameText = collapse(p.name, 60);
       const targetText = collapse(addConnectionTarget(p), 180);
-      return `update ${kindText} connection "${nameText}"${targetText ? " " + targetText : ""}`;
+      return t("summary.updateConnection", {
+        kind: kindText,
+        name: nameText,
+        target: targetText ? " " + targetText : "",
+      });
     }
     if (action === "ssh_exec") return "ssh: " + collapse(p.command, 180);
     if (action === "ssh_upload") {
-      return "ssh upload " + collapse(p.localPath, 180) + " -> " + collapse(p.remotePath, 180);
+      return t("summary.sshUpload", {
+        localPath: collapse(p.localPath, 180),
+        remotePath: collapse(p.remotePath, 180),
+      });
     }
     if (action === "ssh_download") {
-      return "ssh download " + collapse(p.remotePath, 180) + " -> " + collapse(p.localPath, 180);
+      return t("summary.sshDownload", {
+        remotePath: collapse(p.remotePath, 180),
+        localPath: collapse(p.localPath, 180),
+      });
     }
     if (action === "db_query") return "sql: " + collapse(p.sql, 180);
     if (action === "db_schema") {
@@ -3223,7 +3237,7 @@ module.exports = plugin.defineApp((ctx) => {
       write: job.write === true,
       summary,
       command,
-      ...(job.confirmReason ? { reason: String(job.confirmReason).slice(0, 500) } : {}),
+      reason: String(job.confirmReason || t("confirm.reasonManual")).slice(0, 500),
     };
     if (readSettings().showPermissionDetails !== false) {
       const connectionLabel = connectionName ? `${connectionName} (${connectionId})` : connectionId;
