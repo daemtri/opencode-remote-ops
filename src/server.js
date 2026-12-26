@@ -2601,7 +2601,7 @@ export async function createRemoteOps(ctx, options = {}) {
           needsConfirm: false,
           meta: { readOnly: false },
           context,
-          timeoutMs: Number(addConnectionTimeoutMs) + toolTimeoutMarginMs,
+          timeoutMs: Number(addConnectionTimeoutMs),
           format: (outcome) => formatAddConnectionOutcome(outcome),
         });
       },
