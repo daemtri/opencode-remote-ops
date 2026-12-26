@@ -2824,9 +2824,18 @@ export async function createRemoteOps(ctx, options = {}) {
         if (!event || event.action !== "remote_ops") return;
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata : {};
         const reason = typeof metadata.reason === "string" ? metadata.reason.trim() : "";
+        const command =
+          typeof metadata.command === "string"
+            ? metadata.command.trim()
+            : typeof metadata.summary === "string"
+              ? metadata.summary.trim()
+              : "";
         event.effect = "ask";
-        if (!event.message && reason) {
-          event.message = reason.slice(0, 500);
+        if (!event.message) {
+          const parts = [];
+          if (reason) parts.push(reason.slice(0, 500));
+          if (command) parts.push(command.slice(0, 4000));
+          if (parts.length) event.message = parts.join("\n");
         }
       });
       permissionHookReady = true;

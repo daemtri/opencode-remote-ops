@@ -101,8 +101,6 @@
   "settings.title": "Ajustes",
   "settings.summaryTitle": "Guardar resumen de salida redactada en auditoría",
   "settings.summaryHint": "Guarda hasta 2000 caracteres de salida redactada en los registros de auditoría para solucionar problemas.",
-  "settings.permissionDetailsTitle": "Mostrar detalles de la operación en el diálogo de permisos",
-  "settings.permissionDetailsHint": "Incluye el comando, el nombre de la conexión y el nombre de la herramienta en el diálogo nativo de permisos de OpenCode (metadata.input). Si está desactivado, solo se muestran la acción de permiso y el ID de conexión.",
   "settings.retentionTitle": "Retención",
   "settings.retentionOptionLabel": "{{count}} entradas",
   "settings.operationLimitTitle": "Operaciones conservadas por sesión",

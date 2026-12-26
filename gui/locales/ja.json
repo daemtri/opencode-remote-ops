@@ -101,8 +101,6 @@
   "settings.title": "設定",
   "settings.summaryTitle": "監査にマスク済み出力サマリーを保存",
   "settings.summaryHint": "監査レコードに最大 2000 文字のマスク済み出力を保存し、事後調査に役立てます。",
-  "settings.permissionDetailsTitle": "権限ダイアログに操作の詳細を表示",
-  "settings.permissionDetailsHint": "OpenCode のネイティブ権限ダイアログに実行コマンド、接続名、ツール名を表示します（metadata.input に書き込み）。オフにすると権限アクションと接続 ID のみ表示されます。",
   "settings.retentionTitle": "保持ポリシー",
   "settings.retentionOptionLabel": "{{count}} 件",
   "settings.operationLimitTitle": "セッションごとの操作保持数",

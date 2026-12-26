@@ -126,7 +126,6 @@ module.exports = plugin.defineApp((ctx) => {
   const auditStore = Store.Value("audit", []);
   const settingsStore = Store.Value("settings", {
     saveOutputSummary: false,
-    showPermissionDetails: true,
     operationLimitPerSession: commands.DEFAULT_OPERATION_LIMIT_PER_SESSION,
     auditLimit: commands.DEFAULT_AUDIT_LIMIT,
   });
@@ -323,7 +322,6 @@ module.exports = plugin.defineApp((ctx) => {
       : commands.legacyApprovalSettings(obj.approvalMode, obj.approvalAutoScope);
     return {
       saveOutputSummary: obj.saveOutputSummary === true,
-      showPermissionDetails: obj.showPermissionDetails !== false,
       operationLimitPerSession: commands.normalizeOperationLimitPerSession(
         obj.operationLimitPerSession
       ),
@@ -3301,19 +3299,11 @@ module.exports = plugin.defineApp((ctx) => {
       command,
       reason: String(job.confirmReason || t("confirm.reasonManual")).slice(0, 500),
     };
-    if (readSettings().showPermissionDetails !== false) {
-      const connectionLabel = connectionName ? `${connectionName} (${connectionId})` : connectionId;
-      metadata.input = {
-        ...(command ? { command } : summary ? { summary } : { tool: job.action }),
-        connection: connectionLabel,
-        tool: job.action,
-      };
-    }
     const payload = {
       requestId: "perm-" + job.id + "-" + safeRandomId().slice(0, 8),
       sessionID: permission.sessionID,
       action: HOST_PERMISSION_ACTION,
-      resources: [connectionId],
+      resources: [connectionName || connectionId],
       metadata,
     };
     const scopeKey = commands.approvalScopeKey(
@@ -4711,9 +4701,6 @@ module.exports = plugin.defineApp((ctx) => {
     const next = { ...current };
     if (Object.prototype.hasOwnProperty.call(p, "saveOutputSummary")) {
       next.saveOutputSummary = p.saveOutputSummary === true;
-    }
-    if (Object.prototype.hasOwnProperty.call(p, "showPermissionDetails")) {
-      next.showPermissionDetails = p.showPermissionDetails !== false;
     }
     if (Object.prototype.hasOwnProperty.call(p, "approvalApprover")) {
       next.approvalApprover = commands.normalizeApprovalApprover(

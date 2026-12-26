@@ -2124,21 +2124,6 @@ module.exports = plugin.defineWindow((ctx) => {
             updateApprovalScope(ev, approval.globalScope);
           }),
         })
-      ),
-      ui.settingsRow(
-        {
-          key: "settings-page-permission-details-row",
-          id: "remote-ops-permission-details",
-          title: t("settings.permissionDetailsTitle"),
-          description: t("settings.permissionDetailsHint"),
-        },
-        ui.switch({
-          key: "remote-ops-permission-details-switch",
-          checked: permissionDetailsEnabled(settings),
-          onChange: view.Handler((ev) => {
-            updateShowPermissionDetails(ev);
-          }),
-        })
       )
     );
     const children = [
@@ -2601,10 +2586,6 @@ module.exports = plugin.defineWindow((ctx) => {
     };
   }
 
-  function permissionDetailsEnabled(settings) {
-    return !(settings && settings.showPermissionDetails === false);
-  }
-
   function retentionSettingsState(settings) {
     const s = settings && typeof settings === "object" ? settings : {};
     return {
@@ -2632,10 +2613,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function updateSaveOutputSummary(ev) {
     send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
-  }
-
-  function updateShowPermissionDetails(ev) {
-    send("updateSettings", { showPermissionDetails: !!(ev && ev.checked) });
   }
 
   function requestExportAudit() {

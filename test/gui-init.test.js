@@ -799,8 +799,7 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(tree, "remote-ops-approval-extra-prompt"), null);
     assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
-    const pagePermissionDetailsSwitch = findByKey(tree, "remote-ops-permission-details-switch");
-    assert.equal(pagePermissionDetailsSwitch.props.checked, true);
+    assert.equal(findByKey(tree, "remote-ops-permission-details-switch"), null);
     assert.equal(findByKey(tree, "remote-ops-export-audit").props.disabled, false);
     assert.equal(findByKey(tree, "remote-ops-clear-audit").props.disabled, false);
     approverSelect.props.onChange({ value: "auto" });
@@ -810,10 +809,6 @@ test("system settings page lays out plugin settings above the connection list", 
     findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
       { kind: "updateSettings", payload: { saveOutputSummary: true } },
-    ]);
-    pagePermissionDetailsSwitch.props.onChange({ checked: false });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
-      { kind: "updateSettings", payload: { showPermissionDetails: false } },
     ]);
     findByKey(tree, "remote-ops-export-audit").props.onPress({ kind: "press" });
     assert.ok(host.requests.some((r) => r.kind === "exportAudit"));
@@ -1822,13 +1817,7 @@ test("panel empty states guide first-run users and the settings page keeps audit
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
       { kind: "updateSettings", payload: { saveOutputSummary: true } },
     ]);
-    const detailsSwitch = findByKey(settingsTree, "remote-ops-permission-details-switch");
-    assert.ok(detailsSwitch);
-    assert.equal(detailsSwitch.props.checked, true);
-    detailsSwitch.props.onChange({ checked: false });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
-      { kind: "updateSettings", payload: { showPermissionDetails: false } },
-    ]);
+    assert.equal(findByKey(settingsTree, "remote-ops-permission-details-switch"), null);
 
     // retention selects default to 200 operations per session and 500 audit entries
     const opLimitSelect = findByKey(settingsTree, "remote-ops-operation-limit");
@@ -1869,7 +1858,6 @@ test("panel empty states guide first-run users and the settings page keeps audit
         auditCount: 0,
         settings: {
           saveOutputSummary: false,
-          showPermissionDetails: false,
           operationLimitPerSession: "1000",
           auditLimit: "2000",
         },
@@ -1878,10 +1866,6 @@ test("panel empty states guide first-run users and the settings page keeps audit
     const emptySettings = host.settingsPage.render(view, {});
     assert.equal(findByKey(emptySettings, "remote-ops-export-audit").props.disabled, true);
     assert.equal(findByKey(emptySettings, "remote-ops-clear-audit").props.disabled, true);
-    assert.equal(
-      findByKey(emptySettings, "remote-ops-permission-details-switch").props.checked,
-      false
-    );
     assert.equal(findByKey(emptySettings, "remote-ops-operation-limit").props.value, "1000");
     assert.equal(findByKey(emptySettings, "remote-ops-audit-limit").props.value, "2000");
   } finally {

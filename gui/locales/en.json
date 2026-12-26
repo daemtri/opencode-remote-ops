@@ -101,8 +101,6 @@
   "settings.title": "Settings",
   "settings.summaryTitle": "Save redacted output summary in audit",
   "settings.summaryHint": "Save up to 2000 characters of redacted output in audit records for troubleshooting.",
-  "settings.permissionDetailsTitle": "Show operation details in permission dialog",
-  "settings.permissionDetailsHint": "Include the command, connection name, and tool name in the OpenCode native permission dialog (metadata.input). When off, only the permission action and connection ID are shown.",
   "settings.retentionTitle": "Retention",
   "settings.retentionOptionLabel": "{{count}} entries",
   "settings.operationLimitTitle": "Operations kept per session",

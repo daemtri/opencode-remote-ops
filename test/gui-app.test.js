@@ -1610,19 +1610,16 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.sessionID, "ses_1");
     assert.equal(permissionCall.agent, "build");
     assert.equal(permissionCall.action, "remote_ops");
-    assert.deepEqual(permissionCall.resources, [conn.id]);
+    assert.deepEqual(permissionCall.resources, [conn.name]);
     assert.deepEqual(permissionCall.save, [conn.id + "|ssh_exec|write"]);
     assert.deepEqual(permissionCall.source, permissionMeta.source);
     assert.equal(permissionCall.metadata.tool, "ssh_exec");
     assert.equal(permissionCall.metadata.connectionId, conn.id);
     assert.equal(permissionCall.metadata.connectionName, conn.name);
+    assert.equal(permissionCall.metadata.command, "touch /tmp/host-allow");
     assert.equal(permissionCall.metadata.write, true);
     assert.equal(permissionCall.metadata.reason, "远程操作需要人工确认");
-    assert.deepEqual(permissionCall.metadata.input, {
-      command: "touch /tmp/host-allow",
-      connection: conn.name + " (" + conn.id + ")",
-      tool: "ssh_exec",
-    });
+    assert.equal(permissionCall.metadata.input, undefined);
     assert.equal(
       host.latest.pendingConfirms.some((p) => p.jobId === "job-host-allow"),
       false
@@ -2233,7 +2230,7 @@ test("fallback confirm supports always, once, reject and legacy allow", async ()
   }
 });
 
-test("showPermissionDetails setting controls metadata.input in host permission requests", async () => {
+test("host permission requests target the connection name and keep the command for the message", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -2246,49 +2243,44 @@ test("showPermissionDetails setting controls metadata.input in host permission r
       hostKeyLine: "",
     });
     host.rpc.permissionHandler = async () => ({ ok: true, denied: false, error: "" });
-    host.latest.request("saveConnection", sshPayload(host));
+    host.latest.request("saveConnection", sshPayload(host, { name: "局域网SER" }));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
+    assert.equal(conn.name, "局域网SER");
     const permissionMeta = {
       sessionID: "ses_1",
       agent: "build",
       source: { type: "tool", messageID: "msg_1", id: "call_1" },
     };
-    const run = async (id, command) => {
-      host.rpc.incoming.push(
-        makeReq({
-          id,
-          action: "ssh_exec",
-          connectionId: conn.id,
-          payload: { command, timeoutSec: 10 },
-          needsConfirm: true,
-          meta: { readOnly: false, permission: permissionMeta },
-        })
-      );
-      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
-    };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-popup-target",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "cat /etc/hostname", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-popup-target"));
+    const call = host.rpc.permissionCalls[0];
+    assert.deepEqual(call.resources, ["局域网SER"]);
+    assert.equal(call.metadata.connectionId, conn.id);
+    assert.equal(call.metadata.connectionName, "局域网SER");
+    assert.equal(call.metadata.command, "cat /etc/hostname");
+    assert.equal(call.metadata.input, undefined);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(host.latest.settings, "showPermissionDetails"),
+      false
+    );
 
-    await run("job-details-default", "touch /tmp/show-default");
-    assert.deepEqual(host.rpc.permissionCalls[0].metadata.input, {
-      command: "touch /tmp/show-default",
-      connection: conn.name + " (" + conn.id + ")",
-      tool: "ssh_exec",
-    });
-
+    // The old setting no longer changes permission requests.
     host.latest.request("updateSettings", { showPermissionDetails: false });
-    await waitFor(() => host.latest.settings.showPermissionDetails === false);
-    await run("job-details-off", "touch /tmp/show-off");
-    assert.equal(host.rpc.permissionCalls[1].metadata.input, undefined);
-    assert.equal(host.rpc.permissionCalls[1].metadata.command, "touch /tmp/show-off");
-
-    host.latest.request("updateSettings", { showPermissionDetails: true });
-    await waitFor(() => host.latest.settings.showPermissionDetails === true);
-    await run("job-details-on", "touch /tmp/show-on");
-    assert.deepEqual(host.rpc.permissionCalls[2].metadata.input, {
-      command: "touch /tmp/show-on",
-      connection: conn.name + " (" + conn.id + ")",
-      tool: "ssh_exec",
-    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(host.latest.settings, "showPermissionDetails"),
+      false
+    );
   } finally {
     cleanupHost(host);
   }

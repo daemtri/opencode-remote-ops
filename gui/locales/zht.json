@@ -101,8 +101,6 @@
   "settings.title": "設定",
   "settings.summaryTitle": "稽核時儲存遮蔽後的輸出摘要",
   "settings.summaryHint": "在稽核記錄中儲存最多 2000 字元的遮蔽輸出，以便日後排解問題。",
-  "settings.permissionDetailsTitle": "授權彈窗顯示操作詳情",
-  "settings.permissionDetailsHint": "在 OpenCode 原生授權彈窗中顯示要執行的命令、連線名稱與工具名稱（寫入 metadata.input）；關閉後僅顯示權限動作與連線 ID。",
   "settings.retentionTitle": "保留策略",
   "settings.retentionOptionLabel": "{{count}} 筆",
   "settings.operationLimitTitle": "每個工作階段保留的操作數",

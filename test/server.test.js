@@ -808,11 +808,18 @@ test("permissionAssert delegates to host permission dialog and supports async op
   const evaluateEvent = {
     action: "remote_ops",
     effect: "allow",
-    metadata: { reason: "高风险操作" },
+    metadata: { reason: "高风险操作", command: "rm -rf /tmp/x" },
   };
   hooks[0].callback(evaluateEvent);
   assert.equal(evaluateEvent.effect, "ask");
-  assert.equal(evaluateEvent.message, "高风险操作");
+  assert.equal(evaluateEvent.message, "高风险操作\nrm -rf /tmp/x");
+  const summaryEvent = {
+    action: "remote_ops",
+    effect: "allow",
+    metadata: { reason: "确认一下", summary: "sql: DROP TABLE t" },
+  };
+  hooks[0].callback(summaryEvent);
+  assert.equal(summaryEvent.message, "确认一下\nsql: DROP TABLE t");
   const noReasonEvent = { action: "remote_ops", effect: "allow", metadata: {} };
   hooks[0].callback(noReasonEvent);
   assert.equal(noReasonEvent.effect, "ask");

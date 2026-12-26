@@ -101,8 +101,6 @@
   "settings.title": "설정",
   "settings.summaryTitle": "감사에 마스킹된 출력 요약 저장",
   "settings.summaryHint": "문제 해결을 위해 감사 기록에 최대 2000자의 마스킹된 출력을 저장합니다.",
-  "settings.permissionDetailsTitle": "권한 대화상자에 작업 세부 정보 표시",
-  "settings.permissionDetailsHint": "OpenCode 기본 권한 대화상자에 실행 명령, 연결 이름, 도구 이름을 표시합니다(metadata.input에 기록). 끄면 권한 작업과 연결 ID만 표시됩니다.",
   "settings.retentionTitle": "보존 정책",
   "settings.retentionOptionLabel": "{{count}}개",
   "settings.operationLimitTitle": "세션당 유지 작업 수",
