@@ -349,5 +349,6 @@
   "errors.addConnectionPromptUnavailable": "Eingabedialog für Zugangsdaten konnte nicht geöffnet werden; bitte die Verbindung im Panel manuell hinzufügen",
   "errors.addConnectionTestFailed": "Verbindungstest fehlgeschlagen; Verbindung nicht gespeichert: {{detail}}",
   "form.testRequired": "Bitte zuerst den Verbindungstest bestehen, bevor gespeichert wird",
-  "errors.addConnectionFormStale": "Diese Anfrage zum Hinzufügen einer Verbindung ist bereits beendet (Zeitüberschreitung oder abgebrochen); Verbindung nicht gespeichert. Bitte erneut starten."
+  "errors.addConnectionFormStale": "Diese Anfrage zum Hinzufügen einer Verbindung ist bereits beendet (Zeitüberschreitung oder abgebrochen); Verbindung nicht gespeichert. Bitte erneut starten.",
+  "errors.sshSecretAuthMismatch": "SSH-Authentifizierung passt nicht zum angegebenen Zugangsdatenfeld: Bei Passwort-Authentifizierung password, bei Schlüssel-Authentifizierung privateKey/passphrase verwenden"
 }

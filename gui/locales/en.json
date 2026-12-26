@@ -349,5 +349,6 @@
   "errors.addConnectionPromptUnavailable": "Could not open the credential prompt; add the connection manually in the panel",
   "errors.addConnectionTestFailed": "Connection test failed; connection not saved: {{detail}}",
   "form.testRequired": "Test the connection and pass before saving",
-  "errors.addConnectionFormStale": "This add-connection request already finished (timed out or cancelled); connection not saved. Start the add request again."
+  "errors.addConnectionFormStale": "This add-connection request already finished (timed out or cancelled); connection not saved. Start the add request again.",
+  "errors.sshSecretAuthMismatch": "SSH authentication does not match the supplied secret field: use password for password auth, or privateKey/passphrase for key auth"
 }

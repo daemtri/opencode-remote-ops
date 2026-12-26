@@ -349,5 +349,6 @@
   "errors.addConnectionPromptUnavailable": "No se pudo abrir el cuadro de credencial; añade la conexión manualmente en el panel",
   "errors.addConnectionTestFailed": "La prueba de conexión falló; conexión no guardada: {{detail}}",
   "form.testRequired": "Prueba la conexión y supera la prueba antes de guardar",
-  "errors.addConnectionFormStale": "Esta solicitud para añadir la conexión ya finalizó (tiempo agotado o cancelada); conexión no guardada. Inicia la solicitud de nuevo."
+  "errors.addConnectionFormStale": "Esta solicitud para añadir la conexión ya finalizó (tiempo agotado o cancelada); conexión no guardada. Inicia la solicitud de nuevo.",
+  "errors.sshSecretAuthMismatch": "La autenticación SSH no coincide con el campo de credencial proporcionado: usa password para autenticación por contraseña, o privateKey/passphrase para autenticación por clave"
 }
