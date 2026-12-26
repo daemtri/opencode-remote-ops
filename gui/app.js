@@ -30,6 +30,8 @@ const MAX_SNAPSHOT_OUTPUT_CHARS = 65536;
 const SUMMARY_MAX_CHARS = 2000;
 const REQUEST_TIMEOUT_SEC = 5;
 const APPROVAL_RPC_TIMEOUT_SEC = 30;
+const HOST_PERMISSION_TIMEOUT_SEC = 3600;
+const HOST_PERMISSION_ACTION = "remote_ops";
 
 module.exports = plugin.defineApp((ctx) => {
   const Store = ctx.GetService("Store");
@@ -105,7 +107,10 @@ module.exports = plugin.defineApp((ctx) => {
 
   const connectionsStore = Store.Value("connections", []);
   const auditStore = Store.Value("audit", []);
-  const settingsStore = Store.Value("settings", { saveOutputSummary: false });
+  const settingsStore = Store.Value("settings", {
+    saveOutputSummary: false,
+    showPermissionDetails: true,
+  });
   const drivers = {
     checked: false,
     sameMachine: false,
@@ -255,6 +260,7 @@ module.exports = plugin.defineApp((ctx) => {
       : commands.legacyApprovalSettings(obj.approvalMode, obj.approvalAutoScope);
     return {
       saveOutputSummary: obj.saveOutputSummary === true,
+      showPermissionDetails: obj.showPermissionDetails !== false,
       approvalApprover: approval.approvalApprover,
       approvalScope: approval.approvalScope,
       approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
@@ -1945,6 +1951,27 @@ module.exports = plugin.defineApp((ctx) => {
     };
   }
 
+  function normalizePermissionContext(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const sessionID = typeof raw.sessionID === "string" ? raw.sessionID.trim() : "";
+    if (!sessionID) return null;
+    const out = { sessionID };
+    if (typeof raw.agent === "string" && raw.agent.trim()) out.agent = raw.agent.trim();
+    const source = raw.source;
+    if (
+      source &&
+      typeof source === "object" &&
+      source.type === "tool" &&
+      typeof source.messageID === "string" &&
+      source.messageID &&
+      typeof source.id === "string" &&
+      source.id
+    ) {
+      out.source = { type: "tool", messageID: source.messageID, id: source.id };
+    }
+    return out;
+  }
+
   function handleIncomingRequest(req, dir) {
     const id = String(req.id);
     const action = String(req.action || "");
@@ -1977,6 +2004,7 @@ module.exports = plugin.defineApp((ctx) => {
       write: readOnlyOp !== true,
       summary: op.summary,
       confirmSummary: rawSummary.slice(0, 300),
+      permission: normalizePermissionContext(req.meta && req.meta.permission),
       dir: dir || null,
       op,
       phase: "queued",
@@ -2077,7 +2105,7 @@ module.exports = plugin.defineApp((ctx) => {
       job.needsConfirm
     );
     if (policy === "human") {
-      enterConfirmation(job);
+      beginHumanApproval(job, "");
       return;
     }
     if (policy === "ai") {
@@ -2098,6 +2126,98 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
+  function buildHostPermissionRequest(job) {
+    const permission = job && job.permission;
+    if (!permission || typeof permission.sessionID !== "string" || !permission.sessionID) {
+      return null;
+    }
+    const connectionId = String(job.connectionId || "").trim() || "unknown";
+    const connectionName = String(job.connectionName || "").trim();
+    const command = String(job.op && job.op.command ? job.op.command : "").slice(0, 4000);
+    const summary = String(job.summary || "").slice(0, 300);
+    const metadata = {
+      tool: job.action,
+      connectionId,
+      connectionName: job.connectionName || "",
+      connectionKind: job.kind || "",
+      readOnly: job.readOnly === true,
+      write: job.write === true,
+      summary,
+      command,
+      ...(job.confirmReason ? { reason: String(job.confirmReason).slice(0, 500) } : {}),
+    };
+    if (readSettings().showPermissionDetails !== false) {
+      const connectionLabel = connectionName ? `${connectionName} (${connectionId})` : connectionId;
+      metadata.input = {
+        ...(command ? { command } : summary ? { summary } : { tool: job.action }),
+        connection: connectionLabel,
+        tool: job.action,
+      };
+    }
+    const payload = {
+      requestId: "perm-" + job.id + "-" + safeRandomId().slice(0, 8),
+      sessionID: permission.sessionID,
+      action: HOST_PERMISSION_ACTION,
+      resources: [connectionId],
+      metadata,
+    };
+    if (permission.agent) payload.agent = permission.agent;
+    if (permission.source) payload.source = { ...permission.source };
+    return payload;
+  }
+
+  async function requestHostPermission(job, payload, confirmReason) {
+    let res = null;
+    try {
+      res = await rpcLongOperation(
+        "permissionAssert",
+        payload,
+        job.dir || null,
+        HOST_PERMISSION_TIMEOUT_SEC
+      );
+    } catch (e) {
+      if (job.finished || job.cancelRequested) return;
+      logWarn("[remote-ops] host permission request failed (" + job.id + "): " + errorText(e));
+      if (job.phase === "permission") enterConfirmation(job, confirmReason);
+      return;
+    }
+    if (job.finished || job.cancelRequested) return;
+    if (res && res.ok === true) {
+      job.approval = { source: "human", decision: "approve", reason: confirmReason };
+      startRunning(job);
+      return;
+    }
+    if (res && res.denied === true) {
+      const msg = String(res.error || "").trim() || t("errors.userDenied");
+      job.approval = { source: "human", decision: "deny", reason: msg.slice(0, 300) };
+      job.op.status = "denied";
+      job.op.error = msg;
+      finalizeJob(job, {
+        status: "denied",
+        exitCode: null,
+        error: msg,
+        result: { denied: true, error: msg },
+      });
+      return;
+    }
+    if (job.phase === "permission") enterConfirmation(job, confirmReason);
+  }
+
+  function beginHumanApproval(job, reason) {
+    if (job.finished || job.cancelRequested) return;
+    const confirmReason = String(reason || "").trim().slice(0, 500);
+    job.confirmReason = confirmReason;
+    const payload = buildHostPermissionRequest(job);
+    if (!payload) {
+      enterConfirmation(job, confirmReason);
+      return;
+    }
+    job.phase = "permission";
+    job.op.status = "waiting_confirm";
+    bump(true);
+    task.spawn(() => requestHostPermission(job, payload, confirmReason));
+  }
+
   function startRunning(job) {
     job.phase = "running";
     job.op.status = "running";
@@ -2112,7 +2232,7 @@ module.exports = plugin.defineApp((ctx) => {
     if (!model) {
       const reason = t("confirm.reasonNoModel");
       job.autoReview = { decision: "unavailable", reason };
-      enterConfirmation(job, reason);
+      beginHumanApproval(job, reason);
       return;
     }
     let result = null;
@@ -2157,7 +2277,7 @@ module.exports = plugin.defineApp((ctx) => {
       const modelReason = String(result.reason || "").trim().slice(0, 300);
       const reason = modelReason || t("confirm.reasonHighRisk");
       job.autoReview = { decision: "confirm", reason };
-      enterConfirmation(job, reason);
+      beginHumanApproval(job, reason);
       return;
     }
     // Auto-approval may approve automatically, but it must never reject on the user's behalf.
@@ -2169,7 +2289,7 @@ module.exports = plugin.defineApp((ctx) => {
       detail: redactSecrets(detail || t("confirm.reasonUnknownError")).slice(0, 200),
     });
     job.autoReview = { decision: "unavailable", reason };
-    enterConfirmation(job, reason);
+    beginHumanApproval(job, reason);
   }
 
   async function ensureConnectionReady(job) {
@@ -3124,7 +3244,7 @@ module.exports = plugin.defineApp((ctx) => {
     job.cancelRequested = true;
     job.cancelDefault = !reason;
     job.cancelReason = reason || t("errors.cancelled");
-    if (job.phase === "confirm" || job.phase === "approving") {
+    if (job.phase === "confirm" || job.phase === "approving" || job.phase === "permission") {
       pendingConfirms.delete(job.id);
       finalizeCancelled(job);
       return;
@@ -3386,6 +3506,9 @@ module.exports = plugin.defineApp((ctx) => {
     const next = { ...current };
     if (Object.prototype.hasOwnProperty.call(p, "saveOutputSummary")) {
       next.saveOutputSummary = p.saveOutputSummary === true;
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "showPermissionDetails")) {
+      next.showPermissionDetails = p.showPermissionDetails !== false;
     }
     if (Object.prototype.hasOwnProperty.call(p, "approvalApprover")) {
       next.approvalApprover = commands.normalizeApprovalApprover(

@@ -105,6 +105,8 @@ function createHost(options = {}) {
       sshTunnelStopHandler: null,
       sshTunnelStatusHandler: null,
       approveHandler: null,
+      permissionHandler: null,
+      permissionCalls: [],
     },
     tunnelSeq: 0,
     driverStatusResponse: options.driverStatusResponse
@@ -402,7 +404,7 @@ function createHost(options = {}) {
       if (method === "operationStart") {
         const data = input || {};
         const base = String(data.method || "");
-        const allowed = ["sshExec", "sshTransfer", "dbRun", "redisRun", "s3Run"];
+        const allowed = ["sshExec", "sshTransfer", "dbRun", "redisRun", "s3Run", "permissionAssert"];
         host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
         if (!allowed.includes(base)) {
           const output = { ok: false, error: "unsupported async operation" };
@@ -441,6 +443,14 @@ function createHost(options = {}) {
           typeof host.rpc.approveHandler === "function"
             ? await host.rpc.approveHandler(input, opts, host)
             : { ok: false, error: "approval not mocked" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "permissionAssert") {
+        host.rpc.permissionCalls.push(clone(input));
+        const output =
+          typeof host.rpc.permissionHandler === "function"
+            ? await host.rpc.permissionHandler(input, opts, host)
+            : { ok: false, denied: false, error: "宿主权限弹窗不可用" };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       if (method === "driverStatus") {
@@ -1552,6 +1562,210 @@ test("secrets unavailable refuses to save credential connections", async () => {
     await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
     assert.match(host.latest.notice.text, /系统凭据库不可用/);
     assert.equal(host.latest.connections.length, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("host permission dialog handles human approval, denial and fallback", async () => {
+  const host = start();
+  try {
+    let sshCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const permissionMeta = {
+      sessionID: "ses_1",
+      agent: "build",
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+    };
+
+    // Allow through the host permission dialog: no custom confirm prompt is published.
+    host.rpc.permissionHandler = async () => ({ ok: true, denied: false, error: "" });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-host-allow",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/host-allow", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-host-allow"));
+    assert.equal(host.rpc.permissionCalls.length, 1);
+    const permissionCall = host.rpc.permissionCalls[0];
+    assert.equal(permissionCall.sessionID, "ses_1");
+    assert.equal(permissionCall.agent, "build");
+    assert.equal(permissionCall.action, "remote_ops");
+    assert.deepEqual(permissionCall.resources, [conn.id]);
+    assert.equal(permissionCall.save, undefined);
+    assert.deepEqual(permissionCall.source, permissionMeta.source);
+    assert.equal(permissionCall.metadata.tool, "ssh_exec");
+    assert.equal(permissionCall.metadata.connectionId, conn.id);
+    assert.equal(permissionCall.metadata.connectionName, conn.name);
+    assert.equal(permissionCall.metadata.write, true);
+    assert.deepEqual(permissionCall.metadata.input, {
+      command: "touch /tmp/host-allow",
+      connection: conn.name + " (" + conn.id + ")",
+      tool: "ssh_exec",
+    });
+    assert.equal(
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-host-allow"),
+      false
+    );
+    assert.equal(sshCalls, 1);
+    const allowAudit = host.storeValues.audit.find((e) => e.id === "job-host-allow");
+    assert.equal(allowAudit.status, "ok");
+    assert.equal(allowAudit.approvalSource, "human");
+    assert.equal(allowAudit.approvalDecision, "approve");
+
+    // Deny through the host permission dialog: the operation never executes.
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: true,
+      error: "用户拒绝：测试拒绝",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-host-deny",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/host-deny", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-host-deny"));
+    const deniedFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-host-deny");
+    assert.equal(deniedFinish.input.result.denied, true);
+    assert.equal(deniedFinish.input.result.error, "用户拒绝：测试拒绝");
+    assert.equal(sshCalls, 1);
+    assert.equal(
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-host-deny"),
+      false
+    );
+    const denyAudit = host.storeValues.audit.find((e) => e.id === "job-host-deny");
+    assert.equal(denyAudit.status, "denied");
+    assert.equal(denyAudit.approvalDecision, "deny");
+
+    // Host API unavailable: fall back to the legacy custom confirmation dialog.
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: false,
+      error: "宿主权限弹窗不可用",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-host-fallback",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/host-fallback", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-host-fallback")
+    );
+    host.latest.request("confirm", { jobId: "job-host-fallback", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-host-fallback"));
+    assert.equal(sshCalls, 2);
+    const fallbackAudit = host.storeValues.audit.find((e) => e.id === "job-host-fallback");
+    assert.equal(fallbackAudit.status, "ok");
+
+    // Jobs without a session permission context keep using the legacy dialog directly.
+    const callsBefore = host.rpc.permissionCalls.length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-legacy-confirm",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/legacy", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-legacy-confirm")
+    );
+    assert.equal(host.rpc.permissionCalls.length, callsBefore);
+    host.latest.request("confirm", { jobId: "job-legacy-confirm", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-legacy-confirm"));
+    assert.equal(sshCalls, 3);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("showPermissionDetails setting controls metadata.input in host permission requests", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "ok\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.rpc.permissionHandler = async () => ({ ok: true, denied: false, error: "" });
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const permissionMeta = {
+      sessionID: "ses_1",
+      agent: "build",
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+    };
+    const run = async (id, command) => {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "ssh_exec",
+          connectionId: conn.id,
+          payload: { command, timeoutSec: 10 },
+          needsConfirm: true,
+          meta: { readOnly: false, permission: permissionMeta },
+        })
+      );
+      await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+    };
+
+    await run("job-details-default", "touch /tmp/show-default");
+    assert.deepEqual(host.rpc.permissionCalls[0].metadata.input, {
+      command: "touch /tmp/show-default",
+      connection: conn.name + " (" + conn.id + ")",
+      tool: "ssh_exec",
+    });
+
+    host.latest.request("updateSettings", { showPermissionDetails: false });
+    await waitFor(() => host.latest.settings.showPermissionDetails === false);
+    await run("job-details-off", "touch /tmp/show-off");
+    assert.equal(host.rpc.permissionCalls[1].metadata.input, undefined);
+    assert.equal(host.rpc.permissionCalls[1].metadata.command, "touch /tmp/show-off");
+
+    host.latest.request("updateSettings", { showPermissionDetails: true });
+    await waitFor(() => host.latest.settings.showPermissionDetails === true);
+    await run("job-details-on", "touch /tmp/show-on");
+    assert.deepEqual(host.rpc.permissionCalls[2].metadata.input, {
+      command: "touch /tmp/show-on",
+      connection: conn.name + " (" + conn.id + ")",
+      tool: "ssh_exec",
+    });
   } finally {
     cleanupHost(host);
   }

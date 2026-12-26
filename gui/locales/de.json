@@ -108,6 +108,8 @@
   "settings.title": "Einstellungen",
   "settings.summaryTitle": "Redigierte Ausgabezusammenfassung im Audit speichern",
   "settings.summaryHint": "Speichert bis zu 2000 Zeichen redigierte Ausgabe in Audit-Einträgen zur Fehlerbehebung.",
+  "settings.permissionDetailsTitle": "Vorgangsdetails im Berechtigungsdialog anzeigen",
+  "settings.permissionDetailsHint": "Zeigt Befehl, Verbindungsname und Toolname im nativen OpenCode-Berechtigungsdialog an (metadata.input). Wenn deaktiviert, werden nur Berechtigungsaktion und Verbindungs-ID angezeigt.",
   "settings.clearTitle": "Audit-Protokoll leeren",
   "settings.clearHint": "Löscht alle Audit-Einträge (betrifft nicht den aktuellen Operationsstream). Gespeichert: {{count}}.",
   "settings.approvalTitle": "Genehmigung",

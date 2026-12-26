@@ -90,6 +90,7 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
     "finish",
     "operationPoll",
     "operationStart",
+    "permissionAssert",
     "poll",
     "redisCancel",
     "redisRun",
@@ -292,6 +293,136 @@ test("ssh_exec read-only commands skip confirmation and format output", async ()
   assert.match(result.content, /exitCode: 0/);
   assert.match(result.content, /hello/);
   assert.match(result.content, /durationMs: 12/);
+  await cleanup();
+});
+
+test("permissionAssert delegates to host permission dialog and supports async operations", async () => {
+  const bare = createMockCtx();
+  const bareCleanup = await createRemoteOps(bare.ctx);
+  const missing = await bare.rpc.handlers.permissionAssert(
+    { requestId: "r1", sessionID: "ses_1", action: "remote_ops", resources: ["c1"] },
+    {}
+  );
+  assert.deepEqual(missing, { ok: false, denied: false, error: "宿主权限弹窗不可用" });
+  assert.equal(
+    (await bare.rpc.handlers.permissionAssert(
+      { requestId: "r1", sessionID: "", action: "remote_ops", resources: [] },
+      {}
+    )).ok,
+    false
+  );
+  await bareCleanup();
+
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const hooks = [];
+  ctx.permission = {
+    async assert(input) {
+      calls.push(input);
+    },
+    async hook(name, callback) {
+      hooks.push({ name, callback });
+      return { async dispose() {} };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx);
+  assert.equal(hooks.length, 1);
+  assert.equal(hooks[0].name, "evaluate");
+  const evaluateEvent = {
+    action: "remote_ops",
+    effect: "allow",
+    metadata: { reason: "高风险操作" },
+  };
+  hooks[0].callback(evaluateEvent);
+  assert.equal(evaluateEvent.effect, "ask");
+  assert.equal(evaluateEvent.message, "高风险操作");
+  const otherEvent = { action: "read", effect: "allow" };
+  hooks[0].callback(otherEvent);
+  assert.equal(otherEvent.effect, "allow");
+
+  const request = {
+    requestId: "r2",
+    sessionID: "ses_1",
+    agent: "build",
+    action: "remote_ops",
+    resources: ["c1"],
+    save: ["c1"],
+    metadata: { tool: "ssh_exec", connectionName: "prod-web" },
+    source: { type: "tool", messageID: "msg_1", id: "call_1" },
+  };
+  const allowed = await rpc.handlers.permissionAssert(request, {});
+  assert.deepEqual(allowed, { ok: true, denied: false, error: "" });
+  assert.deepEqual(calls[0], {
+    sessionID: "ses_1",
+    agent: "build",
+    action: "remote_ops",
+    resources: ["c1"],
+    save: ["c1"],
+    metadata: { tool: "ssh_exec", connectionName: "prod-web" },
+    source: { type: "tool", messageID: "msg_1", id: "call_1" },
+  });
+
+  ctx.permission.assert = async () => {
+    throw new Error("用户拒绝执行");
+  };
+  const denied = await rpc.handlers.permissionAssert(request, {});
+  assert.deepEqual(denied, { ok: false, denied: true, error: "用户拒绝执行" });
+
+  const invalid = await rpc.handlers.permissionAssert(
+    { requestId: "r3", sessionID: "", action: "remote_ops", resources: [] },
+    {}
+  );
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.denied, false);
+  assert.match(invalid.error, /参数无效/);
+
+  ctx.permission.assert = async (input) => {
+    calls.push(input);
+  };
+  const started = await rpc.handlers.operationStart(
+    {
+      requestId: "perm-op",
+      method: "permissionAssert",
+      payload: {
+        requestId: "perm-op",
+        sessionID: "ses_1",
+        action: "remote_ops",
+        resources: ["c1"],
+      },
+    },
+    {}
+  );
+  assert.deepEqual(started, { ok: true, error: "" });
+  const polled = await rpc.handlers.operationPoll({ requestId: "perm-op", waitSec: 1 }, {});
+  assert.equal(polled.done, true);
+  assert.deepEqual(JSON.parse(polled.result), { ok: true, denied: false, error: "" });
+  await cleanup();
+});
+
+test("confirmed tool jobs include the host permission context from the tool call", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("ssh_exec");
+  const pending = tool.execute(
+    { connectionId: "c1", command: "rm -rf /tmp/x", timeoutSec: 30 },
+    {
+      sessionID: "ses_1",
+      agent: "build",
+      messageID: "msg_1",
+      id: "call_1",
+      async progress() {},
+    }
+  );
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+  const req = polled.requests[0];
+  assert.equal(req.needsConfirm, true);
+  assert.deepEqual(req.meta.permission, {
+    sessionID: "ses_1",
+    agent: "build",
+    source: { type: "tool", messageID: "msg_1", id: "call_1" },
+  });
+  await rpc.handlers.finish({ id: req.id, result: { exitCode: 0, stdout: "", stderr: "" } }, {});
+  await pending;
   await cleanup();
 });
 

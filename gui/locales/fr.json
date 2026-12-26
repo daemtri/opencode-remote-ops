@@ -108,6 +108,8 @@
   "settings.title": "Paramètres",
   "settings.summaryTitle": "Enregistrer le résumé de sortie expurgée dans l'audit",
   "settings.summaryHint": "Enregistre jusqu'à 2000 caractères de sortie expurgée dans les entrées d'audit pour faciliter le dépannage.",
+  "settings.permissionDetailsTitle": "Afficher les détails de l'opération dans la boîte de dialogue d'autorisation",
+  "settings.permissionDetailsHint": "Inclut la commande, le nom de la connexion et le nom de l'outil dans la boîte de dialogue native d'OpenCode (metadata.input). Désactivé, seuls l'action d'autorisation et l'ID de connexion sont affichés.",
   "settings.clearTitle": "Effacer le journal d'audit",
   "settings.clearHint": "Supprime toutes les entrées d'audit (n'affecte pas le flux d'opérations actuel). Enregistrées : {{count}}.",
   "settings.approvalTitle": "Approbation",

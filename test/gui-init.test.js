@@ -703,6 +703,8 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.equal(approverSelect.props.value, "human");
     assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
+    const pagePermissionDetailsSwitch = findByKey(tree, "remote-ops-permission-details-switch");
+    assert.equal(pagePermissionDetailsSwitch.props.checked, true);
     assert.equal(findByKey(tree, "remote-ops-export-audit").props.disabled, false);
     assert.equal(findByKey(tree, "remote-ops-clear-audit").props.disabled, false);
     approverSelect.props.onChange({ value: "auto" });
@@ -710,6 +712,10 @@ test("system settings page lays out plugin settings above the connection list", 
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
     ]);
     findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
+    pagePermissionDetailsSwitch.props.onChange({ checked: false });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      { kind: "updateSettings", payload: { showPermissionDetails: false } },
+    ]);
     findByKey(tree, "remote-ops-export-audit").props.onPress({ kind: "press" });
 
     // bottom: connection list with search, filters, and create/edit actions
@@ -1384,6 +1390,13 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
       { kind: "updateSettings", payload: { saveOutputSummary: true } },
     ]);
+    const detailsSwitch = findByKey(settingsTree, "remote-ops-permission-details-switch");
+    assert.ok(detailsSwitch);
+    assert.equal(detailsSwitch.props.checked, true);
+    detailsSwitch.props.onChange({ checked: false });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      { kind: "updateSettings", payload: { showPermissionDetails: false } },
+    ]);
 
     // audit export asks the app half for a JSON export; feedback is shown as a toast.
     const exportBtn = findByKey(settingsTree, "remote-ops-export-audit");
@@ -1400,10 +1413,20 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     assert.ok(host.requests.some((r) => r.kind === "clearAudit"));
 
     // with nothing stored the export and clear actions are disabled
-    host.setSnapshot(makeSnapshot(host, { connections: [], auditCount: 0 }));
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [],
+        auditCount: 0,
+        settings: { saveOutputSummary: false, showPermissionDetails: false },
+      })
+    );
     const emptySettings = host.dialogs["remote-ops-settings"].render(view, {});
     assert.equal(findByKey(emptySettings, "remote-ops-export-audit").props.disabled, true);
     assert.equal(findByKey(emptySettings, "remote-ops-clear-audit").props.disabled, true);
+    assert.equal(
+      findByKey(emptySettings, "remote-ops-permission-details-switch").props.checked,
+      false
+    );
   } finally {
     cleanupWindow(host);
   }

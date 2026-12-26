@@ -186,6 +186,42 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    permissionAssert: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          sessionID: { type: "string" },
+          agent: { type: "string" },
+          action: { type: "string" },
+          resources: { type: "array", items: { type: "string" } },
+          save: { type: "array", items: { type: "string" } },
+          metadata: { type: "object", additionalProperties: true },
+          source: {
+            type: "object",
+            properties: {
+              type: { type: "string" },
+              messageID: { type: "string" },
+              id: { type: "string" },
+            },
+            required: ["type", "messageID", "id"],
+            additionalProperties: false,
+          },
+        },
+        required: ["requestId", "sessionID", "action", "resources"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          denied: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok", "denied", "error"],
+        additionalProperties: false,
+      },
+    },
     driverStatus: {
       input: {
         type: "object",
@@ -1465,6 +1501,21 @@ function formatListOutcome(outcome) {
   return formatConnectionList(r);
 }
 
+function buildPermissionContext(context) {
+  const source = context && typeof context === "object" ? context : {};
+  const sessionID = typeof source.sessionID === "string" ? source.sessionID.trim() : "";
+  if (!sessionID) return null;
+  const out = { sessionID };
+  const agent = typeof source.agent === "string" ? source.agent.trim() : "";
+  if (agent) out.agent = agent;
+  const messageID = typeof source.messageID === "string" ? source.messageID : "";
+  const toolCallId = typeof source.id === "string" ? source.id : "";
+  if (messageID && toolCallId) {
+    out.source = { type: "tool", messageID, id: toolCallId };
+  }
+  return out;
+}
+
 function waitForJob(store, job, { signal, timeoutMs }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -1522,6 +1573,8 @@ export async function createRemoteOps(ctx, options = {}) {
   const OPERATION_RESULT_TTL_MS = 60 * 1000;
   let rpcRegistration = null;
   let toolRegistration = null;
+  let permissionHookRegistration = null;
+  let permissionHookReady = false;
   let cleanedUp = false;
 
   function emitChanged(reason) {
@@ -1540,6 +1593,9 @@ export async function createRemoteOps(ctx, options = {}) {
     if (signal && signal.aborted) {
       return { content: spec.format({ cancelled: true }) };
     }
+    const meta = { ...(spec.meta && typeof spec.meta === "object" ? spec.meta : {}) };
+    const permission = buildPermissionContext(spec.context);
+    if (permission) meta.permission = permission;
     let job;
     try {
       job = store.add({
@@ -1547,7 +1603,7 @@ export async function createRemoteOps(ctx, options = {}) {
         connectionId: spec.connectionId,
         payload: spec.payload,
         needsConfirm: spec.needsConfirm,
-        meta: spec.meta,
+        meta,
       });
     } catch (error) {
       return { content: `error: ${error && error.message ? error.message : String(error)}` };
@@ -1672,7 +1728,8 @@ export async function createRemoteOps(ctx, options = {}) {
         method === "sshTransfer" ||
         method === "dbRun" ||
         method === "redisRun" ||
-        method === "s3Run";
+        method === "s3Run" ||
+        method === "permissionAssert";
       if (!allowed) return { ok: false, error: "不支持的异步操作" };
       return startTrackedOperation(requestId, () => rpcHandlers[method]({ ...payload, requestId }));
     },
@@ -1742,6 +1799,57 @@ export async function createRemoteOps(ctx, options = {}) {
       } catch (error) {
         const message = String(error && error.message ? error.message : error).slice(0, 300);
         return { ok: false, error: `审批模型调用失败：${message}` };
+      }
+    },
+    async permissionAssert(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const permission = ctx && ctx.permission;
+      if (!permission || typeof permission.assert !== "function" || !permissionHookReady) {
+        return { ok: false, denied: false, error: "宿主权限弹窗不可用" };
+      }
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID.trim() : "";
+      const action = typeof data.action === "string" ? data.action.trim() : "";
+      const resources = Array.isArray(data.resources)
+        ? data.resources
+            .filter((item) => typeof item === "string" && item.trim())
+            .map((item) => item.trim())
+        : [];
+      if (!sessionID || !action || !resources.length) {
+        return { ok: false, denied: false, error: "权限请求参数无效" };
+      }
+      const assertInput = { sessionID, action, resources };
+      const agent = typeof data.agent === "string" ? data.agent.trim() : "";
+      if (agent) assertInput.agent = agent;
+      if (Array.isArray(data.save)) {
+        const save = data.save
+          .filter((item) => typeof item === "string" && item.trim())
+          .map((item) => item.trim());
+        if (save.length) assertInput.save = save;
+      }
+      if (data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)) {
+        assertInput.metadata = data.metadata;
+      }
+      const source = data.source;
+      if (
+        source &&
+        typeof source === "object" &&
+        source.type === "tool" &&
+        typeof source.messageID === "string" &&
+        source.messageID &&
+        typeof source.id === "string" &&
+        source.id
+      ) {
+        assertInput.source = { type: "tool", messageID: source.messageID, id: source.id };
+      }
+      try {
+        await permission.assert(assertInput);
+        return { ok: true, denied: false, error: "" };
+      } catch (error) {
+        const message =
+          error && typeof error.message === "string" && error.message
+            ? error.message
+            : String(error ?? "");
+        return { ok: false, denied: true, error: message || "用户拒绝执行" };
       }
     },
     async driverStatus() {
@@ -2090,6 +2198,24 @@ export async function createRemoteOps(ctx, options = {}) {
   };
 
   rpcRegistration = await ctx.rpc.register(defineRpc(rpcDefinition), rpcHandlers);
+
+  if (ctx.permission && typeof ctx.permission.hook === "function") {
+    try {
+      permissionHookRegistration = await ctx.permission.hook("evaluate", (event) => {
+        if (!event || event.action !== "remote_ops") return;
+        const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata : {};
+        const reason = typeof metadata.reason === "string" ? metadata.reason.trim() : "";
+        event.effect = "ask";
+        if (!event.message) {
+          event.message = reason ? reason.slice(0, 500) : "远程操作需要人工确认";
+        }
+      });
+      permissionHookReady = true;
+    } catch {
+      permissionHookRegistration = null;
+      permissionHookReady = false;
+    }
+  }
 
   toolRegistration = await ctx.tool.transform((editor) => {
     editor.add({
@@ -2746,6 +2872,15 @@ export async function createRemoteOps(ctx, options = {}) {
     } catch {
       // Ignore disposal errors.
     }
+    try {
+      if (permissionHookRegistration && typeof permissionHookRegistration.dispose === "function") {
+        await permissionHookRegistration.dispose();
+      }
+    } catch {
+      // Ignore disposal errors.
+    }
+    permissionHookReady = false;
+    permissionHookRegistration = null;
     jobProgress.clear();
     for (const record of operationRegistry.values()) {
       if (record.timer) clearTimeout(record.timer);

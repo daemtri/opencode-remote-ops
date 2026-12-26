@@ -1951,6 +1951,21 @@ module.exports = plugin.defineWindow((ctx) => {
             updateApprovalScope(ev, approval.globalScope);
           }),
         })
+      ),
+      ui.settingsRow(
+        {
+          key: "settings-page-permission-details-row",
+          id: "remote-ops-permission-details",
+          title: t("settings.permissionDetailsTitle"),
+          description: t("settings.permissionDetailsHint"),
+        },
+        ui.switch({
+          key: "remote-ops-permission-details-switch",
+          checked: permissionDetailsEnabled(settings),
+          onChange: view.Handler((ev) => {
+            updateShowPermissionDetails(ev);
+          }),
+        })
       )
     );
     const children = [
@@ -2190,8 +2205,16 @@ module.exports = plugin.defineWindow((ctx) => {
     };
   }
 
+  function permissionDetailsEnabled(settings) {
+    return !(settings && settings.showPermissionDetails === false);
+  }
+
   function updateSaveOutputSummary(ev) {
     send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+  }
+
+  function updateShowPermissionDetails(ev) {
+    send("updateSettings", { showPermissionDetails: !!(ev && ev.checked) });
   }
 
   function requestExportAudit() {
@@ -2321,6 +2344,34 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     rows.push(ui.col({ key: "settings-approval-who", w: "full", gap: 8 }, whoRows));
     rows.push(...scopeRows);
+    rows.push(
+      ui.row(
+        { key: "settings-permission-details-row", w: "full", gap: 12, align: "center" },
+        [
+          ui.col({ key: "settings-permission-details-text", grow: 1, minW: 0, gap: 2 }, [
+            ui.text(t("settings.permissionDetailsTitle"), {
+              key: "settings-permission-details-title",
+              size: 12,
+              weight: "medium",
+              color: "text-base",
+            }),
+            ui.text(t("settings.permissionDetailsHint"), {
+              key: "settings-permission-details-hint",
+              size: 11,
+              color: "text-weaker",
+              wrap: true,
+            }),
+          ]),
+          ui.switch({
+            key: "remote-ops-permission-details-switch",
+            checked: permissionDetailsEnabled(settings),
+            onChange: view.Handler((ev) => {
+              updateShowPermissionDetails(ev);
+            }),
+          }),
+        ]
+      )
+    );
     return ui.col({ key: "settings-approval-section", w: "full", gap: 8 }, rows);
   }
 

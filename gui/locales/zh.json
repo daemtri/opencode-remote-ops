@@ -108,6 +108,8 @@
   "settings.title": "设置",
   "settings.summaryTitle": "审计保存脱敏输出摘要",
   "settings.summaryHint": "在审计记录里保存最多 2000 字符的脱敏输出，便于事后排查。",
+  "settings.permissionDetailsTitle": "授权弹窗显示操作详情",
+  "settings.permissionDetailsHint": "在 OpenCode 原生授权弹窗中显示要执行的命令、连接名和工具名（写入 metadata.input）；关闭后仅显示权限动作和连接 ID。",
   "settings.clearTitle": "清空审计记录",
   "settings.clearHint": "删除全部审计条目（不影响当前操作流）。已保存 {{count}} 条。",
   "settings.approvalTitle": "审批",
