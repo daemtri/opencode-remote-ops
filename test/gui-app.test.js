@@ -5366,3 +5366,551 @@ test("app half user-facing errors follow the OpenCode interface language", async
     cleanupHost(host);
   }
 });
+
+const BUILTIN_DRIVER_STATUS = {
+  builtin: true,
+  mysql: true,
+  postgres: true,
+  redis: true,
+  s3: true,
+  runtime: "bun",
+  version: "1.4.4",
+};
+
+function addConnectionPayload(overrides = {}) {
+  return {
+    name: "prompt-db",
+    kind: "mysql",
+    readOnly: false,
+    approvalScope: "inherit",
+    dbHost: "db.internal",
+    dbPort: 3306,
+    dbName: "app",
+    dbUser: "app",
+    sshTunnel: "",
+    ...overrides,
+  };
+}
+
+async function waitForAddFinish(host, id) {
+  await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
+  return host.rpc.finishCalls.find((f) => f.input.id === id);
+}
+
+test("add_connection saves after a passing probe when the password is supplied directly", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-direct",
+        action: "add_connection",
+        payload: addConnectionPayload({ dbPassword: "pw-direct" }),
+        needsConfirm: false,
+        meta: { readOnly: false, permission: { sessionID: "s1" } },
+      })
+    );
+    const finished = await waitForAddFinish(host, "job-add-direct");
+    assert.equal(finished.input.result.ok, true);
+    assert.equal(finished.input.result.connection.name, "prompt-db");
+    assert.equal(finished.input.result.connection.kind, "mysql");
+    assert.match(finished.input.result.connection.id, /^c-/);
+    assert.equal(finished.input.result.target, "app@db.internal:3306/app");
+    const savedId = finished.input.result.connection.id;
+    const saved = host.latest.connections.find((c) => c.name === "prompt-db");
+    assert.ok(saved);
+    assert.equal(saved.id, savedId);
+    assert.equal(host.secrets.get("conn." + savedId + ".dbPassword"), "pw-direct");
+    assert.equal((host.latest.pendingSecrets || []).length, 0);
+    const dbCall = host.rpc.calls.find((c) => c.method === "dbRun" && c.input.sql === "SELECT 1");
+    assert.ok(dbCall);
+    assert.equal(dbCall.input.password, "pw-direct");
+    assert.equal(JSON.stringify(host.latest).includes("pw-direct"), false);
+    assert.equal(JSON.stringify(host.storeValues).includes("pw-direct"), false);
+    assert.equal(JSON.stringify(host.rpc.finishCalls).includes("pw-direct"), false);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-add-direct" && op.status === "ok")
+    );
+    const op = host.latest.operations.find((o) => o.id === "job-add-direct");
+    assert.equal(op.sessionId, "s1");
+    assert.equal(op.write, true);
+    assert.equal(op.readOnly, false);
+    assert.match(op.summary, /add mysql connection "prompt-db"/);
+    assert.equal(op.command.includes("pw-direct"), false);
+    assert.equal(op.output.includes("pw-direct"), false);
+    const audit = host.storeValues.audit.find((e) => e.id === "job-add-direct");
+    assert.ok(audit);
+    assert.equal(audit.status, "ok");
+    assert.equal(audit.tool, "add_connection");
+    assert.equal(audit.sessionId, "s1");
+    assert.equal(JSON.stringify(audit).includes("pw-direct"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection prompts for a missing password and never exposes it in snapshots or audit", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-prompt",
+        action: "add_connection",
+        payload: {
+          name: "prompt-ssh",
+          kind: "ssh",
+          readOnly: false,
+          approvalScope: "inherit",
+          host: "10.0.0.7",
+          port: 22,
+          username: "deploy",
+          auth: "password",
+        },
+        needsConfirm: false,
+        meta: { readOnly: false, permission: { sessionID: "s1" } },
+      })
+    );
+    await waitFor(
+      () =>
+        host.latest.pendingSecrets &&
+        host.latest.pendingSecrets.some((p) => p.jobId === "job-add-prompt")
+    );
+    const item = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-prompt");
+    assert.equal(item.mode, "prompt");
+    assert.equal(item.secretKind, "sshPassword");
+    assert.equal(item.allowEmpty, false);
+    assert.equal(item.connectionName, "prompt-ssh");
+    assert.equal(item.target, "deploy@10.0.0.7:22");
+    assert.equal(host.rpc.calls.some((c) => c.method === "sshProbe"), false);
+    assert.equal(JSON.stringify(host.latest).includes("typed-pw"), false);
+
+    host.latest.request("provideSecret", { id: "unknown-id", value: "ignored" });
+    host.latest.request("provideSecret", { id: item.id, value: "typed-pw" });
+    const finished = await waitForAddFinish(host, "job-add-prompt");
+    assert.equal(finished.input.result.ok, true);
+    const probe = host.rpc.calls.find((c) => c.method === "sshProbe");
+    assert.ok(probe);
+    assert.equal(probe.input.password, "typed-pw");
+    assert.equal(probe.input.host, "10.0.0.7");
+    const savedId = finished.input.result.connection.id;
+    assert.equal(host.secrets.get("conn." + savedId + ".sshPassword"), "typed-pw");
+    await waitFor(() => (host.latest.pendingSecrets || []).length === 0);
+    assert.equal(JSON.stringify(host.latest).includes("typed-pw"), false);
+    assert.equal(JSON.stringify(host.storeValues).includes("typed-pw"), false);
+    assert.equal(JSON.stringify(host.rpc.finishCalls).includes("typed-pw"), false);
+    const audit = host.storeValues.audit.find((e) => e.id === "job-add-prompt");
+    assert.equal(audit.status, "ok");
+    assert.equal(JSON.stringify(audit).includes("typed-pw"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection rejects invalid prechecks, duplicates and failed probes without saving", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-invalid",
+        action: "add_connection",
+        payload: addConnectionPayload({ dbHost: "", dbPassword: "pw-invalid" }),
+        needsConfirm: false,
+      })
+    );
+    const invalid = await waitForAddFinish(host, "job-add-invalid");
+    assert.equal(invalid.input.result.ok, false);
+    assert.match(invalid.input.result.error, /连接信息有误/);
+    assert.equal(host.latest.connections.length, 0);
+
+    host.latest.request("saveConnection", {
+      name: "dup",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw-existing",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const dbRunsBefore = host.rpc.calls.filter((c) => c.method === "dbRun").length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-dup",
+        action: "add_connection",
+        payload: addConnectionPayload({ name: "dup", dbPassword: "pw-dup" }),
+        needsConfirm: false,
+      })
+    );
+    const dup = await waitForAddFinish(host, "job-add-dup");
+    assert.equal(dup.input.result.ok, false);
+    assert.match(dup.input.result.error, /同名|已存在/);
+    assert.equal(host.latest.connections.length, 1);
+    assert.equal(host.rpc.calls.filter((c) => c.method === "dbRun").length, dbRunsBefore);
+
+    host.rpc.dbRunHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "access denied for pw-bad",
+      cancelled: false,
+      timedOut: false,
+    });
+    const secretsBefore = host.secrets.size;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-fail",
+        action: "add_connection",
+        payload: addConnectionPayload({ name: "bad-probe", dbPassword: "pw-bad" }),
+        needsConfirm: false,
+      })
+    );
+    const failed = await waitForAddFinish(host, "job-add-fail");
+    assert.equal(failed.input.result.ok, false);
+    assert.match(failed.input.result.error, /连接测试未通过/);
+    assert.match(failed.input.result.error, /\[REDACTED\]/);
+    assert.equal(failed.input.result.error.includes("pw-bad"), false);
+    assert.equal(host.latest.connections.length, 1);
+    assert.equal(host.secrets.size, secretsBefore);
+    assert.equal(JSON.stringify(host.latest).includes("pw-bad"), false);
+    assert.equal(JSON.stringify(host.storeValues).includes("pw-bad"), false);
+    const failedAudit = host.storeValues.audit.find((e) => e.id === "job-add-fail");
+    assert.equal(failedAudit.status, "error");
+    assert.equal(JSON.stringify(failedAudit).includes("pw-bad"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection rejects empty required secrets and supports user cancellation", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-empty",
+        action: "add_connection",
+        payload: addConnectionPayload(),
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-empty")
+    );
+    const emptyItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-empty");
+    host.latest.request("provideSecret", { id: emptyItem.id, value: "" });
+    const emptyFinished = await waitForAddFinish(host, "job-add-empty");
+    assert.equal(emptyFinished.input.result.ok, false);
+    assert.match(emptyFinished.input.result.error, /凭据不能为空/);
+    assert.equal(host.latest.connections.length, 0);
+    assert.equal(host.secrets.size, 0);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-cancel",
+        action: "add_connection",
+        payload: {
+          name: "cancel-ssh",
+          kind: "ssh",
+          readOnly: false,
+          host: "10.0.0.7",
+          port: 22,
+          username: "deploy",
+          auth: "password",
+        },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-cancel")
+    );
+    const cancelItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-cancel");
+    host.latest.request("provideSecret", { id: cancelItem.id, value: null });
+    const cancelled = await waitForAddFinish(host, "job-add-cancel");
+    assert.equal(cancelled.input.result.cancelled, true);
+    assert.match(cancelled.input.result.error, /取消/);
+    assert.equal(host.latest.connections.length, 0);
+    assert.equal(host.secrets.size, 0);
+    await waitFor(() => (host.latest.pendingSecrets || []).length === 0);
+    const audit = host.storeValues.audit.find((e) => e.id === "job-add-cancel");
+    assert.equal(audit.status, "cancelled");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection handles input timeout and tool cancellation without saving", async () => {
+  const timeoutHost = start({
+    driverStatusResponse: BUILTIN_DRIVER_STATUS,
+    taskScale: 0.001,
+  });
+  try {
+    await waitFor(() => timeoutHost.latest);
+    timeoutHost.rpc.incoming.push(
+      makeReq({
+        id: "job-add-timeout",
+        action: "add_connection",
+        payload: addConnectionPayload(),
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (timeoutHost.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-timeout")
+    );
+    const timed = await waitForAddFinish(timeoutHost, "job-add-timeout");
+    assert.equal(timed.input.result.ok, false);
+    assert.equal(timed.input.result.timedOut, true);
+    assert.match(timed.input.result.error, /超时/);
+    assert.equal(timeoutHost.latest.connections.length, 0);
+    await waitFor(() => (timeoutHost.latest.pendingSecrets || []).length === 0);
+    const audit = timeoutHost.storeValues.audit.find((e) => e.id === "job-add-timeout");
+    assert.equal(audit.status, "timeout");
+  } finally {
+    cleanupHost(timeoutHost);
+  }
+
+  const cancelHost = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => cancelHost.latest);
+    cancelHost.rpc.incoming.push(
+      makeReq({
+        id: "job-add-tool-cancel",
+        action: "add_connection",
+        payload: addConnectionPayload(),
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (cancelHost.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-tool-cancel")
+    );
+    cancelHost.rpc.cancelSet.add("job-add-tool-cancel");
+    const cancelled = await waitForAddFinish(cancelHost, "job-add-tool-cancel");
+    assert.equal(cancelled.input.result.cancelled, true);
+    assert.equal(cancelHost.latest.connections.length, 0);
+    await waitFor(() => (cancelHost.latest.pendingSecrets || []).length === 0);
+  } finally {
+    cleanupHost(cancelHost);
+  }
+});
+
+test("add_connection supports Redis empty password, S3 direct secret and the SSH key form flow", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.redisRunHandler = () => ({
+      resultText: '"PONG"',
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.s3RunHandler = () => ({
+      resultText: "objects: 0",
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-redis",
+        action: "add_connection",
+        payload: {
+          name: "cache",
+          kind: "redis",
+          readOnly: false,
+          dbHost: "redis.local",
+          dbPort: 6379,
+          dbName: "0",
+          dbUser: "",
+          sshTunnel: "",
+        },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-redis")
+    );
+    const redisItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-redis");
+    assert.equal(redisItem.secretKind, "dbPassword");
+    assert.equal(redisItem.allowEmpty, true);
+    host.latest.request("provideSecret", { id: redisItem.id, value: "" });
+    const redisDone = await waitForAddFinish(host, "job-add-redis");
+    assert.equal(redisDone.input.result.ok, true);
+    const redisCall = host.rpc.calls.find((c) => c.method === "redisRun");
+    assert.ok(redisCall);
+    assert.deepEqual(redisCall.input.args, ["PING"]);
+    assert.equal(redisCall.input.password, "");
+    const redisId = redisDone.input.result.connection.id;
+    assert.equal(host.secrets.has("conn." + redisId + ".dbPassword"), false);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-s3",
+        action: "add_connection",
+        payload: {
+          name: "assets",
+          kind: "s3",
+          readOnly: false,
+          s3Endpoint: "",
+          s3Region: "us-east-1",
+          s3Bucket: "my-bucket",
+          s3AccessKeyId: "AKIA123",
+          s3SecretAccessKey: "s3-secret",
+          s3SessionToken: "",
+          s3VirtualHostedStyle: false,
+        },
+        needsConfirm: false,
+      })
+    );
+    const s3Done = await waitForAddFinish(host, "job-add-s3");
+    assert.equal(s3Done.input.result.ok, true);
+    const s3Call = host.rpc.calls.find(
+      (c) => c.method === "s3Run" && c.input.bucket === "my-bucket"
+    );
+    assert.ok(s3Call);
+    assert.equal(s3Call.input.action, "list");
+    assert.equal(s3Call.input.maxKeys, 1);
+    assert.equal(s3Call.input.secretAccessKey, "s3-secret");
+    assert.equal(JSON.stringify(host.latest).includes("s3-secret"), false);
+
+    host.rpc.sshProbeHandler = () => ({
+      ok: true,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-form",
+        action: "add_connection",
+        payload: {
+          name: "keyconn",
+          kind: "ssh",
+          readOnly: false,
+          approvalScope: "inherit",
+          tags: ["prod"],
+          host: "10.0.0.8",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+        },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-form")
+    );
+    const formItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-form");
+    assert.equal(formItem.mode, "connectionForm");
+    assert.equal(formItem.prefill.name, "keyconn");
+    assert.equal(formItem.prefill.host, "10.0.0.8");
+    assert.equal(formItem.prefill.username, "deploy");
+    assert.deepEqual(formItem.prefill.tags, ["prod"]);
+    assert.equal(Object.prototype.hasOwnProperty.call(formItem.prefill, "sshKey"), false);
+    host.latest.request("saveConnection", {
+      name: "keyconn",
+      kind: "ssh",
+      readOnly: false,
+      approvalScope: "inherit",
+      tags: ["prod"],
+      host: "10.0.0.8",
+      port: "22",
+      username: "deploy",
+      auth: "key",
+      sshKey: SHORT_KEY,
+      sshPassphrase: "",
+      sshPassword: "",
+      addJobId: "job-add-form",
+    });
+    const formDone = await waitForAddFinish(host, "job-add-form");
+    assert.equal(formDone.input.result.ok, true);
+    assert.equal(formDone.input.result.connection.name, "keyconn");
+    assert.equal(
+      host.secrets.get("conn." + formDone.input.result.connection.id + ".sshKey"),
+      SHORT_KEY
+    );
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-form-cancel",
+        action: "add_connection",
+        payload: {
+          name: "keyconn-cancel",
+          kind: "ssh",
+          readOnly: false,
+          host: "10.0.0.9",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+        },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-form-cancel")
+    );
+    const countBefore = host.latest.connections.length;
+    host.latest.request("cancelAddConnection", { jobId: "job-add-form-cancel" });
+    const formCancelled = await waitForAddFinish(host, "job-add-form-cancel");
+    assert.equal(formCancelled.input.result.cancelled, true);
+    assert.equal(host.latest.connections.length, countBefore);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-key-direct",
+        action: "add_connection",
+        payload: {
+          name: "keydirect",
+          kind: "ssh",
+          readOnly: false,
+          host: "10.0.0.10",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+          sshKey: SHORT_KEY,
+          sshPassphrase: "",
+        },
+        needsConfirm: false,
+      })
+    );
+    const directKey = await waitForAddFinish(host, "job-add-key-direct");
+    assert.equal(directKey.input.result.ok, true);
+    assert.equal(
+      host.secrets.get("conn." + directKey.input.result.connection.id + ".sshKey"),
+      SHORT_KEY
+    );
+    assert.equal(JSON.stringify(host.latest).includes("PRIVATE KEY"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});

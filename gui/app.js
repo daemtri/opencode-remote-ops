@@ -30,6 +30,7 @@ const REQUEST_TIMEOUT_SEC = 5;
 const APPROVAL_RPC_TIMEOUT_SEC = 30;
 const HOST_PERMISSION_TIMEOUT_SEC = 3600;
 const HOST_PERMISSION_ACTION = "remote_ops";
+const ADD_CONNECTION_INPUT_TIMEOUT_SEC = 300;
 
 module.exports = plugin.defineApp((ctx) => {
   const Store = ctx.GetService("Store");
@@ -129,6 +130,7 @@ module.exports = plugin.defineApp((ctx) => {
   const runtime = new Map();
   const jobs = new Map();
   const pendingConfirms = new Map();
+  const pendingSecrets = new Map();
   const watchedDirs = new Set();
   const rpcErrorsLogged = new Set();
   let opsList = [];
@@ -492,6 +494,7 @@ module.exports = plugin.defineApp((ctx) => {
       connections,
       operations,
       pendingConfirms: confirms,
+      pendingSecrets: buildPendingSecretList(),
       settings: readSettings(),
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
@@ -1357,6 +1360,23 @@ module.exports = plugin.defineApp((ctx) => {
     });
   }
 
+  function createTestState(id) {
+    return {
+      id,
+      cancelled: false,
+      probeRequestId: "",
+      probeKind: "",
+      tunnelId: "",
+      secrets: null,
+      cancel() {
+        if (this.cancelled) return;
+        this.cancelled = true;
+        cancelTestProbe(this);
+        stopTestTunnel(this);
+      },
+    };
+  }
+
   async function loadTestSecrets(payload, prev) {
     const kind = payload.kind;
     const out = {
@@ -1674,6 +1694,12 @@ module.exports = plugin.defineApp((ctx) => {
 
   function makeSummaryRaw(action, payload) {
     const p = payload && typeof payload === "object" ? payload : {};
+    if (action === "add_connection") {
+      const kindText = collapse(p.kind, 20);
+      const nameText = collapse(p.name, 60);
+      const targetText = collapse(addConnectionTarget(p), 180);
+      return `add ${kindText} connection "${nameText}"${targetText ? " " + targetText : ""}`;
+    }
     if (action === "ssh_exec") return "ssh: " + collapse(p.command, 180);
     if (action === "ssh_upload") {
       return "ssh upload " + collapse(p.localPath, 180) + " -> " + collapse(p.remotePath, 180);
@@ -2029,11 +2055,514 @@ module.exports = plugin.defineApp((ctx) => {
     return out;
   }
 
+  function addConnectionTarget(payload) {
+    try {
+      return commands.connectionTarget(buildConnectionMeta(payload || {}, "pending", 0));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function clearAddConnectionSecrets(payload) {
+    if (!payload || typeof payload !== "object") return;
+    for (const field of [
+      "sshKey",
+      "sshPassphrase",
+      "sshPassword",
+      "dbPassword",
+      "s3SecretAccessKey",
+      "s3SessionToken",
+    ]) {
+      delete payload[field];
+    }
+  }
+
+  function scrubAddConnectionSecrets(text, payload) {
+    let out = String(text === undefined || text === null ? "" : text);
+    const p = payload && typeof payload === "object" ? payload : {};
+    for (const field of [
+      "sshKey",
+      "sshPassphrase",
+      "sshPassword",
+      "dbPassword",
+      "s3SecretAccessKey",
+      "s3SessionToken",
+    ]) {
+      const value = typeof p[field] === "string" ? p[field] : "";
+      if (value) out = out.split(value).join("[REDACTED]");
+    }
+    return redactSecrets(out);
+  }
+
+  function buildAddConnectionPrefill(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const kind =
+      p.kind === "mysql" || p.kind === "postgres" || p.kind === "redis" || p.kind === "s3"
+        ? p.kind
+        : "ssh";
+    const base = {
+      name: String(p.name || ""),
+      kind,
+      readOnly: p.readOnly === true,
+      approvalScope: commands.normalizeConnectionApprovalScope(p.approvalScope, "inherit"),
+      tags: Array.isArray(p.tags) ? p.tags.map((item) => String(item)) : [],
+    };
+    if (kind === "ssh") {
+      return {
+        ...base,
+        host: String(p.host || ""),
+        port: Number(p.port || 22),
+        username: String(p.username || ""),
+        auth: p.auth === "password" ? "password" : "key",
+      };
+    }
+    if (kind === "s3") {
+      return {
+        ...base,
+        s3Endpoint: String(p.s3Endpoint || ""),
+        s3Region: String(p.s3Region || "us-east-1"),
+        s3Bucket: String(p.s3Bucket || ""),
+        s3AccessKeyId: String(p.s3AccessKeyId || ""),
+        s3VirtualHostedStyle: p.s3VirtualHostedStyle === true,
+      };
+    }
+    return {
+      ...base,
+      dbHost: String(p.dbHost || ""),
+      dbPort: Number(p.dbPort || (kind === "postgres" ? 5432 : kind === "redis" ? 6379 : 3306)),
+      dbName: String(p.dbName || (kind === "redis" ? "0" : "")),
+      dbUser: String(p.dbUser || ""),
+      sshTunnel: String(p.sshTunnel || ""),
+    };
+  }
+
+  function addConnectionSecretRequirement(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const kind = p.kind;
+    if (kind === "ssh") {
+      const auth = p.auth === "password" ? "password" : "key";
+      if (auth === "password") {
+        if (!p.sshPassword) {
+          return { mode: "prompt", secretKind: "sshPassword", allowEmpty: false };
+        }
+        return null;
+      }
+      if (!String(p.sshKey || "").trim()) return { mode: "connectionForm" };
+      return null;
+    }
+    if (kind === "s3") {
+      if (!String(p.s3SecretAccessKey || "").trim()) {
+        return { mode: "prompt", secretKind: "s3SecretAccessKey", allowEmpty: false };
+      }
+      return null;
+    }
+    if (kind === "redis") {
+      if (typeof p.dbPassword !== "string" || p.dbPassword.length === 0) {
+        return { mode: "prompt", secretKind: "dbPassword", allowEmpty: true };
+      }
+      return null;
+    }
+    if (!p.dbPassword) {
+      return { mode: "prompt", secretKind: "dbPassword", allowEmpty: false };
+    }
+    return null;
+  }
+
+  function buildPendingSecretList() {
+    const out = [];
+    for (const entry of pendingSecrets.values()) {
+      const item = {
+        id: entry.id,
+        mode: entry.mode,
+        jobId: entry.jobId,
+        connectionName: entry.connectionName,
+        kind: entry.kind,
+        target: entry.target,
+      };
+      if (entry.mode === "prompt") {
+        item.secretKind = entry.secretKind;
+        item.allowEmpty = entry.allowEmpty === true;
+      } else {
+        item.prefill = entry.prefill ? { ...entry.prefill } : {};
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  function requestAddConnectionInput(job, data) {
+    return new Promise((resolve) => {
+      const id = "secret-" + job.id;
+      let settled = false;
+      let timeoutHandle = null;
+      const entry = {
+        id,
+        jobId: job.id,
+        mode: data.mode,
+        secretKind: data.secretKind || "",
+        allowEmpty: data.allowEmpty === true,
+        connectionName: String(data.connectionName || ""),
+        kind: String(data.kind || ""),
+        target: String(data.target || ""),
+        prefill: data.prefill || null,
+        resolve: null,
+      };
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutHandle && typeof timeoutHandle.cancel === "function") timeoutHandle.cancel();
+        timeoutHandle = null;
+        if (pendingSecrets.get(id) === entry) pendingSecrets.delete(id);
+        if (job.addConnection) {
+          if (job.addConnection.pendingSecretId === id) job.addConnection.pendingSecretId = "";
+          if (job.addConnection.waitResolve === done) job.addConnection.waitResolve = null;
+        }
+        if (!disposed) bump(true);
+        resolve(result);
+      };
+      entry.resolve = done;
+      pendingSecrets.set(id, entry);
+      job.addConnection =
+        job.addConnection && typeof job.addConnection === "object" ? job.addConnection : {};
+      job.addConnection.pendingSecretId = id;
+      job.addConnection.waitResolve = done;
+      timeoutHandle = task.delay(ADD_CONNECTION_INPUT_TIMEOUT_SEC, () => {
+        if (pendingSecrets.get(id) === entry) done({ timedOut: true });
+      });
+      bump(true);
+    });
+  }
+
+  function handleProvideSecret(payload) {
+    const id = String(payload && payload.id ? payload.id : "");
+    const entry = pendingSecrets.get(id);
+    if (!entry || entry.mode !== "prompt" || typeof entry.resolve !== "function") return;
+    const raw = payload ? payload.value : null;
+    const cancelled = raw === null || raw === undefined;
+    const value = typeof raw === "string" ? raw : "";
+    const error = payload && typeof payload.error === "string" ? payload.error : "";
+    entry.resolve({ cancelled, value, error });
+  }
+
+  function handleCancelAddConnection(payload) {
+    const jobId = String(payload && payload.jobId ? payload.jobId : "");
+    const job = jobs.get(jobId);
+    if (!job || job.action !== "add_connection" || !job.addConnection) return;
+    if (typeof job.addConnection.waitResolve === "function") {
+      job.addConnection.waitResolve({
+        cancelled: true,
+        error: t("errors.addConnectionCancelled"),
+      });
+    }
+  }
+
+  function findAddConnectionFormJob(jobId) {
+    const job = jobs.get(String(jobId || ""));
+    if (!job || job.action !== "add_connection" || !job.addConnection) return null;
+    if (typeof job.addConnection.waitResolve !== "function") return null;
+    return job;
+  }
+
+  function settleAddConnectionFormJob(job, result) {
+    if (!job || !job.addConnection || typeof job.addConnection.waitResolve !== "function") return;
+    job.addConnection.waitResolve(result);
+  }
+
+  function handleAddConnectionRequest(req, dir) {
+    const id = String(req.id);
+    if (jobs.has(id)) return;
+    const payload = req.payload && typeof req.payload === "object" ? { ...req.payload } : {};
+    const name = String(payload.name || "").trim();
+    const kind = String(payload.kind || "").trim();
+    const rawSummary = makeSummaryRaw("add_connection", payload);
+    const commandText = makeCommandText("add_connection", payload);
+    const permission = normalizePermissionContext(req.meta && req.meta.permission);
+    const sessionId = permission ? permission.sessionID : "";
+    const op = createOp(
+      { ...req, meta: { ...(req.meta || {}), readOnly: false } },
+      { id: "", name: name || t("errors.unknownConnection"), kind },
+      rawSummary,
+      commandText,
+      sessionId
+    );
+    const job = {
+      id,
+      action: "add_connection",
+      connectionId: "",
+      connectionName: name || t("errors.unknownConnection"),
+      kind,
+      tool: "add_connection",
+      payload,
+      needsConfirm: false,
+      readOnly: false,
+      write: true,
+      summary: op.summary,
+      confirmSummary: rawSummary.slice(0, 300),
+      permission,
+      sessionId,
+      dir: dir || null,
+      op,
+      phase: "running",
+      handle: null,
+      cancelRequested: false,
+      cancelReason: "",
+      cancelDefault: false,
+      finished: false,
+      sql: "",
+      builtinRequestId: "",
+      builtinKind: "",
+      builtinCancelSent: false,
+      addConnection: {},
+    };
+    jobs.set(id, job);
+    trimOperations();
+    op.status = "running";
+    op.startedAt = System.Now();
+    bump(true);
+    task.spawn(() => runAddConnectionJob(job));
+  }
+
+  async function runAddConnectionJob(job) {
+    const payload = job.payload;
+    const connName = job.connectionName;
+    const kind = job.kind;
+    const target = addConnectionTarget(payload);
+    const finishError = (status, error, extra) =>
+      finalizeJob(job, {
+        status,
+        exitCode: null,
+        error,
+        result: { ok: false, error, ...(extra || {}) },
+      });
+    const finishCancelled = (message) => {
+      const error = message || t("errors.addConnectionCancelled");
+      return finalizeJob(job, {
+        status: "cancelled",
+        exitCode: null,
+        error,
+        result: { ok: false, cancelled: true, error },
+      });
+    };
+    try {
+      const validation = commands.validateConnectionInput(payload, null, {
+        requireSecrets: false,
+      });
+      if (!validation.ok) {
+        await finishError(
+          "error",
+          t("errors.invalidConnection", {
+            errors: validation.errors.join(t("common.listSeparator")),
+          })
+        );
+        return;
+      }
+      const duplicate = commands.findDuplicateConnectionName(readConnections(), payload, "");
+      if (duplicate) {
+        await finishError(
+          "error",
+          t("errors.duplicateName", {
+            name: duplicate.name || duplicate.id,
+            kind: duplicate.kind,
+          })
+        );
+        return;
+      }
+      if (!secretsAvailable()) {
+        await finishError("error", t("errors.keychainRetry"));
+        return;
+      }
+      if (kind !== "ssh" && kind !== "s3") {
+        const tunnelId = String(payload.sshTunnel || "").trim();
+        if (tunnelId) {
+          const tunnelConn = readConnections().find((c) => c.id === tunnelId);
+          if (!tunnelConn || tunnelConn.kind !== "ssh") {
+            await finishError("error", t("errors.tunnelMissing"));
+            return;
+          }
+        }
+      }
+      if (job.cancelRequested) {
+        await finishCancelled(job.cancelReason);
+        return;
+      }
+
+      const requirement = addConnectionSecretRequirement(payload);
+      if (requirement) {
+        if (requirement.mode === "connectionForm") {
+          const prefill = buildAddConnectionPrefill(payload);
+          const result = await requestAddConnectionInput(job, {
+            mode: "connectionForm",
+            connectionName: connName,
+            kind,
+            target,
+            prefill,
+          });
+          if (job.cancelRequested || (result && result.cancelled)) {
+            await finishCancelled((result && result.error) || job.cancelReason);
+            return;
+          }
+          if (result && result.timedOut) {
+            await finishError("timeout", t("errors.addConnectionInputTimeout"), {
+              timedOut: true,
+            });
+            return;
+          }
+          if (result && result.error) {
+            await finishError("error", String(result.error));
+            return;
+          }
+          if (result && result.saved && result.meta) {
+            const meta = result.meta;
+            job.connectionId = meta.id;
+            job.connectionName = meta.name;
+            job.kind = meta.kind;
+            job.op.connectionId = meta.id;
+            job.op.connectionName = meta.name;
+            job.op.kind = meta.kind;
+            await finalizeJob(job, {
+              status: "ok",
+              exitCode: null,
+              error: "",
+              result: {
+                ok: true,
+                connection: commands.sanitizeConnection(meta),
+                target: commands.connectionTarget(meta),
+              },
+            });
+            return;
+          }
+          await finishError("error", t("errors.unsupportedOperation"));
+          return;
+        }
+
+        const result = await requestAddConnectionInput(job, {
+          mode: "prompt",
+          secretKind: requirement.secretKind,
+          allowEmpty: requirement.allowEmpty === true,
+          connectionName: connName,
+          kind,
+          target,
+        });
+        if (job.cancelRequested || (result && result.cancelled && !result.error)) {
+          await finishCancelled((result && result.error) || job.cancelReason);
+          return;
+        }
+        if (result && result.timedOut) {
+          await finishError("timeout", t("errors.addConnectionInputTimeout"), {
+            timedOut: true,
+          });
+          return;
+        }
+        if (result && result.error) {
+          await finishError("error", String(result.error));
+          return;
+        }
+        const value = result && typeof result.value === "string" ? result.value : "";
+        if (!requirement.allowEmpty && value.length === 0) {
+          await finishError("error", t("errors.addConnectionSecretEmpty"));
+          return;
+        }
+        payload[requirement.secretKind] = value;
+      }
+      if (job.cancelRequested) {
+        await finishCancelled(job.cancelReason);
+        return;
+      }
+
+      const fullValidation = commands.validateConnectionInput(payload, null);
+      if (!fullValidation.ok) {
+        await finishError(
+          "error",
+          t("errors.invalidConnection", {
+            errors: fullValidation.errors.join(t("common.listSeparator")),
+          })
+        );
+        return;
+      }
+
+      const testState = createTestState(job.id);
+      job.addConnection.testState = testState;
+      job.phase = "testing";
+      bump(true);
+      let testError = "";
+      try {
+        await runConnectionTest(payload, null, testState);
+      } catch (e) {
+        testError = scrubAddConnectionSecrets(errorText(e), payload).slice(0, 600);
+      } finally {
+        stopTestTunnel(testState);
+        testState.secrets = null;
+        if (job.addConnection.testState === testState) job.addConnection.testState = null;
+      }
+      if (job.cancelRequested || testState.cancelled) {
+        await finishCancelled(job.cancelReason);
+        return;
+      }
+      if (testError) {
+        await finishError(
+          "error",
+          t("errors.addConnectionTestFailed", { detail: testError })
+        );
+        return;
+      }
+
+      let meta;
+      try {
+        meta = await persistConnection(payload, null);
+      } catch (e) {
+        const detail = scrubAddConnectionSecrets(errorText(e), payload).slice(0, 600);
+        await finishError("error", t("errors.saveConnectionFailed", { detail }));
+        return;
+      }
+      job.connectionId = meta.id;
+      job.connectionName = meta.name;
+      job.kind = meta.kind;
+      job.op.connectionId = meta.id;
+      job.op.connectionName = meta.name;
+      job.op.kind = meta.kind;
+      await finalizeJob(job, {
+        status: "ok",
+        exitCode: null,
+        error: "",
+        result: {
+          ok: true,
+          connection: commands.sanitizeConnection(meta),
+          target: commands.connectionTarget(meta),
+        },
+      });
+    } catch (e) {
+      const detail = scrubAddConnectionSecrets(errorText(e), payload).slice(0, 600);
+      await finishError("error", detail);
+    } finally {
+      const add = job.addConnection;
+      if (add) {
+        if (add.testState) {
+          try {
+            add.testState.cancel();
+          } catch (e) {
+            // ignore
+          }
+          add.testState = null;
+        }
+        if (typeof add.waitResolve === "function") {
+          add.waitResolve({ cancelled: true, error: t("errors.addConnectionCancelled") });
+        } else if (add.pendingSecretId) {
+          pendingSecrets.delete(add.pendingSecretId);
+        }
+      }
+      clearAddConnectionSecrets(payload);
+    }
+  }
+
   function handleIncomingRequest(req, dir) {
     const id = String(req.id);
     const action = String(req.action || "");
     if (action === "list_connections") {
       finishRemoteJob({ id, dir: dir || null, finished: false }, { connections: snapshotConnectionList() });
+      return;
+    }
+    if (action === "add_connection") {
+      handleAddConnectionRequest(req, dir || null);
       return;
     }
     if (jobs.has(id)) return;
@@ -3308,6 +3837,16 @@ module.exports = plugin.defineApp((ctx) => {
     job.cancelRequested = true;
     job.cancelDefault = !reason;
     job.cancelReason = reason || t("errors.cancelled");
+    if (job.action === "add_connection") {
+      const add = job.addConnection;
+      if (add) {
+        if (add.testState && typeof add.testState.cancel === "function") add.testState.cancel();
+        if (typeof add.waitResolve === "function") {
+          add.waitResolve({ cancelled: true, error: job.cancelReason });
+        }
+      }
+      return;
+    }
     if (job.phase === "confirm" || job.phase === "approving" || job.phase === "permission") {
       pendingConfirms.delete(job.id);
       finalizeCancelled(job);
@@ -3420,20 +3959,7 @@ module.exports = plugin.defineApp((ctx) => {
         }
       }
     }
-    const testState = {
-      id: testId,
-      cancelled: false,
-      probeRequestId: "",
-      probeKind: "",
-      tunnelId: "",
-      secrets: null,
-      cancel() {
-        if (this.cancelled) return;
-        this.cancelled = true;
-        cancelTestProbe(this);
-        stopTestTunnel(this);
-      },
-    };
+    const testState = createTestState(testId);
     connectionTest = { id: testId, status: "testing", message: "" };
     activeConnectionTest = testState;
     bump(true);
@@ -3475,20 +4001,24 @@ module.exports = plugin.defineApp((ctx) => {
 
   function handleSaveConnection(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
+    const addJob = p.addJobId ? findAddConnectionFormJob(String(p.addJobId)) : null;
+    const fail = (message) => {
+      setNotice("error", message);
+      settleAddConnectionFormJob(addJob, { error: message });
+    };
     const existingId = p.id ? String(p.id) : "";
     const prev = existingId ? readConnections().find((c) => c.id === existingId) || null : null;
     if (existingId && !prev) {
-      setNotice("error", t("errors.editMissingApp"));
+      fail(t("errors.editMissingApp"));
       return;
     }
     if (prev && p.kind !== prev.kind) {
-      setNotice("error", t("errors.kindImmutable"));
+      fail(t("errors.kindImmutable"));
       return;
     }
     const validation = commands.validateConnectionInput(p, prev);
     if (!validation.ok) {
-      setNotice(
-        "error",
+      fail(
         t("errors.invalidConnection", {
           errors: validation.errors.join(t("common.listSeparator")),
         })
@@ -3497,8 +4027,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const duplicate = commands.findDuplicateConnectionName(readConnections(), p, existingId);
     if (duplicate) {
-      setNotice(
-        "error",
+      fail(
         t("errors.duplicateName", {
           name: duplicate.name || duplicate.id,
           kind: duplicate.kind,
@@ -3507,7 +4036,7 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     if (!secretsAvailable()) {
-      setNotice("error", t("errors.keychainRetry"));
+      fail(t("errors.keychainRetry"));
       return;
     }
     if (p.kind !== "ssh" && p.kind !== "s3") {
@@ -3515,7 +4044,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (tunnelId) {
         const tunnelConn = readConnections().find((c) => c.id === tunnelId);
         if (!tunnelConn || tunnelConn.kind !== "ssh") {
-          setNotice("error", t("errors.tunnelMissing"));
+          fail(t("errors.tunnelMissing"));
           return;
         }
       }
@@ -3528,13 +4057,17 @@ module.exports = plugin.defineApp((ctx) => {
       }
     }
     const copy = { ...p };
+    delete copy.addJobId;
     task.spawn(async () => {
       try {
-        await persistConnection(copy, prev);
+        const meta = await persistConnection(copy, prev);
         notice = null;
+        settleAddConnectionFormJob(addJob, { saved: true, meta });
         bump(true);
       } catch (e) {
-        setNotice("error", t("errors.saveConnectionFailed", { detail: errorText(e) }));
+        const message = t("errors.saveConnectionFailed", { detail: errorText(e) });
+        setNotice("error", message);
+        settleAddConnectionFormJob(addJob, { error: message });
       }
     });
   }
@@ -3697,6 +4230,8 @@ module.exports = plugin.defineApp((ctx) => {
       } else if (kind === "disconnect") {
         if (p.id) handleDisconnect(String(p.id));
       } else if (kind === "confirm") handleConfirm(p);
+      else if (kind === "provideSecret") handleProvideSecret(p);
+      else if (kind === "cancelAddConnection") handleCancelAddConnection(p);
       else if (kind === "reportLocale") {
         const locale = typeof p.locale === "string" ? p.locale.trim().slice(0, 64) : "";
         if (locale) reportedLocale = locale;
@@ -3922,6 +4457,14 @@ module.exports = plugin.defineApp((ctx) => {
       job.cancelRequested = true;
       job.cancelReason = t("errors.pluginUnloaded");
       pendingConfirms.delete(job.id);
+      if (
+        job.action === "add_connection" &&
+        job.addConnection &&
+        job.addConnection.testState &&
+        typeof job.addConnection.testState.cancel === "function"
+      ) {
+        job.addConnection.testState.cancel();
+      }
       if (job.builtinRequestId && !job.builtinCancelSent) {
         job.builtinCancelSent = true;
         const cancelMethod =
@@ -3949,6 +4492,7 @@ module.exports = plugin.defineApp((ctx) => {
       rt.error = "";
     }
     pendingConfirms.clear();
+    pendingSecrets.clear();
   }
 
   // ------------------------------------------------------------------ boot
