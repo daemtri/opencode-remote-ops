@@ -2939,7 +2939,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const prefill = item.prefill && typeof item.prefill === "object" ? item.prefill : {};
     clearFormTest(true);
     formOpenedFromManager = false;
-    resetFormFor({ ...prefill, id: "" }, prefill.kind);
+    resetFormFor({ ...prefill, id: prefill.id || "" }, prefill.kind);
     form.addJobId = item.jobId;
     rev.Fire();
     try {

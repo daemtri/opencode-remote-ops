@@ -3166,3 +3166,98 @@ test("SSH key form closes when its pending secret prompt disappears", async () =
     cleanupWindow(host);
   }
 });
+
+test("update_connection form assist opens the prefilled edit form and saves with id and addJobId", async () => {
+  const updatePrompt = {
+    id: "secret-job-upd-form",
+    mode: "connectionForm",
+    jobId: "job-upd-form",
+    connectionName: "prod-web",
+    kind: "ssh",
+    target: "deploy@10.0.0.9:22",
+    prefill: {
+      id: "c1",
+      name: "prod-web",
+      kind: "ssh",
+      readOnly: false,
+      approvalScope: "inherit",
+      tags: [],
+      host: "10.0.0.9",
+      port: 22,
+      username: "deploy",
+      auth: "key",
+    },
+  };
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingSecrets: [updatePrompt],
+  });
+  try {
+    await flush();
+    await flush();
+    assert.equal(
+      host.dialogOpens[host.dialogOpens.length - 1].id,
+      "remote-ops-connection-form-dialog"
+    );
+    const dialog = formDialog(host);
+    let tree = dialog.render(view, {});
+    const fields = allNodes(tree).filter((node) => node.type === "field");
+    const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+    assert.equal(editorFor("form-name").Text(), "prod-web");
+    assert.equal(editorFor("form-host").Text(), "10.0.0.9");
+    assert.equal(editorFor("form-username").Text(), "deploy");
+    assert.equal(editorFor("form-sshkey").Text(), "");
+
+    findByKey(tree, "dialog-save").props.onPress({ kind: "press" });
+    assert.equal(host.requests.some((r) => r.kind === "saveConnection"), false);
+    tree = dialog.render(view, {});
+    assert.match(nodeText(tree), /请先测试连接并通过后再保存/);
+
+    findByKey(tree, "dialog-test").props.onPress({ kind: "press" });
+    const tests = host.requests.filter((r) => r.kind === "testConnection");
+    assert.equal(tests.length, 1);
+    assert.equal(tests[0].payload.addJobId, "job-upd-form");
+    assert.equal(tests[0].payload.payload.id, "c1");
+    assert.equal(tests[0].payload.payload.host, "10.0.0.9");
+    const testId = tests[0].payload.testId;
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        pendingSecrets: [updatePrompt],
+        connectionTest: { id: testId, status: "ok", message: "连接成功" },
+      })
+    );
+    tree = dialog.render(view, {});
+    findByKey(tree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].payload.id, "c1");
+    assert.equal(saves[0].payload.addJobId, "job-upd-form");
+    assert.equal(saves[0].payload.host, "10.0.0.9");
+    assert.equal(host.requests.some((r) => r.kind === "cancelAddConnection"), false);
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        pendingSecrets: [
+          {
+            ...updatePrompt,
+            id: "secret-job-upd-cancel",
+            jobId: "job-upd-cancel",
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    tree = dialog.render(view, {});
+    findByKey(tree, "form-cancel").props.onPress({ kind: "press" });
+    const cancels = host.requests.filter((r) => r.kind === "cancelAddConnection");
+    assert.deepEqual(cancels[cancels.length - 1], {
+      kind: "cancelAddConnection",
+      payload: { jobId: "job-upd-cancel" },
+    });
+  } finally {
+    cleanupWindow(host);
+  }
+});
