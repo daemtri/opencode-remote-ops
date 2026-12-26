@@ -869,6 +869,132 @@ test("system settings page lays out plugin settings above the connection list", 
   }
 });
 
+test("settings page and dialog list remembered approvals with revoke and clear actions", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    rememberedApprovals: [
+      {
+        key: "c1|ssh_exec|write",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        tool: "ssh_exec",
+        write: true,
+        createdAt: 1,
+      },
+      {
+        key: "gone|db_query|read",
+        connectionId: "gone",
+        connectionName: "",
+        tool: "db_query",
+        write: false,
+        createdAt: 2,
+      },
+    ],
+  });
+  try {
+    const pageTree = host.settingsPage.render(view, {});
+    const panelTree = host.panel.render(view, panelProps);
+    findByKey(panelTree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+    const dialogTree = host.dialogs["remote-ops-settings"].render(view, {});
+    for (const [surface, tree] of [
+      ["page", pageTree],
+      ["dialog", dialogTree],
+    ]) {
+      assert.ok(findByKey(tree, "settings-remembered-section"), surface + " section");
+      assert.ok(findByKey(tree, "settings-remembered-title"), surface + " title");
+      assert.ok(findByKey(tree, "settings-remembered-hint"), surface + " hint");
+      assert.ok(findByKey(tree, "remembered-row-0"), surface + " row 0");
+      assert.ok(findByKey(tree, "remembered-row-1"), surface + " row 1");
+      assert.ok(findByText(tree, "prod-web · ssh_exec · 写操作"), surface + " write label");
+      assert.ok(findByText(tree, "gone · db_query · 读操作"), surface + " read fallback label");
+      assert.equal(
+        findByKey(tree, "remembered-revoke-0").props.text,
+        "撤销",
+        surface + " revoke label"
+      );
+      assert.equal(
+        findByKey(tree, "remote-ops-clear-remembered").props.text,
+        "清空已记住的授权",
+        surface + " clear label"
+      );
+    }
+    assert.ok(findByKey(dialogTree, "settings-remembered-divider"), "dialog divider");
+
+    findByKey(pageTree, "remembered-revoke-0").props.onPress({ kind: "press" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval"), [
+      { kind: "revokeRememberedApproval", payload: { key: "c1|ssh_exec|write" } },
+    ]);
+    findByKey(dialogTree, "remembered-revoke-1").props.onPress({ kind: "press" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval").slice(-1), [
+      { kind: "revokeRememberedApproval", payload: { key: "gone|db_query|read" } },
+    ]);
+
+    host.confirmQueue.push(false);
+    findByKey(dialogTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
+    await flush();
+    assert.ok(!host.requests.some((r) => r.kind === "clearRememberedApprovals"));
+
+    host.confirmQueue.push(true);
+    findByKey(dialogTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
+    await flush();
+    const clearCall = host.confirmCalls.find((c) => c.title === "清空已记住的授权？");
+    assert.ok(clearCall);
+    assert.equal(clearCall.body, "之后这些连接、工具与读写类型对应的操作会重新弹出授权确认。");
+    assert.equal(clearCall.confirmLabel, "清空");
+    assert.equal(clearCall.destructive, true);
+    assert.deepEqual(host.requests.filter((r) => r.kind === "clearRememberedApprovals"), [
+      { kind: "clearRememberedApprovals", payload: {} },
+    ]);
+
+    // empty list shows the empty copy and omits the clear button on both surfaces
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        rememberedApprovals: [],
+      })
+    );
+    const emptyPageTree = host.settingsPage.render(view, {});
+    const emptyDialogTree = host.dialogs["remote-ops-settings"].render(view, {});
+    for (const [surface, tree] of [
+      ["page", emptyPageTree],
+      ["dialog", emptyDialogTree],
+    ]) {
+      assert.ok(findByKey(tree, "settings-remembered-section"), surface + " empty section");
+      assert.equal(
+        findByKey(tree, "settings-remembered-empty").content,
+        "还没有已记住的授权。",
+        surface + " empty copy"
+      );
+      assert.equal(
+        findByKey(tree, "remote-ops-clear-remembered"),
+        null,
+        surface + " no clear button"
+      );
+    }
+
+    // missing entry names fall back to the current connection name, then the id
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        rememberedApprovals: [
+          {
+            key: "c1|ssh_exec|read",
+            connectionId: "c1",
+            connectionName: "",
+            tool: "ssh_exec",
+            write: false,
+            createdAt: 3,
+          },
+        ],
+      })
+    );
+    const fallbackTree = host.settingsPage.render(view, {});
+    assert.ok(findByText(fallbackTree, "prod-web · ssh_exec · 读操作"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("connections dialog lists cards, filters by protocol, and keeps edit/delete inside the dialog", async () => {
   const host = startWindow({
     connections: [sshConnection, dbConnection],

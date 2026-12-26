@@ -29,6 +29,55 @@ test("always-allow confirm labels are present in every locale catalog", () => {
   assert.equal(catalogs.en["confirm.reasonRemembered"], "Remembered approval");
 });
 
+test("remembered approval settings labels are present in every locale catalog", () => {
+  const keys = [
+    "confirm.clearRememberedTitle",
+    "confirm.clearRememberedBody",
+    "settings.rememberedTitle",
+    "settings.rememberedHint",
+    "settings.rememberedEmpty",
+    "settings.rememberedItem",
+    "settings.rememberedRead",
+    "settings.rememberedWrite",
+    "settings.rememberedRevoke",
+    "settings.rememberedClear",
+  ];
+  for (const locale of LOCALES) {
+    const catalog = catalogs[locale];
+    for (const key of keys) {
+      assert.equal(typeof catalog[key], "string", `${locale}:${key}`);
+      assert.ok(catalog[key].length > 0, `${locale}:${key} is empty`);
+    }
+    assert.deepEqual(
+      placeholders(catalog["settings.rememberedItem"]),
+      ["connection", "mode", "tool"],
+      `${locale}:settings.rememberedItem placeholders`
+    );
+  }
+  assert.equal(catalogs.zh["confirm.clearRememberedTitle"], "清空已记住的授权？");
+  assert.equal(
+    catalogs.zh["confirm.clearRememberedBody"],
+    "之后这些连接、工具与读写类型对应的操作会重新弹出授权确认。"
+  );
+  assert.equal(catalogs.zh["settings.rememberedTitle"], "已记住的授权");
+  assert.equal(
+    catalogs.zh["settings.rememberedHint"],
+    "「始终允许」会按 连接 + 工具 + 读/写 类型记住，可在下方撤销；只读连接仍会拒绝写操作。"
+  );
+  assert.equal(catalogs.zh["settings.rememberedEmpty"], "还没有已记住的授权。");
+  assert.equal(catalogs.zh["settings.rememberedItem"], "{{connection}} · {{tool}} · {{mode}}");
+  assert.equal(catalogs.zh["settings.rememberedRead"], "读操作");
+  assert.equal(catalogs.zh["settings.rememberedWrite"], "写操作");
+  assert.equal(catalogs.zh["settings.rememberedRevoke"], "撤销");
+  assert.equal(catalogs.zh["settings.rememberedClear"], "清空已记住的授权");
+  assert.equal(catalogs.en["confirm.clearRememberedTitle"], "Clear remembered approvals?");
+  assert.equal(catalogs.en["settings.rememberedTitle"], "Remembered approvals");
+  assert.equal(catalogs.en["settings.rememberedRead"], "Read");
+  assert.equal(catalogs.en["settings.rememberedWrite"], "Write");
+  assert.equal(catalogs.en["settings.rememberedRevoke"], "Revoke");
+  assert.equal(catalogs.en["settings.rememberedClear"], "Clear remembered approvals");
+});
+
 test("GUI locale catalogs have matching flat keys and placeholders", () => {
   const expectedKeys = Object.keys(catalogs.en).sort();
   assert.ok(expectedKeys.length > 100);

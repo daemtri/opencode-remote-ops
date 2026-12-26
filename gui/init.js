@@ -2194,6 +2194,91 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ key: "settings-page-approval-section", w: "full", gap: 6 }, children);
   }
 
+  function rememberedApprovalConnectionName(snap, entry) {
+    if (entry.connectionName) return String(entry.connectionName);
+    const conns = snap && Array.isArray(snap.connections) ? snap.connections : [];
+    const conn = conns.find((c) => c && c.id === entry.connectionId);
+    if (conn && conn.name) return String(conn.name);
+    return String(entry.connectionId || "");
+  }
+
+  function buildRememberedApprovalsSection(view, snap) {
+    const raw = snap && Array.isArray(snap.rememberedApprovals) ? snap.rememberedApprovals : [];
+    const entries = raw.filter((entry) => entry && typeof entry === "object");
+    const children = [
+      ui.text(t("settings.rememberedTitle"), {
+        key: "settings-remembered-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.text(t("settings.rememberedHint"), {
+        key: "settings-remembered-hint",
+        size: 10,
+        color: "text-weaker",
+        wrap: true,
+      }),
+    ];
+    if (!entries.length) {
+      children.push(
+        ui.text(t("settings.rememberedEmpty"), {
+          key: "settings-remembered-empty",
+          size: 11,
+          color: "text-weaker",
+          wrap: true,
+        })
+      );
+    } else {
+      const rows = entries.map((entry, index) => {
+        const connection = rememberedApprovalConnectionName(snap, entry);
+        const mode =
+          entry.write === true
+            ? t("settings.rememberedWrite")
+            : t("settings.rememberedRead");
+        const label = t("settings.rememberedItem", {
+          connection,
+          tool: entry.tool || "",
+          mode,
+        });
+        return ui.row(
+          { key: `remembered-row-${index}`, w: "full", gap: 12, align: "center" },
+          [
+            ui.text(label, {
+              key: `remembered-label-${index}`,
+              size: 11,
+              color: "text-base",
+              wrap: true,
+              grow: 1,
+              minW: 0,
+            }),
+            ui.button({
+              key: `remembered-revoke-${index}`,
+              text: t("settings.rememberedRevoke"),
+              variant: "outline",
+              size: "small",
+              onPress: view.Handler(() => {
+                send("revokeRememberedApproval", { key: entry.key });
+              }),
+            }),
+          ]
+        );
+      });
+      children.push(ui.col({ key: "settings-remembered-list", w: "full", gap: 6 }, rows));
+      children.push(
+        ui.button({
+          key: "remote-ops-clear-remembered",
+          text: t("settings.rememberedClear"),
+          variant: "danger",
+          size: "small",
+          onPress: view.Handler(() => {
+            confirmClearRememberedApprovals();
+          }),
+        })
+      );
+    }
+    return ui.col({ key: "settings-remembered-section", w: "full", gap: 6 }, children);
+  }
+
   function buildSettingsPageRetentionSection(view, settings) {
     const retention = retentionSettingsState(settings);
     const rows = [
@@ -2312,6 +2397,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ? [ui.col({ key: "settings-page-banners", w: "full", gap: 6 }, noticeBanners)]
           : []),
         buildSettingsPageApprovalSection(view, settings),
+        buildRememberedApprovalsSection(view, snap),
         buildSettingsPageRetentionSection(view, settings),
         ui.col({ key: "settings-page-audit-section", w: "full", gap: 6 }, [
           ui.settingsList({ key: "settings-page-audit-list", w: "full" }, auditRows),
@@ -2797,7 +2883,8 @@ module.exports = plugin.defineWindow((ctx) => {
         { key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true },
         [
           buildApprovalSettingsSection(view, settings),
-          ui.box({ key: "settings-approval-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          ui.box({ key: "settings-remembered-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          buildRememberedApprovalsSection(view, snap),
           buildRetentionSettingsSection(view, settings),
           ui.box({ key: "settings-retention-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
           ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
@@ -3364,6 +3451,23 @@ module.exports = plugin.defineWindow((ctx) => {
         ok = false;
       }
       if (ok) send("clearAudit", {});
+    });
+  }
+
+  function confirmClearRememberedApprovals() {
+    task.spawn(async () => {
+      let ok = false;
+      try {
+        ok = await Dialog.ConfirmAsync({
+          title: t("confirm.clearRememberedTitle"),
+          body: t("confirm.clearRememberedBody"),
+          confirmLabel: t("common.clear"),
+          destructive: true,
+        });
+      } catch (e) {
+        ok = false;
+      }
+      if (ok) send("clearRememberedApprovals", {});
     });
   }
 
