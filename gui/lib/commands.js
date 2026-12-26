@@ -62,6 +62,39 @@ const APPROVAL_APPROVERS = ["human", "auto"];
 const APPROVAL_SCOPES = ["writes", "all"];
 const CONNECTION_APPROVAL_SCOPES = ["inherit", "writes", "all"];
 const LEGACY_APPROVAL_MODES = ["auto", "writes", "all"];
+const OPERATION_LIMIT_OPTIONS = [100, 200, 500, 1000];
+const AUDIT_LIMIT_OPTIONS = [200, 500, 1000, 2000];
+const DEFAULT_OPERATION_LIMIT_PER_SESSION = 200;
+const DEFAULT_AUDIT_LIMIT = 500;
+const MAX_OPERATION_HISTORY_TOTAL = 5000;
+
+function normalizeOptionNumber(value, options, fallback, defaultValue) {
+  const num = Number(value);
+  if (Number.isInteger(num) && options.includes(num)) return num;
+  const fb = Number(fallback);
+  if (Number.isInteger(fb) && options.includes(fb)) return fb;
+  return defaultValue;
+}
+
+function normalizeOperationLimitPerSession(value, fallback = DEFAULT_OPERATION_LIMIT_PER_SESSION) {
+  return normalizeOptionNumber(
+    value,
+    OPERATION_LIMIT_OPTIONS,
+    fallback,
+    DEFAULT_OPERATION_LIMIT_PER_SESSION
+  );
+}
+
+function normalizeAuditLimit(value, fallback = DEFAULT_AUDIT_LIMIT) {
+  return normalizeOptionNumber(value, AUDIT_LIMIT_OPTIONS, fallback, DEFAULT_AUDIT_LIMIT);
+}
+
+// The global operation cap follows the per-session setting so a session's own
+// history is never squeezed out by an unrelated fixed global limit.
+function totalOperationLimit(perSession) {
+  const per = normalizeOperationLimitPerSession(perSession);
+  return Math.min(MAX_OPERATION_HISTORY_TOTAL, Math.max(1000, per * 5));
+}
 
 function normalizeApprovalApprover(value, fallback = "human") {
   const fb = APPROVAL_APPROVERS.indexOf(fallback) >= 0 ? fallback : "human";
@@ -699,6 +732,14 @@ module.exports = {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  OPERATION_LIMIT_OPTIONS,
+  AUDIT_LIMIT_OPTIONS,
+  DEFAULT_OPERATION_LIMIT_PER_SESSION,
+  DEFAULT_AUDIT_LIMIT,
+  MAX_OPERATION_HISTORY_TOTAL,
+  normalizeOperationLimitPerSession,
+  normalizeAuditLimit,
+  totalOperationLimit,
   modelDisplayLabel,
   filterApprovalModels,
   stricterApprovalScope,

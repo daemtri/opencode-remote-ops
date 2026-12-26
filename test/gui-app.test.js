@@ -3003,6 +3003,65 @@ test("global operation limit evicts oldest finished operations across sessions",
   }
 });
 
+test("retention settings normalize, persist and immediately trim existing history", async () => {
+  const host = start();
+  try {
+    const total = 205;
+    for (let i = 0; i < total; i += 1) {
+      host.rpc.incoming.push(
+        makeReq({
+          id: "job-ret-" + i,
+          action: "ssh_exec",
+          connectionId: "missing-conn",
+          payload: { command: "echo " + i, timeoutSec: 10 },
+          needsConfirm: false,
+          meta: { readOnly: true, permission: { sessionID: "ses_ret" } },
+        })
+      );
+    }
+    await waitFor(
+      () => host.rpc.finishCalls.filter((f) => String(f.input.id).startsWith("job-ret-")).length >= total,
+      20000
+    );
+    await waitFor(() => host.latest.operations.length === 200, 20000);
+    assert.equal(host.latest.settings.operationLimitPerSession, 200);
+    assert.equal(host.latest.settings.auditLimit, 500);
+    assert.equal(host.storeValues.audit.length, 205);
+
+    // Lowering both limits takes effect immediately on existing history.
+    host.latest.request("updateSettings", { operationLimitPerSession: 100, auditLimit: 200 });
+    await waitFor(
+      () =>
+        host.latest.settings.operationLimitPerSession === 100 &&
+        host.latest.settings.auditLimit === 200
+    );
+    await waitFor(() => host.latest.operations.length === 100);
+    await waitFor(() => host.storeValues.audit.length === 200);
+    assert.equal(host.latest.operations[0].id, "job-ret-204");
+    assert.ok(host.latest.operations.some((op) => op.id === "job-ret-105"));
+    assert.equal(host.latest.operations.some((op) => op.id === "job-ret-104"), false);
+    assert.equal(host.storeValues.audit[0].id, "job-ret-5");
+    assert.equal(host.storeValues.audit[199].id, "job-ret-204");
+
+    // String presets from select controls normalize to numbers.
+    host.latest.request("updateSettings", { operationLimitPerSession: "500", auditLimit: "1000" });
+    await waitFor(
+      () =>
+        host.latest.settings.operationLimitPerSession === 500 &&
+        host.latest.settings.auditLimit === 1000
+    );
+
+    // Out-of-range values keep the current setting.
+    host.latest.request("updateSettings", { operationLimitPerSession: 9999, auditLimit: 5 });
+    assert.equal(host.latest.settings.operationLimitPerSession, 500);
+    assert.equal(host.latest.settings.auditLimit, 1000);
+    assert.equal(host.storeValues.settings.operationLimitPerSession, 500);
+    assert.equal(host.storeValues.settings.auditLimit, 1000);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exits", async () => {
   const host = start({
     driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },

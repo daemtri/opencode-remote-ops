@@ -137,7 +137,7 @@ Depending on the effective approver and scope, operations run directly, are revi
 - **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, current-session operation filters by connection / writes only, clear display, and Settings entry.
 - **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
 - **Settings dialog**: global approver (human / automatic), approval scope (writes only / all operations), approval model (shown for automatic approval), toggle "Save redacted output summary in audit", and clear audit records (with confirmation).
-- **Clear** in the operation stream only clears the current session's in-memory display (including its subagent sessions) and resets its filters; it does not delete audit entries. Each session keeps the latest 200 operations, with a global cap of 1000; audit retains the latest 500 entries.
+- **Clear** in the operation stream only clears the current session's in-memory display (including its subagent sessions) and resets its filters; it does not delete audit entries. By default each session keeps the latest 200 operations (the global cap follows the per-session setting) and audit retains the latest 500 entries; both can be changed in Settings (operations per session: 100/200/500/1000; audit entries: 200/500/1000/2000), and lowering a limit trims existing history immediately.
 
 ## Security model
 

@@ -137,7 +137,7 @@ Je nach wirksamem Genehmiger und Umfang laufen Vorgänge direkt, werden vom konf
 - **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, sitzungsbezogener Operationsstream mit Filtern nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
 - **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
 - **Einstellungsdialog**: globale Genehmigung durch (manuell / automatisch), Genehmigungsumfang (nur Schreibvorgänge / alle Vorgänge), Genehmigungsmodell (bei automatischer Genehmigung), Option „Redigierte Ausgabezusammenfassung im Audit speichern“ und Audit-Einträge löschen (mit Bestätigung).
-- **Leeren** im Operationsstream entfernt nur die Anzeige und Filter der aktuellen Sitzung (einschließlich ihrer Unteragenten-Sitzungen) im Speicher; Audit-Einträge werden nicht gelöscht. Pro Sitzung bleiben die letzten 200 Vorgänge erhalten, insgesamt maximal 1000; das Audit behält maximal 500 Einträge.
+- **Leeren** im Operationsstream entfernt nur die Anzeige und Filter der aktuellen Sitzung (einschließlich ihrer Unteragenten-Sitzungen) im Speicher; Audit-Einträge werden nicht gelöscht. Standardmäßig bleiben pro Sitzung die letzten 200 Vorgänge erhalten (die globale Obergrenze folgt der Sitzungseinstellung) und das Audit behält maximal 500 Einträge; beides ist in den Einstellungen änderbar (Vorgänge pro Sitzung: 100/200/500/1000; Audit-Einträge: 200/500/1000/2000), und ein Verringern kürzt vorhandene Historieneinträge sofort.
 
 ## Sicherheitsmodell
 

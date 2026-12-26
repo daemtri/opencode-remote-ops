@@ -739,6 +739,39 @@ test("system settings page lays out plugin settings above the connection list", 
     ]);
     findByKey(tree, "remote-ops-export-audit").props.onPress({ kind: "press" });
 
+    // retention presets default to 200 operations per session and 500 audit entries
+    const operationLimitSelect = findByKey(tree, "remote-ops-operation-limit");
+    assert.ok(operationLimitSelect);
+    assert.equal(operationLimitSelect.props.value, "200");
+    assert.deepEqual(
+      operationLimitSelect.props.options.map((o) => [o.value, o.label]),
+      [
+        ["100", "100 条"],
+        ["200", "200 条"],
+        ["500", "500 条"],
+        ["1000", "1000 条"],
+      ]
+    );
+    const auditLimitSelect = findByKey(tree, "remote-ops-audit-limit");
+    assert.ok(auditLimitSelect);
+    assert.equal(auditLimitSelect.props.value, "500");
+    assert.deepEqual(auditLimitSelect.props.options.map((o) => o.value), [
+      "200",
+      "500",
+      "1000",
+      "2000",
+    ]);
+    operationLimitSelect.props.onChange({ value: "500" });
+    auditLimitSelect.props.onChange({ value: "1000" });
+    assert.ok(
+      host.requests.some(
+        (r) => r.kind === "updateSettings" && r.payload.operationLimitPerSession === 500
+      )
+    );
+    assert.ok(
+      host.requests.some((r) => r.kind === "updateSettings" && r.payload.auditLimit === 1000)
+    );
+
     // bottom: connection list with search, filters, and create/edit actions
     assert.ok(findByKey(tree, "remote-ops-settings-page-connections"));
     assert.ok(findByKey(tree, "settings-page-connections-title"));
@@ -1585,6 +1618,24 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
       { kind: "updateSettings", payload: { showPermissionDetails: false } },
     ]);
 
+    // retention selects default to 200 operations per session and 500 audit entries
+    const opLimitSelect = findByKey(settingsTree, "remote-ops-operation-limit");
+    assert.ok(opLimitSelect);
+    assert.equal(opLimitSelect.props.value, "200");
+    const auditLimitSelect = findByKey(settingsTree, "remote-ops-audit-limit");
+    assert.ok(auditLimitSelect);
+    assert.equal(auditLimitSelect.props.value, "500");
+    opLimitSelect.props.onChange({ value: "1000" });
+    auditLimitSelect.props.onChange({ value: "2000" });
+    assert.ok(
+      host.requests.some(
+        (r) => r.kind === "updateSettings" && r.payload.operationLimitPerSession === 1000
+      )
+    );
+    assert.ok(
+      host.requests.some((r) => r.kind === "updateSettings" && r.payload.auditLimit === 2000)
+    );
+
     // audit export asks the app half for a JSON export; feedback is shown as a toast.
     const exportBtn = findByKey(settingsTree, "remote-ops-export-audit");
     assert.ok(exportBtn);
@@ -1604,7 +1655,12 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
       makeSnapshot(host, {
         connections: [],
         auditCount: 0,
-        settings: { saveOutputSummary: false, showPermissionDetails: false },
+        settings: {
+          saveOutputSummary: false,
+          showPermissionDetails: false,
+          operationLimitPerSession: "1000",
+          auditLimit: "2000",
+        },
       })
     );
     const emptySettings = host.dialogs["remote-ops-settings"].render(view, {});
@@ -1614,6 +1670,8 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
       findByKey(emptySettings, "remote-ops-permission-details-switch").props.checked,
       false
     );
+    assert.equal(findByKey(emptySettings, "remote-ops-operation-limit").props.value, "1000");
+    assert.equal(findByKey(emptySettings, "remote-ops-audit-limit").props.value, "2000");
   } finally {
     cleanupWindow(host);
   }

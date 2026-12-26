@@ -888,6 +888,21 @@ module.exports = plugin.defineWindow((ctx) => {
     ];
   }
 
+  function retentionOptionOptions(options) {
+    return options.map((value) => ({
+      value: String(value),
+      label: t("settings.retentionOptionLabel", { count: value }),
+    }));
+  }
+
+  function operationLimitOptions() {
+    return retentionOptionOptions(commands.OPERATION_LIMIT_OPTIONS);
+  }
+
+  function auditLimitOptions() {
+    return retentionOptionOptions(commands.AUDIT_LIMIT_OPTIONS);
+  }
+
   function buildDialogHeader(view, keyPrefix, title, description, onClose) {
     return ui.col({ key: keyPrefix + "-head", w: "full", gap: 0 }, [
       ui.row({ key: keyPrefix + "-title-row", w: "full", px: 16, pt: 14, pb: 10, gap: 8, align: "center" }, [
@@ -2148,6 +2163,53 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ key: "settings-page-approval-section", w: "full", gap: 6 }, children);
   }
 
+  function buildSettingsPageRetentionSection(view, settings) {
+    const retention = retentionSettingsState(settings);
+    const rows = [
+      ui.settingsRow(
+        {
+          key: "settings-page-operation-limit-row",
+          id: "remote-ops-operation-limit",
+          title: t("settings.operationLimitTitle"),
+          description: t("settings.operationLimitHint"),
+        },
+        ui.select({
+          key: "remote-ops-operation-limit",
+          value: String(retention.operationLimitPerSession),
+          options: operationLimitOptions(),
+          onChange: view.Handler((ev) => {
+            updateOperationLimitPerSession(ev, retention.operationLimitPerSession);
+          }),
+        })
+      ),
+      ui.settingsRow(
+        {
+          key: "settings-page-audit-limit-row",
+          id: "remote-ops-audit-limit",
+          title: t("settings.auditLimitTitle"),
+          description: t("settings.auditLimitHint"),
+        },
+        ui.select({
+          key: "remote-ops-audit-limit",
+          value: String(retention.auditLimit),
+          options: auditLimitOptions(),
+          onChange: view.Handler((ev) => {
+            updateAuditLimit(ev, retention.auditLimit);
+          }),
+        })
+      ),
+    ];
+    return ui.col({ key: "settings-page-retention-section", w: "full", gap: 6 }, [
+      ui.text(t("settings.retentionTitle"), {
+        key: "settings-page-retention-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.settingsList({ key: "settings-page-retention-list", w: "full" }, rows),
+    ]);
+  }
+
   function buildSettingsPage(view, snap) {
     const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
     const audit = auditSettingsState(snap);
@@ -2219,6 +2281,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ? [ui.col({ key: "settings-page-banners", w: "full", gap: 6 }, noticeBanners)]
           : []),
         buildSettingsPageApprovalSection(view, settings),
+        buildSettingsPageRetentionSection(view, settings),
         ui.col({ key: "settings-page-audit-section", w: "full", gap: 6 }, [
           ui.settingsList({ key: "settings-page-audit-list", w: "full" }, auditRows),
         ]),
@@ -2413,6 +2476,31 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function permissionDetailsEnabled(settings) {
     return !(settings && settings.showPermissionDetails === false);
+  }
+
+  function retentionSettingsState(settings) {
+    const s = settings && typeof settings === "object" ? settings : {};
+    return {
+      operationLimitPerSession: commands.normalizeOperationLimitPerSession(
+        s.operationLimitPerSession
+      ),
+      auditLimit: commands.normalizeAuditLimit(s.auditLimit),
+    };
+  }
+
+  function updateOperationLimitPerSession(ev, fallback) {
+    send("updateSettings", {
+      operationLimitPerSession: commands.normalizeOperationLimitPerSession(
+        ev && ev.value,
+        fallback
+      ),
+    });
+  }
+
+  function updateAuditLimit(ev, fallback) {
+    send("updateSettings", {
+      auditLimit: commands.normalizeAuditLimit(ev && ev.value, fallback),
+    });
   }
 
   function updateSaveOutputSummary(ev) {
@@ -2610,6 +2698,62 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col({ key: "settings-approval-section", w: "full", gap: 8 }, rows);
   }
 
+  function buildRetentionSettingsSection(view, settings) {
+    const retention = retentionSettingsState(settings);
+    return ui.col({ key: "settings-retention-section", w: "full", gap: 8 }, [
+      ui.text(t("settings.retentionTitle"), {
+        key: "settings-retention-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.col({ key: "settings-operation-limit-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.operationLimitTitle"), {
+          key: "settings-operation-limit-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-operation-limit",
+          w: "full",
+          value: String(retention.operationLimitPerSession),
+          options: operationLimitOptions(),
+          onChange: view.Handler((ev) => {
+            updateOperationLimitPerSession(ev, retention.operationLimitPerSession);
+          }),
+        }),
+        ui.text(t("settings.operationLimitHint"), {
+          key: "settings-operation-limit-hint",
+          size: 10,
+          color: "text-weaker",
+          wrap: true,
+        }),
+      ]),
+      ui.col({ key: "settings-audit-limit-col", w: "full", gap: 4 }, [
+        ui.text(t("settings.auditLimitTitle"), {
+          key: "settings-audit-limit-label",
+          size: 11,
+          color: "text-weak",
+        }),
+        ui.select({
+          key: "remote-ops-audit-limit",
+          w: "full",
+          value: String(retention.auditLimit),
+          options: auditLimitOptions(),
+          onChange: view.Handler((ev) => {
+            updateAuditLimit(ev, retention.auditLimit);
+          }),
+        }),
+        ui.text(t("settings.auditLimitHint"), {
+          key: "settings-audit-limit-hint",
+          size: 10,
+          color: "text-weaker",
+          wrap: true,
+        }),
+      ]),
+    ]);
+  }
+
   function buildSettingsDialog(view) {
     const snap = apiNow() || { settings: {}, auditCount: 0 };
     const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
@@ -2623,6 +2767,8 @@ module.exports = plugin.defineWindow((ctx) => {
         [
           buildApprovalSettingsSection(view, settings),
           ui.box({ key: "settings-approval-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
+          buildRetentionSettingsSection(view, settings),
+          ui.box({ key: "settings-retention-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
           ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
             ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
               ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),

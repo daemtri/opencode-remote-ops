@@ -16,6 +16,11 @@ const {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  OPERATION_LIMIT_OPTIONS,
+  AUDIT_LIMIT_OPTIONS,
+  normalizeOperationLimitPerSession,
+  normalizeAuditLimit,
+  totalOperationLimit,
   modelDisplayLabel,
   filterApprovalModels,
   stricterApprovalScope,
@@ -240,6 +245,31 @@ test("approval approver and scope helpers normalize values and pick the stricter
   assert.equal(effectiveApprovalScope("writes", "writes"), "writes");
   assert.equal(effectiveApprovalScope("writes", "inherit"), "writes");
   assert.equal(effectiveApprovalScope("all", "inherit"), "all");
+});
+
+test("retention limit helpers normalize presets and scale the global operation cap", () => {
+  assert.deepEqual(OPERATION_LIMIT_OPTIONS, [100, 200, 500, 1000]);
+  assert.deepEqual(AUDIT_LIMIT_OPTIONS, [200, 500, 1000, 2000]);
+
+  assert.equal(normalizeOperationLimitPerSession(200, 100), 200);
+  assert.equal(normalizeOperationLimitPerSession("500", 200), 500);
+  assert.equal(normalizeOperationLimitPerSession(300, 200), 200);
+  assert.equal(normalizeOperationLimitPerSession("bad", 500), 500);
+  assert.equal(normalizeOperationLimitPerSession(undefined, "bad"), 200);
+  assert.equal(normalizeOperationLimitPerSession(null), 200);
+
+  assert.equal(normalizeAuditLimit(1000, 500), 1000);
+  assert.equal(normalizeAuditLimit("2000", 500), 2000);
+  assert.equal(normalizeAuditLimit(350, 500), 500);
+  assert.equal(normalizeAuditLimit("bad", 1000), 1000);
+  assert.equal(normalizeAuditLimit(undefined, "bad"), 500);
+
+  // One session's history is never squeezed out by the global cap.
+  assert.equal(totalOperationLimit(100), 1000);
+  assert.equal(totalOperationLimit(200), 1000);
+  assert.equal(totalOperationLimit(500), 2500);
+  assert.equal(totalOperationLimit(1000), 5000);
+  assert.equal(totalOperationLimit("bad"), 1000);
 });
 
 test("legacy approval settings migrate while connections only carry approval scope", () => {

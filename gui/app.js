@@ -9,7 +9,6 @@ const { redactSecrets } = require("./lib/redact.js");
 const {
   pushAudit,
   makeOutputSummary,
-  AUDIT_LIMIT,
   buildAuditExport,
   auditExportFileName,
 } = require("./lib/audit.js");
@@ -25,8 +24,6 @@ const SSH_CONNECT_TIMEOUT_SEC = 15;
 const DB_PROBE_TIMEOUT_SEC = 5;
 const AUTO_CONNECT_TIMEOUT_MS = 30000;
 const MAX_CAPTURE_CHARS = 512 * 1024;
-const MAX_OPERATIONS_PER_SESSION = 200;
-const MAX_OPERATIONS_TOTAL = 1000;
 const MAX_SNAPSHOT_OUTPUT_CHARS = 65536;
 const SUMMARY_MAX_CHARS = 2000;
 const REQUEST_TIMEOUT_SEC = 5;
@@ -111,6 +108,8 @@ module.exports = plugin.defineApp((ctx) => {
   const settingsStore = Store.Value("settings", {
     saveOutputSummary: false,
     showPermissionDetails: true,
+    operationLimitPerSession: commands.DEFAULT_OPERATION_LIMIT_PER_SESSION,
+    auditLimit: commands.DEFAULT_AUDIT_LIMIT,
   });
   const drivers = {
     checked: false,
@@ -262,6 +261,10 @@ module.exports = plugin.defineApp((ctx) => {
     return {
       saveOutputSummary: obj.saveOutputSummary === true,
       showPermissionDetails: obj.showPermissionDetails !== false,
+      operationLimitPerSession: commands.normalizeOperationLimitPerSession(
+        obj.operationLimitPerSession
+      ),
+      auditLimit: commands.normalizeAuditLimit(obj.auditLimit),
       approvalApprover: approval.approvalApprover,
       approvalScope: approval.approvalScope,
       approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
@@ -1727,6 +1730,9 @@ module.exports = plugin.defineApp((ctx) => {
   // never evicted) and count toward the limits, so a long-running operation
   // does not vanish the moment it finishes.
   function trimOperations() {
+    const settings = readSettings();
+    const perSessionLimit = settings.operationLimitPerSession;
+    const totalLimit = commands.totalOperationLimit(perSessionLimit);
     const activeIds = new Set();
     for (const job of jobs.values()) activeIds.add(String(job.id));
     const removeIds = new Set();
@@ -1744,7 +1750,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (activeIds.has(id)) continue;
       const key = String(op.sessionId || "");
       const activeCount = activePerSession.get(key) || 0;
-      const quota = Math.max(0, MAX_OPERATIONS_PER_SESSION - activeCount);
+      const quota = Math.max(0, perSessionLimit - activeCount);
       const kept = keptPerSession.get(key) || 0;
       if (kept >= quota) {
         removeIds.add(id);
@@ -1752,7 +1758,7 @@ module.exports = plugin.defineApp((ctx) => {
       }
       keptPerSession.set(key, kept + 1);
     }
-    const globalQuota = Math.max(0, MAX_OPERATIONS_TOTAL - activeTotal);
+    const globalQuota = Math.max(0, totalLimit - activeTotal);
     let keptTotal = 0;
     for (const op of opsList) {
       const id = String(op.id);
@@ -1837,7 +1843,7 @@ module.exports = plugin.defineApp((ctx) => {
         const output = combinedOutput(job.op.stdout, job.op.stderr);
         if (output) entry.outputSummary = makeOutputSummary(output, SUMMARY_MAX_CHARS);
       }
-      auditStore.Set(pushAudit(readAudit(), entry, AUDIT_LIMIT));
+      auditStore.Set(pushAudit(readAudit(), entry, settings.auditLimit));
     } catch (e) {
       logWarn("[remote-ops] audit write failed: " + errorText(e));
     }
@@ -3586,7 +3592,26 @@ module.exports = plugin.defineApp((ctx) => {
     if (Object.prototype.hasOwnProperty.call(p, "approvalExtraPrompt")) {
       next.approvalExtraPrompt = commands.normalizeApprovalExtraPrompt(p.approvalExtraPrompt);
     }
+    if (Object.prototype.hasOwnProperty.call(p, "operationLimitPerSession")) {
+      next.operationLimitPerSession = commands.normalizeOperationLimitPerSession(
+        p.operationLimitPerSession,
+        current.operationLimitPerSession
+      );
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "auditLimit")) {
+      next.auditLimit = commands.normalizeAuditLimit(p.auditLimit, current.auditLimit);
+    }
+    const limitsChanged =
+      next.operationLimitPerSession !== current.operationLimitPerSession ||
+      next.auditLimit !== current.auditLimit;
     settingsStore.Set(next);
+    if (limitsChanged) {
+      trimOperations();
+      const audit = readAudit();
+      if (audit.length > next.auditLimit) {
+        auditStore.Set(audit.slice(audit.length - next.auditLimit));
+      }
+    }
     bump(true);
   }
 
