@@ -10,7 +10,7 @@
 
 - **統一的連線管理**：側邊面板可在「操作串流 / 連線管理」間切換；連線管理支援依名稱/主機/標籤搜尋、依協定與標籤篩選，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新增/編輯使用獨立彈窗；支援連線審批範圍（跟隨全域設定，預設 / 僅寫入操作 / 所有操作；跟隨全域時使用全域範圍，否則取較嚴格的一項）、全域審批方式（人工 / 自動審批模型）、唯讀連線與自動連線。
 - **多語言介面**：介面文字跟隨 OpenCode 的語言設定，內建簡體中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他語言回退英文，切換語言時面板與彈窗即時重新整理。
-- **AI 工具整合**：提供 SSH 執行、SSH 檔案上傳/下載、SQL 查詢、資料表結構檢視、Redis 命令與 S3 物件操作共 13 個工具。
+- **AI 工具整合**：提供新增連線（缺少憑證時以安全彈窗收集、儲存前必須測試通過）、SSH 執行、SSH 檔案上傳/下載、SQL 查詢、資料表結構檢視、Redis 命令與 S3 物件操作共 14 個工具。
 - **內建驅動程式**：server 半邊使用 OpenCode Desktop 內建 Bun 執行階段的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 通道使用 `ssh2` 套件（不呼叫本機 `ssh`/`scp`）；不需要安裝資料庫用戶端、Redis 用戶端、AWS CLI 或 OpenSSH。
 - **憑證安全**：私鑰、密碼、S3 Secret Access Key / Session Token 只儲存在 OS 鑰匙圈；不寫入 Store、日誌、稽核或工具結果。
 - **寫入操作確認**：寫入命令、寫入 SQL、Redis 寫入/敏感命令、S3 寫入與刪除預設會彈出人工確認；唯讀連線直接拒絕寫入操作。
@@ -22,6 +22,7 @@
 | 工具 | 讀/寫 | 說明 |
 |---|---|---|
 | `remote_list_connections` | 唯讀 | 列出已儲存連線的安全中繼資料，供 AI 取得 `connectionId`。 |
+| `remote_add_connection` | 寫入（憑證彈窗 + 測試） | 新增已儲存的 SSH / MySQL / PostgreSQL / Redis / S3 連線；使用者未直接提供的憑證欄位省略後由外掛彈窗收集（SSH 私鑰會開啟預填連線表單）；連線必須測試通過才會儲存。 |
 | `ssh_exec` | 讀/寫 | 在 SSH 連線執行命令；寫入命令需確認。`timeoutSec` 1..3600。 |
 | `ssh_upload` | 寫入（需確認） | 透過內建 `ssh2` SFTP 將本機單一檔案上傳至 SSH 遠端路徑；相對本機路徑基於目前工作區；唯讀連線拒絕。`timeoutSec` 1..3600，預設 300。 |
 | `ssh_download` | 讀取（寫入本機，需確認） | 透過內建 `ssh2` SFTP 將 SSH 遠端單一檔案下載至本機路徑；相對本機路徑基於目前工作區；唯讀連線允許但仍需確認。`timeoutSec` 1..3600，預設 300。 |
@@ -129,6 +130,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - 資料庫：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
+- 新增連線：`remote_add_connection(kind, name, ...)`——省略使用者未直接提供的憑證欄位，由外掛以安全輸入框收集（SSH 私鑰開啟預填連線表單）；連線測試通過後才會儲存。
 
 依實際生效的審批方式與範圍，操作會直接執行、交給審批模型判斷（自動審批），或彈出確認視窗等待點擊 **執行**；自動審批可自動批准低風險操作，遇到高風險操作或審批失敗時會彈出確認視窗並說明原因；點擊 **拒絕** 或彈窗右上角關閉按鈕會記入稽核；點擊彈窗外部或按 Esc 不會關閉確認，會繼續保持等待確認。
 
