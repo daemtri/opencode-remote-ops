@@ -4,9 +4,9 @@
 // (title + glanceable connection status + "操作流 / 连接管理" switch):
 //   - Operations: filter toolbar, live operation stream and a slim footer.
 //   - Connections: search, protocol/tag filters and the connection card list.
-// New/edit connection opens as its own dialog above the panel, and audit
-// settings in a small settings dialog, so the operation flow never shows
-// connection configuration. There are no manual connect/disconnect controls:
+// New/edit connection opens as its own dialog above the panel, and settings
+// live in the plugin's official settings page, so the operation flow never
+// shows connection configuration. There are no manual connect/disconnect controls:
 // the app half connects automatically and only reports status.
 
 const plugin = require("@opencode/plugin");
@@ -17,7 +17,6 @@ const messages = require("./lib/messages.js");
 const PANEL_ID = "remote-ops";
 const CONNECTIONS_DIALOG_ID = "remote-ops-connections-dialog";
 const CONNECTION_FORM_DIALOG_ID = "remote-ops-connection-form-dialog";
-const SETTINGS_DIALOG_ID = "remote-ops-settings";
 const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
 
 const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
@@ -208,7 +207,6 @@ module.exports = plugin.defineWindow((ctx) => {
   };
   let formTestSeq = 0;
   let formOpenedFromManager = false;
-  let settingsOpenedFromManager = false;
   let lastReportedDir = "";
   let lastReportedLocale = "";
   let latestDirectory = "";
@@ -2015,7 +2013,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            openSettingsDialog(true);
+            openSettingsPage(true);
           }),
         }),
       ]
@@ -2647,320 +2645,15 @@ module.exports = plugin.defineWindow((ctx) => {
     confirmClearAudit();
   }
 
-  function openSettingsDialog(fromManager) {
-    settingsOpenedFromManager = fromManager === true;
-    Dialog.Open(SETTINGS_DIALOG_ID);
-  }
-
-  function closeSettingsDialog() {
-    saveApprovalExtraPromptFromEditor();
-    const backToManager = settingsOpenedFromManager;
-    settingsOpenedFromManager = false;
-    rev.Fire();
+  function openSettingsPage(fromManager) {
+    if (fromManager === true) closeConnectionsDialog();
     try {
-      if (backToManager) Dialog.Open(CONNECTIONS_DIALOG_ID);
-      else Dialog.Close();
+      if (Layout && typeof Layout.OpenSettings === "function") {
+        Layout.OpenSettings("remote-ops");
+      }
     } catch (e) {
       // ignore
     }
-  }
-
-  function buildApprovalSettingsSection(view, settings) {
-    syncApprovalPromptEditor(settings);
-    const approval = approvalSettingsState(settings);
-    const whoRows = [
-      ui.col({ key: "settings-approval-approver-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.approvalApproverTitle"), {
-          key: "settings-approval-approver-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-approval-approver",
-          w: "full",
-          value: approval.globalApprover,
-          options: approvalApproverOptions(),
-          onChange: view.Handler((ev) => {
-            updateApprovalApprover(ev, approval.globalApprover);
-          }),
-        }),
-      ]),
-    ];
-    const scopeRows = [
-      ui.col({ key: "settings-approval-scope-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.approvalScopeTitle"), {
-          key: "settings-approval-scope-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-approval-scope",
-          w: "full",
-          value: approval.globalScope,
-          options: globalApprovalScopeOptions(),
-          onChange: view.Handler((ev) => {
-            updateApprovalScope(ev, approval.globalScope);
-          }),
-        }),
-      ]),
-      ui.text(t("settings.approvalModeHint"), {
-        key: "settings-approval-mode-hint",
-        size: 10,
-        color: "text-weaker",
-        wrap: true,
-      }),
-    ];
-    const rows = [
-      ui.text(t("settings.approvalTitle"), {
-        key: "settings-approval-title",
-        size: 12,
-        weight: "semibold",
-        color: "text-strong",
-      }),
-    ];
-    if (approval.isAuto) {
-      const model = approval.modelState;
-      whoRows.push(
-        ui.col({ key: "settings-approval-model-col", w: "full", gap: 6 }, kids([
-          ui.text(t("settings.approvalModelTitle"), {
-            key: "settings-approval-model-label",
-            size: 11,
-            color: "text-weak",
-          }),
-          ui.select({
-            key: "remote-ops-approval-model",
-            w: "full",
-            value: model.selectedValue,
-            options: model.modelOptions,
-            onChange: view.Handler((ev) => {
-              updateApprovalModelSelection(ev && ev.value);
-            }),
-          }),
-          model.noModels
-            ? ui.text(t("settings.approvalModelEmpty"), {
-                key: "remote-ops-approval-model-empty-all",
-                size: 10,
-                color: "text-weaker",
-                wrap: true,
-              })
-            : null,
-        ]))
-      );
-      if (model.missingModel) {
-        whoRows.push(
-          ui.text(t("settings.approvalModelRequired"), {
-            key: "settings-approval-model-warning",
-            size: 10,
-            color: "status-warning",
-            wrap: true,
-            role: "status",
-          })
-        );
-      }
-      whoRows.push(
-        ui.col({ key: "settings-approval-extra-col", w: "full", gap: 4 }, [
-          ui.text(t("settings.approvalExtraPromptTitle"), {
-            key: "settings-approval-extra-label",
-            size: 11,
-            color: "text-weak",
-          }),
-          ui.field({
-            key: "remote-ops-approval-extra-prompt",
-            editor: ed.approvalExtraPrompt,
-            placeholder: t("settings.approvalExtraPromptPlaceholder"),
-            multiline: true,
-            maxH: 120,
-            w: "full",
-            dir: "auto",
-            onSubmit: view.Handler(() => {
-              saveApprovalExtraPromptFromEditor();
-            }),
-          }),
-          ui.text(t("settings.approvalExtraPromptHint"), {
-            key: "settings-approval-extra-hint",
-            size: 10,
-            color: "text-weaker",
-            wrap: true,
-          }),
-        ])
-      );
-      whoRows.push(
-        ui.text(t("settings.approvalPrivacyHint"), {
-          key: "settings-approval-privacy-hint",
-          size: 10,
-          color: "text-weaker",
-          wrap: true,
-        })
-      );
-    }
-    rows.push(ui.col({ key: "settings-approval-who", w: "full", gap: 8 }, whoRows));
-    rows.push(...scopeRows);
-    rows.push(
-      ui.row(
-        { key: "settings-permission-details-row", w: "full", gap: 12, align: "center" },
-        [
-          ui.col({ key: "settings-permission-details-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.text(t("settings.permissionDetailsTitle"), {
-              key: "settings-permission-details-title",
-              size: 12,
-              weight: "medium",
-              color: "text-base",
-            }),
-            ui.text(t("settings.permissionDetailsHint"), {
-              key: "settings-permission-details-hint",
-              size: 11,
-              color: "text-weaker",
-              wrap: true,
-            }),
-          ]),
-          ui.switch({
-            key: "remote-ops-permission-details-switch",
-            checked: permissionDetailsEnabled(settings),
-            onChange: view.Handler((ev) => {
-              updateShowPermissionDetails(ev);
-            }),
-          }),
-        ]
-      )
-    );
-    return ui.col({ key: "settings-approval-section", w: "full", gap: 8 }, rows);
-  }
-
-  function buildRetentionSettingsSection(view, settings) {
-    const retention = retentionSettingsState(settings);
-    return ui.col({ key: "settings-retention-section", w: "full", gap: 8 }, [
-      ui.text(t("settings.retentionTitle"), {
-        key: "settings-retention-title",
-        size: 12,
-        weight: "semibold",
-        color: "text-strong",
-      }),
-      ui.col({ key: "settings-operation-limit-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.operationLimitTitle"), {
-          key: "settings-operation-limit-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-operation-limit",
-          w: "full",
-          value: String(retention.operationLimitPerSession),
-          options: operationLimitOptions(),
-          onChange: view.Handler((ev) => {
-            updateOperationLimitPerSession(ev, retention.operationLimitPerSession);
-          }),
-        }),
-        ui.text(t("settings.operationLimitHint"), {
-          key: "settings-operation-limit-hint",
-          size: 10,
-          color: "text-weaker",
-          wrap: true,
-        }),
-      ]),
-      ui.col({ key: "settings-audit-limit-col", w: "full", gap: 4 }, [
-        ui.text(t("settings.auditLimitTitle"), {
-          key: "settings-audit-limit-label",
-          size: 11,
-          color: "text-weak",
-        }),
-        ui.select({
-          key: "remote-ops-audit-limit",
-          w: "full",
-          value: String(retention.auditLimit),
-          options: auditLimitOptions(),
-          onChange: view.Handler((ev) => {
-            updateAuditLimit(ev, retention.auditLimit);
-          }),
-        }),
-        ui.text(t("settings.auditLimitHint"), {
-          key: "settings-audit-limit-hint",
-          size: 10,
-          color: "text-weaker",
-          wrap: true,
-        }),
-      ]),
-    ]);
-  }
-
-  function buildSettingsDialog(view) {
-    const snap = apiNow() || { settings: {}, auditCount: 0 };
-    const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
-    const audit = auditSettingsState(snap);
-    return ui.col({ key: "remote-ops-settings-dialog", w: "full", gap: 0 }, [
-      buildDialogHeader(view, "settings", t("settings.title"), "", () => {
-        closeSettingsDialog();
-      }),
-      ui.col(
-        { key: "settings-body", w: "full", px: 16, pt: 12, pb: 16, gap: 12, maxH: 520, scrollY: true },
-        [
-          buildApprovalSettingsSection(view, settings),
-          ui.box({ key: "settings-remembered-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-          buildRememberedApprovalsSection(view, snap),
-          buildRetentionSettingsSection(view, settings),
-          ui.box({ key: "settings-retention-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-          ui.row({ key: "settings-summary-row", w: "full", gap: 12, align: "center" }, [
-            ui.col({ key: "settings-summary-text", grow: 1, minW: 0, gap: 2 }, [
-              ui.text(t("settings.summaryTitle"), { size: 12, weight: "medium", color: "text-base" }),
-              ui.text(t("settings.summaryHint"), {
-                size: 11,
-                color: "text-weaker",
-                wrap: true,
-              }),
-            ]),
-            ui.switch({
-              key: "remote-ops-summary-switch",
-              checked: audit.saveSummary,
-              onChange: view.Handler((ev) => {
-                updateSaveOutputSummary(ev);
-              }),
-            }),
-          ]),
-          ui.box({ key: "settings-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-          ui.row({ key: "settings-export-row", w: "full", gap: 12, align: "center" }, [
-            ui.col({ key: "settings-export-text", grow: 1, minW: 0, gap: 2 }, [
-              ui.text(t("settings.exportTitle"), { size: 12, weight: "medium", color: "text-base" }),
-              ui.text(t("settings.exportHint", { count: audit.auditCount }), {
-                size: 11,
-                color: "text-weaker",
-                wrap: true,
-              }),
-            ]),
-            ui.button({
-              key: "remote-ops-export-audit",
-              text: t("common.export"),
-              icon: "download",
-              variant: "outline",
-              size: "small",
-              disabled: !audit.hasAudit,
-              onPress: view.Handler(() => {
-                requestExportAudit();
-              }),
-            }),
-          ]),
-          ui.box({ key: "settings-export-divider", w: "full", h: 1, opacity: 0.5, fill: "border-weak" }),
-          ui.row({ key: "settings-clear-row", w: "full", gap: 12, align: "center" }, [
-            ui.col({ key: "settings-clear-text", grow: 1, minW: 0, gap: 2 }, [
-              ui.text(t("settings.clearTitle"), { size: 12, weight: "medium", color: "text-base" }),
-              ui.text(t("settings.clearHint", { count: audit.auditCount }), {
-                size: 11,
-                color: "text-weaker",
-                wrap: true,
-              }),
-            ]),
-            ui.button({
-              key: "remote-ops-clear-audit",
-              text: t("common.clear"),
-              variant: "danger",
-              size: "small",
-              disabled: !audit.hasAudit,
-              onPress: view.Handler(() => {
-                requestClearAudit();
-              }),
-            }),
-          ]),
-        ]
-      ),
-    ]);
   }
 
   // ------------------------------------------------------- secret prompt pump
@@ -3953,7 +3646,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            openSettingsDialog(false);
+            openSettingsPage(false);
           }),
         }),
       ])
@@ -4236,38 +3929,6 @@ module.exports = plugin.defineWindow((ctx) => {
           }
         }
       });
-    },
-  });
-
-  ctx.AddDialog({
-    id: SETTINGS_DIALOG_ID,
-    title: t("settings.title"),
-    size: "normal",
-    render: (view) => {
-      const editorVersion = editorList.map((editor) => editor.Version()).join(",");
-      const version = [
-        localeId(),
-        live.State(),
-        live.Generation(),
-        rev.Version(),
-        editorVersion,
-      ].join("|");
-      return view.Memo("remote-ops-settings-dialog", version, () => buildSettingsDialog(view));
-    },
-    onDismiss: () => {
-      saveApprovalExtraPromptFromEditor();
-      const backToManager = settingsOpenedFromManager;
-      settingsOpenedFromManager = false;
-      rev.Fire();
-      if (backToManager) {
-        task.defer(() => {
-          try {
-            Dialog.Open(CONNECTIONS_DIALOG_ID);
-          } catch (e) {
-            // ignore
-          }
-        });
-      }
     },
   });
 

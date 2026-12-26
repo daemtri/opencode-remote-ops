@@ -152,6 +152,9 @@ function createInitHost(options = {}) {
     toasts: [],
     panelToggles: [],
     panelOpens: [],
+    settingsOpens: [],
+    layout: null,
+    settingsOpenThrows: false,
     timers: new Set(),
     dialogs: {},
     commands: {},
@@ -349,6 +352,10 @@ function createInitHost(options = {}) {
       TogglePanel(id) {
         host.panelToggles.push(id);
       },
+      OpenSettings(pageId) {
+        if (host.settingsOpenThrows) throw new Error("no settings");
+        host.settingsOpens.push(pageId);
+      },
     },
     Menu: {
       async OpenAsync(spec) {
@@ -364,6 +371,7 @@ function createInitHost(options = {}) {
     },
   };
 
+  host.layout = services.Layout;
   host.ctx = {
     GetService(name) {
       return services[name];
@@ -637,7 +645,7 @@ test("panel keeps the operation stream and opens connection management as a dial
     assert.equal(host.panel.id, "remote-ops");
     assert.equal(connectionsDialog(host).id, "remote-ops-connections-dialog");
     assert.equal(formDialog(host).id, "remote-ops-connection-form-dialog");
-    assert.equal(host.dialogs["remote-ops-settings"].id, "remote-ops-settings");
+    assert.equal(host.dialogs["remote-ops-settings"], undefined);
     assert.equal(host.commands.open.id, "open");
     assert.equal(host.commands.connections.id, "connections");
     host.commands.open.run();
@@ -714,6 +722,56 @@ test("panel keeps the operation stream and opens connection management as a dial
   }
 });
 
+test("settings buttons open the official settings page", async () => {
+  const host = startWindow({ connections: [sshConnection] });
+  try {
+    let tree = host.panel.render(view, panelProps);
+    findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+    assert.deepEqual(host.settingsOpens, ["remote-ops"]);
+    assert.equal(host.openDialogId, "");
+    assert.equal(
+      host.dialogOpens.some((open) => open.id === "remote-ops-settings"),
+      false
+    );
+
+    // Opening settings from the connection manager closes the manager first.
+    findByKey(tree, "remote-ops-open-connections").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "remote-ops-connections-dialog");
+    const managerTree = renderConnectionsDialog(host);
+    findByKey(managerTree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "");
+    assert.deepEqual(host.settingsOpens, ["remote-ops", "remote-ops"]);
+
+    // A throwing Layout.OpenSettings is ignored by the click handler.
+    host.settingsOpenThrows = true;
+    tree = host.panel.render(view, panelProps);
+    assert.doesNotThrow(() => {
+      findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+    });
+    assert.deepEqual(host.settingsOpens, ["remote-ops", "remote-ops"]);
+
+    // Missing Layout.OpenSettings is also ignored and opens no legacy settings dialog.
+    const openSettings = host.layout.OpenSettings;
+    host.layout.OpenSettings = undefined;
+    host.settingsOpenThrows = false;
+    try {
+      assert.doesNotThrow(() => {
+        findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
+      });
+      assert.deepEqual(host.settingsOpens, ["remote-ops", "remote-ops"]);
+      assert.equal(host.openDialogId, "");
+      assert.equal(
+        host.dialogOpens.some((open) => open.id === "remote-ops-settings"),
+        false
+      );
+    } finally {
+      host.layout.OpenSettings = openSettings;
+    }
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("system settings page lays out plugin settings above the connection list", async () => {
   const host = startWindow({
     connections: [sshConnection, dbConnection],
@@ -750,11 +808,20 @@ test("system settings page lays out plugin settings above the connection list", 
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
     ]);
     findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      { kind: "updateSettings", payload: { saveOutputSummary: true } },
+    ]);
     pagePermissionDetailsSwitch.props.onChange({ checked: false });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
       { kind: "updateSettings", payload: { showPermissionDetails: false } },
     ]);
     findByKey(tree, "remote-ops-export-audit").props.onPress({ kind: "press" });
+    assert.ok(host.requests.some((r) => r.kind === "exportAudit"));
+    host.confirmQueue.push(true);
+    findByKey(tree, "remote-ops-clear-audit").props.onPress({ kind: "press" });
+    await flush();
+    assert.ok(host.confirmCalls.some((c) => /清空审计记录/.test(c.title)));
+    assert.ok(host.requests.some((r) => r.kind === "clearAudit"));
 
     // retention presets default to 200 operations per session and 500 audit entries
     const operationLimitSelect = findByKey(tree, "remote-ops-operation-limit");
@@ -864,12 +931,23 @@ test("system settings page lays out plugin settings above the connection list", 
           r.payload.approvalModel.modelId === "claude-haiku"
       )
     );
+
+    // an empty audit store disables export and clear
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection, dbConnection],
+        auditCount: 0,
+      })
+    );
+    tree = page.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-export-audit").props.disabled, true);
+    assert.equal(findByKey(tree, "remote-ops-clear-audit").props.disabled, true);
   } finally {
     cleanupWindow(host);
   }
 });
 
-test("settings page and dialog list remembered approvals with revoke and clear actions", async () => {
+test("settings page lists remembered approvals with revoke and clear actions", async () => {
   const host = startWindow({
     connections: [sshConnection],
     rememberedApprovals: [
@@ -895,47 +973,36 @@ test("settings page and dialog list remembered approvals with revoke and clear a
     const pageTree = host.settingsPage.render(view, {});
     const panelTree = host.panel.render(view, panelProps);
     findByKey(panelTree, "remote-ops-open-settings").props.onPress({ kind: "press" });
-    const dialogTree = host.dialogs["remote-ops-settings"].render(view, {});
-    for (const [surface, tree] of [
-      ["page", pageTree],
-      ["dialog", dialogTree],
-    ]) {
-      assert.ok(findByKey(tree, "settings-remembered-section"), surface + " section");
-      assert.ok(findByKey(tree, "settings-remembered-title"), surface + " title");
-      assert.ok(findByKey(tree, "settings-remembered-hint"), surface + " hint");
-      assert.ok(findByKey(tree, "remembered-row-0"), surface + " row 0");
-      assert.ok(findByKey(tree, "remembered-row-1"), surface + " row 1");
-      assert.ok(findByText(tree, "prod-web · ssh_exec · 写操作"), surface + " write label");
-      assert.ok(findByText(tree, "gone · db_query · 读操作"), surface + " read fallback label");
-      assert.equal(
-        findByKey(tree, "remembered-revoke-0").props.text,
-        "撤销",
-        surface + " revoke label"
-      );
-      assert.equal(
-        findByKey(tree, "remote-ops-clear-remembered").props.text,
-        "清空已记住的授权",
-        surface + " clear label"
-      );
-    }
-    assert.ok(findByKey(dialogTree, "settings-remembered-divider"), "dialog divider");
+    assert.deepEqual(host.settingsOpens, ["remote-ops"]);
+    assert.ok(findByKey(pageTree, "settings-remembered-section"));
+    assert.ok(findByKey(pageTree, "settings-remembered-title"));
+    assert.ok(findByKey(pageTree, "settings-remembered-hint"));
+    assert.ok(findByKey(pageTree, "remembered-row-0"));
+    assert.ok(findByKey(pageTree, "remembered-row-1"));
+    assert.ok(findByText(pageTree, "prod-web · ssh_exec · 写操作"));
+    assert.ok(findByText(pageTree, "gone · db_query · 读操作"));
+    assert.equal(findByKey(pageTree, "remembered-revoke-0").props.text, "撤销");
+    assert.equal(
+      findByKey(pageTree, "remote-ops-clear-remembered").props.text,
+      "清空已记住的授权"
+    );
 
     findByKey(pageTree, "remembered-revoke-0").props.onPress({ kind: "press" });
     assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval"), [
       { kind: "revokeRememberedApproval", payload: { key: "c1|ssh_exec|write" } },
     ]);
-    findByKey(dialogTree, "remembered-revoke-1").props.onPress({ kind: "press" });
+    findByKey(pageTree, "remembered-revoke-1").props.onPress({ kind: "press" });
     assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval").slice(-1), [
       { kind: "revokeRememberedApproval", payload: { key: "gone|db_query|read" } },
     ]);
 
     host.confirmQueue.push(false);
-    findByKey(dialogTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
+    findByKey(pageTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
     await flush();
     assert.ok(!host.requests.some((r) => r.kind === "clearRememberedApprovals"));
 
     host.confirmQueue.push(true);
-    findByKey(dialogTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
+    findByKey(pageTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
     await flush();
     const clearCall = host.confirmCalls.find((c) => c.title === "清空已记住的授权？");
     assert.ok(clearCall);
@@ -946,7 +1013,7 @@ test("settings page and dialog list remembered approvals with revoke and clear a
       { kind: "clearRememberedApprovals", payload: {} },
     ]);
 
-    // empty list shows the empty copy and omits the clear button on both surfaces
+    // empty list shows the empty copy and omits the clear button
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
@@ -954,23 +1021,12 @@ test("settings page and dialog list remembered approvals with revoke and clear a
       })
     );
     const emptyPageTree = host.settingsPage.render(view, {});
-    const emptyDialogTree = host.dialogs["remote-ops-settings"].render(view, {});
-    for (const [surface, tree] of [
-      ["page", emptyPageTree],
-      ["dialog", emptyDialogTree],
-    ]) {
-      assert.ok(findByKey(tree, "settings-remembered-section"), surface + " empty section");
-      assert.equal(
-        findByKey(tree, "settings-remembered-empty").content,
-        "还没有已记住的授权。",
-        surface + " empty copy"
-      );
-      assert.equal(
-        findByKey(tree, "remote-ops-clear-remembered"),
-        null,
-        surface + " no clear button"
-      );
-    }
+    assert.ok(findByKey(emptyPageTree, "settings-remembered-section"));
+    assert.equal(
+      findByKey(emptyPageTree, "settings-remembered-empty").content,
+      "还没有已记住的授权。"
+    );
+    assert.equal(findByKey(emptyPageTree, "remote-ops-clear-remembered"), null);
 
     // missing entry names fall back to the current connection name, then the id,
     // and malformed snapshot entries are ignored defensively
@@ -1724,7 +1780,7 @@ test("operation flow includes subagent sessions under the routed parent session"
   }
 });
 
-test("panel empty states guide first-run users and the settings dialog keeps audit controls", async () => {
+test("panel empty states guide first-run users and the settings page keeps audit controls", async () => {
   const host = startWindow({ connections: [], auditCount: 0 });
   try {
     let tree = host.panel.render(view, panelProps);
@@ -1749,13 +1805,19 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
     assert.ok(findByText(dialogTree, "还没有连接"));
     assert.ok(findByKey(dialogTree, "conn-empty-new"));
 
-    // settings dialog: output summary switch and audit clear
+    // settings page: output summary switch and audit clear
     host.setSnapshot(makeSnapshot(host, { connections: [], auditCount: 5 }));
     tree = host.panel.render(view, panelProps);
     findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
-    assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-settings");
-    const settingsTree = host.dialogs["remote-ops-settings"].render(view, {});
-    assert.ok(findByText(settingsTree, "审计保存脱敏输出摘要"));
+    assert.deepEqual(host.settingsOpens, ["remote-ops"]);
+    assert.equal(
+      host.dialogOpens.some((open) => open.id === "remote-ops-settings"),
+      false
+    );
+    const settingsTree = host.settingsPage.render(view, {});
+    const summaryRow = findByKey(settingsTree, "settings-page-summary-row");
+    assert.ok(summaryRow);
+    assert.match(summaryRow.props.title, /审计保存脱敏输出摘要/);
     findByKey(settingsTree, "remote-ops-summary-switch").props.onChange({ checked: true });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
       { kind: "updateSettings", payload: { saveOutputSummary: true } },
@@ -1813,7 +1875,7 @@ test("panel empty states guide first-run users and the settings dialog keeps aud
         },
       })
     );
-    const emptySettings = host.dialogs["remote-ops-settings"].render(view, {});
+    const emptySettings = host.settingsPage.render(view, {});
     assert.equal(findByKey(emptySettings, "remote-ops-export-audit").props.disabled, true);
     assert.equal(findByKey(emptySettings, "remote-ops-clear-audit").props.disabled, true);
     assert.equal(
@@ -2656,7 +2718,7 @@ test("connection form edits approval scope and saves it", async () => {
   }
 });
 
-test("settings dialog configures global approver, scope and model", async () => {
+test("settings page configures global approver, scope and model", async () => {
   const host = startWindow({
     connections: [sshConnection],
     settings: {
@@ -2673,10 +2735,13 @@ test("settings dialog configures global approver, scope and model", async () => 
     assert.equal(findByKey(tree, "remote-ops-approval-approver"), null);
 
     findByKey(tree, "remote-ops-open-settings").props.onPress({ kind: "press" });
-    const dialog = host.dialogs["remote-ops-settings"];
-    let settingsTree = dialog.render(view, {});
+    assert.deepEqual(host.settingsOpens, ["remote-ops"]);
+    let settingsTree = host.settingsPage.render(view, {});
     assert.ok(findByText(settingsTree, "审批"));
-    assert.ok(findByText(settingsTree, "审批方式由全局设置决定"));
+    assert.match(
+      findByKey(settingsTree, "settings-page-scope-row").props.description,
+      /审批方式由全局设置决定/
+    );
     const approverSelect = findByKey(settingsTree, "remote-ops-approval-approver");
     assert.ok(approverSelect);
     assert.equal(approverSelect.props.value, "human");
@@ -2716,13 +2781,12 @@ test("settings dialog configures global approver, scope and model", async () => 
         },
       })
     );
-    settingsTree = dialog.render(view, {});
-    const whoCol = findByKey(settingsTree, "settings-approval-who");
-    assert.ok(whoCol);
-    assert.ok(findByKey(whoCol, "remote-ops-approval-approver"));
-    assert.equal(findByKey(whoCol, "remote-ops-approval-model-search"), null);
-    assert.ok(findByKey(whoCol, "remote-ops-approval-model"));
-    assert.equal(findByKey(whoCol, "remote-ops-approval-scope"), null);
+    settingsTree = host.settingsPage.render(view, {});
+    assert.ok(findByKey(settingsTree, "settings-page-approval-section"));
+    assert.ok(findByKey(settingsTree, "remote-ops-approval-approver"));
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
+    assert.ok(findByKey(settingsTree, "remote-ops-approval-model"));
+    assert.ok(findByKey(settingsTree, "remote-ops-approval-scope"));
 
     const modelSelect = findByKey(settingsTree, "remote-ops-approval-model");
     assert.ok(modelSelect);
@@ -2732,7 +2796,10 @@ test("settings dialog configures global approver, scope and model", async () => 
       ["选择审批模型", "OpenAI/GPT-4o mini", "Anthropic/Claude Haiku"]
     );
     assert.ok(findByText(settingsTree, "启用自动审批需要选择审批模型"));
-    assert.ok(findByText(settingsTree, "自动审批会将操作内容发送给所选模型提供商"));
+    assert.match(
+      findByKey(settingsTree, "settings-page-model-row").props.description,
+      /自动审批会将操作内容发送给所选模型提供商/
+    );
     assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "writes");
     const dialogExtraPrompt = findByKey(settingsTree, "remote-ops-approval-extra-prompt");
     assert.ok(dialogExtraPrompt);
@@ -2775,7 +2842,7 @@ test("settings dialog configures global approver, scope and model", async () => 
         },
       })
     );
-    settingsTree = dialog.render(view, {});
+    settingsTree = host.settingsPage.render(view, {});
     const selectedModelSelect = findByKey(settingsTree, "remote-ops-approval-model");
     assert.equal(selectedModelSelect.props.value, JSON.stringify(["gone", "old-model"]));
     assert.deepEqual(
@@ -2797,7 +2864,7 @@ test("settings dialog configures global approver, scope and model", async () => 
         },
       })
     );
-    settingsTree = dialog.render(view, {});
+    settingsTree = host.settingsPage.render(view, {});
     const selectedCatalogModel = findByKey(settingsTree, "remote-ops-approval-model");
     assert.equal(selectedCatalogModel.props.value, JSON.stringify(["openai", "gpt-4o-mini"]));
     assert.deepEqual(
@@ -2971,7 +3038,7 @@ test("window UI follows the OpenCode interface language and updates live", async
     assert.equal(host.panel.title, "Remote Ops");
     assert.equal(connectionsDialog(host).title, "Connections");
     assert.equal(formDialog(host).title, "Connection");
-    assert.equal(host.dialogs["remote-ops-settings"].title, "Settings");
+    assert.equal(host.settingsPage.title, "Remote Ops");
     assert.equal(host.commands.open.title, "Remote Ops: Toggle panel");
     assert.equal(host.commands.connections.title, "Remote Ops: Manage connections");
 
@@ -3012,6 +3079,8 @@ test("window UI follows the OpenCode interface language and updates live", async
     assert.ok(findByText(tree, "リモート操作はまだありません"));
     assert.ok(findByText(tree, "操作 0 件 · 監査 2 件"));
     assert.equal(findByKey(tree, "remote-ops-open-connections").props.text, "接続管理");
+    const jaSettingsTree = host.settingsPage.render(view, {});
+    assert.ok(findByText(jaSettingsTree, "保持ポリシー"));
 
     // Additional bundled locales are picked up from the catalogs.
     host.setLocale("de");
