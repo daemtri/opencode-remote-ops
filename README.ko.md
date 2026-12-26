@@ -10,7 +10,7 @@
 
 - **통합 연결 관리**: 사이드 패널을 '작업 / 연결 관리'로 전환하며, 연결 관리에서는 이름·호스트·태그 검색, 프로토콜·태그 필터링, SSH, MySQL, PostgreSQL, Redis, S3 연결 관리를 지원합니다. 새 연결/편집은 별도 대화상자에서 진행되며, 연결별 승인 범위(전역 설정 따르기, 기본 / 쓰기 작업만 / 모든 작업; 전역 설정을 따르면 전역 범위, 아니면 더 엄격한 항목 적용), 전역 승인 방식(수동 / 자동 승인 모델), 읽기 전용 연결과 자동 연결을 지원합니다.
 - **다국어 인터페이스**: UI 문구는 OpenCode의 언어 설정을 따르며 중국어 간체, 중국어 번체, English, 日本語, 한국어, Deutsch, Español, Français를 기본 제공합니다. 그 외 언어는 영어로 대체되며, 언어를 변경하면 패널과 대화상자가 실시간으로 갱신됩니다.
-- **AI 도구 통합**: 연결 추가(누락된 자격 증명은 안전한 대화상자로 입력, 연결 테스트 통과 후에만 저장), SSH 실행, SSH 파일 업로드/다운로드, SQL 쿼리, 스키마 조회, Redis 명령, S3 객체 작업을 아우르는 14개 도구를 제공합니다. LAN/원격 서버, 데이터베이스 또는 저장된 연결이 언급되면 먼저 `remote_list_connections`를 호출하도록 안내하는 짧은 `remote-ops` 스킬도 등록합니다.
+- **AI 도구 통합**: 연결 추가/수정(누락된 자격 증명은 안전한 대화상자로 입력, 연결 테스트 통과 후에만 저장), SSH 실행, SSH 파일 업로드/다운로드, SQL 쿼리, 스키마 조회, Redis 명령, S3 객체 작업을 아우르는 14개 도구를 제공합니다. LAN/원격 서버, 데이터베이스 또는 저장된 연결이 언급되면 먼저 `remote_list_connections`를 호출하도록 안내하는 짧은 `remote-ops` 스킬도 등록합니다.
 - **내장 드라이버**: server 영역은 OpenCode Desktop에 내장된 Bun 런타임의 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`를 사용하며 SSH / SFTP / SSH 터널에는 `ssh2`를 사용합니다(로컬 `ssh`/`scp` 미사용). 데이터베이스 클라이언트, Redis 클라이언트, AWS CLI, OpenSSH를 설치할 필요가 없습니다.
 - **자격 증명 보안**: 개인 키, 비밀번호, S3 Secret Access Key / Session Token은 OS 키체인에만 저장되며 Store, 로그, 감사 기록, 도구 결과에 기록되지 않습니다.
 - **쓰기 작업 확인**: 쓰기 명령, 쓰기 SQL, Redis 쓰기/민감 명령, S3 쓰기 및 삭제는 기본적으로 사람의 확인을 거칩니다. 읽기 전용 연결은 쓰기 작업을 즉시 거부합니다.
@@ -22,7 +22,7 @@
 | 도구 | 읽기/쓰기 | 설명 |
 |---|---|---|
 | `remote_list_connections` | 읽기 전용 | 저장된 연결의 안전한 메타데이터를 나열해 AI가 `connectionId`를 얻도록 합니다. |
-| `remote_add_connection` | 쓰기(자격 증명 입력창 + 테스트) | 저장된 SSH / MySQL / PostgreSQL / Redis / S3 연결을 추가합니다. 사용자가 직접 제공하지 않은 자격 증명 필드는 생략하면 플러그인이 대화상자로 입력을 요청합니다(SSH 개인 키는 미리 채워진 연결 양식을 엽니다). 연결 테스트를 통과한 경우에만 저장합니다. |
+| `remote_save_connection` | 쓰기(자격 증명 입력창 + 테스트) | 저장된 SSH / MySQL / PostgreSQL / Redis / S3 연결을 추가하거나 수정합니다. `connectionId`를 생략하면 추가, 전달하면 전달한 필드만 수정합니다(`kind`는 필수이며 변경 불가, 생략한 필드는 기존 값 유지, 생략/빈 자격 증명은 키체인의 기존 값 사용, 새 자격 증명이 필요할 때만 대화상자/편집 양식을 엽니다). 연결 테스트를 통과한 경우에만 저장합니다. |
 | `ssh_exec` | 읽기/쓰기 | SSH 연결에서 명령을 실행합니다. 쓰기 명령은 확인이 필요합니다. `timeoutSec` 1..3600. |
 | `ssh_upload` | 쓰기(확인 필요) | 내장 `ssh2` SFTP로 로컬 단일 파일을 SSH 원격 경로로 업로드합니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서는 거부됩니다. `timeoutSec` 1..3600, 기본값 300. |
 | `ssh_download` | 읽기(로컬에 쓰기, 확인 필요) | 내장 `ssh2` SFTP로 SSH 원격 단일 파일을 로컬 경로로 다운로드합니다. 상대 로컬 경로는 현재 작업 영역을 기준으로 해석되며 읽기 전용 연결에서도 허용되지만 여전히 확인이 필요합니다. `timeoutSec` 1..3600, 기본값 300. |
@@ -130,7 +130,7 @@ AI는 먼저 `remote_list_connections`를 호출해 `connectionId`를 얻은 다
 - 데이터베이스: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, 예: `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
-- 연결 추가: `remote_add_connection(kind, name, ...)` — 사용자가 직접 제공하지 않은 자격 증명은 생략하면 플러그인이 안전한 입력 대화상자로 입력을 요청하며(SSH 개인 키는 미리 채워진 연결 양식을 엽니다), 연결 테스트를 통과한 후에만 저장됩니다.
+- 연결 추가/수정: `remote_save_connection(kind, name, ...)`로 추가(사용자가 직접 제공하지 않은 자격 증명은 생략하면 플러그인이 안전한 대화상자/SSH 개인 키는 미리 채워진 양식으로 입력을 요청), `remote_save_connection(connectionId, kind, ...)`로 수정(전달한 필드만 변경, 생략한 자격 증명은 키체인 기존 값 사용, 새 자격 증명이 필요할 때만 대화상자/편집 양식을 엶). 연결 테스트를 통과한 후에만 저장됩니다.
 
 실제 적용되는 승인 방식과 범위에 따라 작업이 바로 실행되거나, 승인 모델이 판단하거나(자동 승인), 확인 대화상자에서 **실행**을 클릭할 때까지 대기합니다. 자동 승인은 저위험 작업을 자동으로 승인할 수 있으며, 고위험 작업이나 승인 실패 시에는 사유를 표시하는 확인 대화상자를 엽니다. **거부** 또는 대화상자의 닫기 버튼을 클릭하면 감사 기록에 남습니다. 대화상자 바깥을 클릭하거나 Esc를 눌러도 확인창이 닫히지 않고 계속 대기합니다.
 

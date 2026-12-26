@@ -10,7 +10,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 
 - **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; per-connection approval scope (follow global setting by default / writes only / all operations), a global approval approver (human / automatic model) and scope (inherit uses global; otherwise the stricter scope applies), and read-only connections are supported.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
-- **AI tool integration**: 14 tools covering connection creation (secure credential prompt for missing secrets, saved only after a passing connection test), SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations. Also registers a short `remote-ops` skill that tells AI to call `remote_list_connections` first when a LAN/remote server, database, or saved connection is mentioned.
+- **AI tool integration**: 14 tools covering connection creation and update (secure credential prompt for missing secrets, saved only after a passing connection test), SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations. Also registers a short `remote-ops` skill that tells AI to call `remote_list_connections` first when a LAN/remote server, database, or saved connection is mentioned.
 - **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
 - **Write confirmation**: write commands, write SQL, Redis write/sensitive commands, S3 writes, and S3 deletes require explicit confirmation. Read-only connections reject writes outright.
@@ -22,7 +22,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 | Tool | Access | Description |
 |---|---|---|
 | `remote_list_connections` | Read-only | List safe metadata for saved connections so AI can obtain a `connectionId`. |
-| `remote_add_connection` | Write (credential prompt + test) | Add a saved SSH / MySQL / PostgreSQL / Redis / S3 connection. Omit secret fields the user has not provided directly so the plugin prompts for them (SSH private keys open a prefilled connection form); the connection is tested and saved only after the test passes. |
+| `remote_save_connection` | Write (credential prompt + test) | Add or update a saved SSH / MySQL / PostgreSQL / Redis / S3 connection. Omit `connectionId` to add; pass it to update only the fields you send (`kind` must match and cannot change; omitted fields keep existing values; omitted secrets reuse keychain values, and prompts open only when new credentials are needed). The connection is tested and saved only after the test passes. |
 | `ssh_exec` | Read/write | Run a command on an SSH connection; writes require confirmation. `timeoutSec` 1..3600. |
 | `ssh_upload` | Write (confirm) | Upload one local file via built-in `ssh2` SFTP to a remote SSH path; relative local paths resolve under the current workspace; rejected on read-only connections. `timeoutSec` 1..3600, default 300. |
 | `ssh_download` | Read (writes local, confirm) | Download one remote SSH file via built-in `ssh2` SFTP to a local path; relative local paths resolve under the current workspace; allowed on read-only connections but still requires confirmation. `timeoutSec` 1..3600, default 300. |
@@ -130,7 +130,7 @@ AI first calls `remote_list_connections` to obtain a `connectionId`, then calls 
 - Database: `db_query(connectionId, sql, maxRows?)`, `db_schema(connectionId, table?)`
 - Redis: `redis_command(connectionId, args, timeoutSec?)`, e.g. `["GET", "key"]`
 - S3: `s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`, `s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`, `s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
-- Connection: `remote_add_connection(kind, name, ...)` — omit secrets the user did not provide directly; the plugin prompts for them in a secure dialog (SSH private keys open a prefilled connection form), and the connection is saved only after the connection test passes.
+- Connection: `remote_save_connection(kind, name, ...)` to add (omit secrets the user did not provide directly; the plugin prompts in a secure dialog or opens a prefilled form for SSH keys), or `remote_save_connection(connectionId, kind, ...)` to update only the fields you send (omitted fields keep existing values, omitted secrets reuse keychain values, prompts open only when new credentials are needed); the connection is saved only after the connection test passes.
 
 Depending on the effective approver and scope, operations run directly, are reviewed by the configured approval model (auto-approval), or open a confirmation dialog and run only after clicking **Run**. Auto-approval may approve low-risk operations automatically; high-risk operations or review failures open a confirmation dialog that shows the reason. Clicking **Deny** or the dialog's close button records the denial in the audit log; clicking outside or pressing Esc keeps the confirmation open.
 
@@ -188,7 +188,7 @@ gui/
   init.js               window half: panel, connection manager, settings, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (326 tests, 20 files)
+test/                   unit tests and host simulation tests (335 tests, 20 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -201,7 +201,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add-connection credential prompts/form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `326/326` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `335/335` tests pass.
 
 ```bash
 node --check src/server.js

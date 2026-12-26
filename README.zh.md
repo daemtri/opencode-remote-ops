@@ -10,7 +10,7 @@
 
 - **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持连接级审批范围（跟随全局设置，默认 / 仅写操作 / 所有操作；跟随全局时使用全局范围，否则取更严格的一项）、全局审批方式（人工 / 自动审批模型）、只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
-- **AI 工具集成**：提供添加连接（缺失凭据时安全弹窗收集、保存前必须测试通过）、SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 14 个工具；并注册简短的 `remote-ops` skill，提示 AI 在用户提到局域网/远程服务器、数据库或已保存连接时先调用 `remote_list_connections`。
+- **AI 工具集成**：提供添加/修改连接（缺失凭据时安全弹窗收集、保存前必须测试通过）、SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 14 个工具；并注册简短的 `remote-ops` skill，提示 AI 在用户提到局域网/远程服务器、数据库或已保存连接时先调用 `remote_list_connections`。
 - **内置驱动**：server 半边使用 OpenCode Desktop 自带 Bun 运行时的 `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client`，SSH / SFTP / SSH 隧道使用 `ssh2` 库（不调用本机 `ssh`/`scp`）；不需要安装数据库客户端、Redis 客户端、AWS CLI 或 OpenSSH。
 - **凭据安全**：私钥、密码、S3 Secret Access Key / Session Token 只保存在 OS keychain；不写入 Store、日志、审计或工具结果。
 - **写操作确认**：写命令、写 SQL、Redis 写/敏感命令、S3 写入和删除默认弹出人工确认；只读连接直接拒绝写操作。
@@ -22,7 +22,7 @@
 | 工具 | 读/写 | 说明 |
 |---|---|---|
 | `remote_list_connections` | 只读 | 列出已保存连接的安全元数据，供 AI 获取 `connectionId`。 |
-| `remote_add_connection` | 写（凭据弹窗 + 测试） | 添加已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接；用户未直接给出的凭据字段省略后由插件弹窗收集（SSH 私钥打开预填连接表单）；连接必须测试通过才会保存。 |
+| `remote_save_connection` | 写（凭据弹窗 + 测试） | 添加或修改已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接；不传 `connectionId` 为新增，传入为修改（`kind` 必填且不可更改，只更新传入字段，未传字段保持原值，省略/留空敏感字段沿用钥匙串旧值，仅缺新凭据时弹窗/打开预填编辑表单）；连接必须测试通过才会保存。 |
 | `ssh_exec` | 读/写 | 在 SSH 连接执行命令；写命令需确认。`timeoutSec` 1..3600。 |
 | `ssh_upload` | 写（需确认） | 通过内置 `ssh2` SFTP 将本地单文件上传到 SSH 远端路径；相对本地路径基于当前工作区；只读连接拒绝。`timeoutSec` 1..3600，默认 300。 |
 | `ssh_download` | 读（写本地，需确认） | 通过内置 `ssh2` SFTP 将 SSH 远端单文件下载到本地路径；相对本地路径基于当前工作区；只读连接允许但仍需确认。`timeoutSec` 1..3600，默认 300。 |
@@ -130,7 +130,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - 数据库：`db_query(connectionId, sql, maxRows?)`、`db_schema(connectionId, table?)`
 - Redis：`redis_command(connectionId, args, timeoutSec?)`，如 `["GET", "key"]`
 - S3：`s3_list(connectionId, prefix?, maxKeys?, startAfter?, timeoutSec?)`、`s3_read(connectionId, key, offset?, maxBytes?, timeoutSec?)`、`s3_presign(connectionId, key, method?, expiresIn?, timeoutSec?)`
-- 添加连接：`remote_add_connection(kind, name, ...)`——省略用户未直接提供的凭据字段，由插件弹出安全输入框收集（SSH 私钥打开预填连接表单）；连接测试通过后才会保存。
+- 添加/修改连接：`remote_save_connection(kind, name, ...)` 新增（省略用户未直接提供的凭据字段，由插件弹窗/SSH 私钥预填表单收集），或 `remote_save_connection(connectionId, kind, ...)` 修改（只传要改字段，省略敏感字段沿用钥匙串旧值，仅缺新凭据时弹窗/打开预填编辑表单）；连接测试通过后才会保存。
 
 按实际生效的审批方式与审批范围，操作会直接执行、交给审批模型判断（自动审批），或弹出确认框等待点击 **执行**；自动审批可自动批准低风险操作，遇到高风险操作或审批失败时会弹出确认框并说明原因；点击 **拒绝** 或弹窗右上角关闭按钮会记入审计；点击弹窗外部或按 Esc 不会关闭确认，会继续保持等待确认。
 
