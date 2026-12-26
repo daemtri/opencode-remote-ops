@@ -138,6 +138,11 @@ function createInitHost(options = {}) {
     requests: [],
     confirmCalls: [],
     confirmQueue: [],
+    promptCalls: [],
+    promptQueue: [],
+    promptError: null,
+    alertCalls: [],
+    alertQueue: [],
     menuOpens: [],
     menuQueue: [],
     copied: [],
@@ -314,6 +319,17 @@ function createInitHost(options = {}) {
         const answer = host.confirmQueue.shift();
         return Promise.resolve(answer === undefined ? true : answer);
       },
+      PromptAsync(opts) {
+        host.promptCalls.push(opts);
+        if (host.promptError) return Promise.reject(host.promptError);
+        const answer = host.promptQueue.shift();
+        return Promise.resolve(answer === undefined ? null : answer);
+      },
+      AlertAsync(opts) {
+        host.alertCalls.push(opts);
+        const answer = host.alertQueue.shift();
+        return Promise.resolve(answer === undefined ? true : answer);
+      },
     },
     Toast: {
       Error(title, description) {
@@ -385,6 +401,7 @@ function makeSnapshot(host, overrides = {}) {
     connections: [],
     operations: [],
     pendingConfirms: [],
+    pendingSecrets: [],
     settings: { saveOutputSummary: false },
     secretsAvailable: true,
     notice: null,
@@ -2890,6 +2907,242 @@ test("new connection form follows the selected protocol filter", async () => {
     tree = renderConnectionsDialog(host);
     assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "contrast");
     assert.ok(findByText(tree, "没有匹配的连接"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("secret prompt pump asks for missing credentials with a masked PromptAsync and sends the answer", async () => {
+  const promptItem = {
+    id: "secret-job-secret-1",
+    mode: "prompt",
+    jobId: "job-secret-1",
+    secretKind: "sshPassword",
+    allowEmpty: false,
+    connectionName: "prod-web",
+    kind: "ssh",
+    target: "deploy@10.0.0.5:22",
+  };
+  const host = startWindow({ pendingSecrets: [promptItem] });
+  try {
+    host.promptQueue.push("typed-secret");
+    await flush();
+    await flush();
+    assert.equal(host.promptCalls.length, 1);
+    assert.equal(host.promptCalls[0].secret, true);
+    assert.match(host.promptCalls[0].body, /prod-web/);
+    assert.match(host.promptCalls[0].body, /SSH 密码/);
+    assert.match(host.promptCalls[0].body, /deploy@10\.0\.0\.5:22/);
+    assert.deepEqual(
+      host.requests.filter((r) => r.kind === "provideSecret"),
+      [{ kind: "provideSecret", payload: { id: "secret-job-secret-1", value: "typed-secret" } }]
+    );
+    host.setSnapshot(makeSnapshot(host, { pendingSecrets: [promptItem] }));
+    await flush();
+    assert.equal(host.promptCalls.length, 1);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("secret prompt re-prompts after an empty required answer and allows empty for Redis", async () => {
+  const promptItem = {
+    id: "secret-job-2",
+    mode: "prompt",
+    jobId: "job-2",
+    secretKind: "dbPassword",
+    allowEmpty: false,
+    connectionName: "app-db",
+    kind: "mysql",
+    target: "app@db.local:3306/app",
+  };
+  const host = startWindow({ pendingSecrets: [promptItem] });
+  try {
+    host.promptQueue.push("", "dbpw");
+    await flush();
+    await flush();
+    assert.equal(host.promptCalls.length, 2);
+    assert.equal(host.alertCalls.length, 1);
+    assert.match(host.alertCalls[0].body, /凭据不能为空/);
+    assert.match(host.promptCalls[0].body, /数据库密码/);
+    assert.deepEqual(host.requests.filter((r) => r.kind === "provideSecret"), [
+      { kind: "provideSecret", payload: { id: "secret-job-2", value: "dbpw" } },
+    ]);
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        pendingSecrets: [
+          {
+            id: "secret-job-3",
+            mode: "prompt",
+            jobId: "job-3",
+            secretKind: "dbPassword",
+            allowEmpty: true,
+            connectionName: "cache",
+            kind: "redis",
+            target: "redis.local:6379/0",
+          },
+        ],
+      })
+    );
+    host.promptQueue.push("");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.alertCalls.length, 1);
+    const secrets = host.requests.filter((r) => r.kind === "provideSecret");
+    assert.deepEqual(secrets[secrets.length - 1], {
+      kind: "provideSecret",
+      payload: { id: "secret-job-3", value: "" },
+    });
+    assert.match(host.promptCalls[host.promptCalls.length - 1].body, /Redis 密码/);
+    assert.match(host.promptCalls[host.promptCalls.length - 1].body, /留空表示无密码/);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("secret prompt sends null on cancel and reports when PromptAsync is unavailable", async () => {
+  const item = {
+    id: "secret-job-4",
+    mode: "prompt",
+    jobId: "job-4",
+    secretKind: "s3SecretAccessKey",
+    allowEmpty: false,
+    connectionName: "assets",
+    kind: "s3",
+    target: "bucket @ us-east-1",
+  };
+  const host = startWindow({ pendingSecrets: [item] });
+  try {
+    host.promptQueue.push(null);
+    await flush();
+    assert.deepEqual(host.requests.filter((r) => r.kind === "provideSecret"), [
+      { kind: "provideSecret", payload: { id: "secret-job-4", value: null } },
+    ]);
+    assert.match(host.promptCalls[0].body, /S3 Secret Access Key/);
+    host.promptError = new Error("dialog unavailable");
+    host.setSnapshot(
+      makeSnapshot(host, {
+        pendingSecrets: [{ ...item, id: "secret-job-5", jobId: "job-5" }],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const calls = host.requests.filter((r) => r.kind === "provideSecret");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].payload.id, "secret-job-5");
+    assert.equal(calls[1].payload.value, null);
+    assert.match(calls[1].payload.error, /无法打开凭据输入弹窗/);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+function makeFormPrompt(jobId, overrides = {}) {
+  return {
+    id: "secret-" + jobId,
+    mode: "connectionForm",
+    jobId,
+    connectionName: "key-conn",
+    kind: "ssh",
+    target: "deploy@10.0.0.8:22",
+    prefill: {
+      name: "key-conn",
+      kind: "ssh",
+      readOnly: false,
+      approvalScope: "inherit",
+      tags: ["prod"],
+      host: "10.0.0.8",
+      port: 22,
+      username: "deploy",
+      auth: "key",
+    },
+    ...overrides,
+  };
+}
+
+test("SSH private key prompt opens a prefilled form that requires a passing test and sends addJobId on save", async () => {
+  const formPrompt = makeFormPrompt("job-form");
+  const host = startWindow({ connections: [], pendingSecrets: [formPrompt] });
+  try {
+    await flush();
+    await flush();
+    assert.equal(
+      host.dialogOpens[host.dialogOpens.length - 1].id,
+      "remote-ops-connection-form-dialog"
+    );
+    const dialog = formDialog(host);
+    let tree = dialog.render(view, {});
+    const fields = allNodes(tree).filter((node) => node.type === "field");
+    const editorFor = (key) => fields.find((f) => f.props.key === key).props.editor;
+    assert.equal(editorFor("form-name").Text(), "key-conn");
+    assert.equal(editorFor("form-host").Text(), "10.0.0.8");
+    assert.equal(editorFor("form-username").Text(), "deploy");
+    assert.equal(editorFor("form-sshkey").Text(), "");
+    assert.ok(findByKey(tree, "form-tag-text-0"));
+
+    const fields2 = allNodes(tree).filter((node) => node.type === "field");
+    const editorFor2 = (key) => fields2.find((f) => f.props.key === key).props.editor;
+    editorFor2("form-sshkey").SetText(
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+    );
+    tree = dialog.render(view, {});
+    findByKey(tree, "dialog-save").props.onPress({ kind: "press" });
+    assert.equal(host.requests.some((r) => r.kind === "saveConnection"), false);
+    tree = dialog.render(view, {});
+    assert.ok(findByKey(tree, "form-error"));
+    assert.match(nodeText(tree), /请先测试连接并通过后再保存/);
+
+    findByKey(tree, "dialog-test").props.onPress({ kind: "press" });
+    const tests = host.requests.filter((r) => r.kind === "testConnection");
+    assert.equal(tests.length, 1);
+    const testId = tests[0].payload.testId;
+    assert.equal(tests[0].payload.payload.name, "key-conn");
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        pendingSecrets: [formPrompt],
+        connectionTest: { id: testId, status: "ok", message: "连接成功" },
+      })
+    );
+    tree = dialog.render(view, {});
+    findByKey(tree, "dialog-save").props.onPress({ kind: "press" });
+    const saves = host.requests.filter((r) => r.kind === "saveConnection");
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].payload.addJobId, "job-form");
+    assert.equal(saves[0].payload.name, "key-conn");
+    assert.match(saves[0].payload.sshKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(host.requests.some((r) => r.kind === "cancelAddConnection"), false);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("SSH key form cancel and dismiss notify the app", async () => {
+  const host = startWindow({
+    connections: [],
+    pendingSecrets: [makeFormPrompt("job-cancel")],
+  });
+  try {
+    await flush();
+    await flush();
+    let tree = formDialog(host).render(view, {});
+    findByKey(tree, "form-cancel").props.onPress({ kind: "press" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "cancelAddConnection"), [
+      { kind: "cancelAddConnection", payload: { jobId: "job-cancel" } },
+    ]);
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [],
+        pendingSecrets: [makeFormPrompt("job-dismiss")],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    host.dialogs["remote-ops-connection-form-dialog"].onDismiss();
+    const cancels = host.requests.filter((r) => r.kind === "cancelAddConnection");
+    assert.deepEqual(cancels[cancels.length - 1], {
+      kind: "cancelAddConnection",
+      payload: { jobId: "job-dismiss" },
+    });
   } finally {
     cleanupWindow(host);
   }

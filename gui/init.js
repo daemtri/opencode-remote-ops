@@ -195,6 +195,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const connFilter = { kind: "all", tags: new Set() };
   const form = {
     editingId: "",
+    addJobId: "",
     kind: "ssh",
     auth: "key",
     readOnly: false,
@@ -218,6 +219,8 @@ module.exports = plugin.defineWindow((ctx) => {
   let confirming = false;
   let writeConfirm = null;
   const promptedConfirms = {};
+  let promptingSecrets = false;
+  const promptedSecrets = {};
 
   // ----------------------------------------------------------------- helpers
 
@@ -551,6 +554,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function resetFormFor(conn, defaultKind) {
     form.editingId = conn ? conn.id : "";
+    form.addJobId = "";
     form.kind = conn
       ? connectionKindOf(conn)
       : isConnectionKind(defaultKind)
@@ -599,6 +603,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function resetManager() {
     form.editingId = "";
+    form.addJobId = "";
     form.error = "";
     form.testId = "";
     form.tags = [];
@@ -657,6 +662,9 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function closeConnectionForm() {
+    const addJobId = form.addJobId || "";
+    form.addJobId = "";
+    if (addJobId) send("cancelAddConnection", { jobId: addJobId });
     const backToManager = formOpenedFromManager;
     formOpenedFromManager = false;
     clearFormTest(true);
@@ -822,11 +830,28 @@ module.exports = plugin.defineWindow((ctx) => {
   function submitConnectionForm() {
     const checked = validateConnectionForm();
     if (!checked) return;
-    if (!send("saveConnection", checked.payload)) {
+    const addJobId = form.addJobId || "";
+    if (addJobId) {
+      const snap = checked.snap;
+      const testState =
+        form.testId && snap.connectionTest && snap.connectionTest.id === form.testId
+          ? snap.connectionTest
+          : null;
+      if (!testState || testState.status !== "ok") {
+        form.error = t("form.testRequired");
+        rev.Fire();
+        return;
+      }
+    }
+    const payload = addJobId ? { ...checked.payload, addJobId } : checked.payload;
+    if (!send("saveConnection", payload)) {
       form.error = t("errors.saveSubmitFailed");
       rev.Fire();
       return;
     }
+    // The tool-driven form save is accounted for by the app half; clearing the
+    // job id first keeps the dialog close from cancelling the add job.
+    form.addJobId = "";
     // Close the form back to the connection list: the saved connection shows up
     // there once the app half publishes, and a failed save surfaces as a notice.
     const savedKind = isConnectionKind(form.kind) ? form.kind : "all";
@@ -2834,6 +2859,127 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // ------------------------------------------------------- secret prompt pump
+
+  function prunePromptedSecrets(pending) {
+    const alive = {};
+    for (const item of pending) {
+      if (item && item.id) alive[item.id] = true;
+    }
+    for (const id of Object.keys(promptedSecrets)) {
+      if (!alive[id]) delete promptedSecrets[id];
+    }
+  }
+
+  function secretPromptLabelKey(item) {
+    if (item.secretKind === "sshPassword") return "secretPrompt.labelSshPassword";
+    if (item.secretKind === "s3SecretAccessKey") return "secretPrompt.labelS3Secret";
+    if (item.kind === "redis") return "secretPrompt.labelRedisPassword";
+    return "secretPrompt.labelDbPassword";
+  }
+
+  async function promptForSecret(item) {
+    const title = t("secretPrompt.title");
+    const label = t(secretPromptLabelKey(item));
+    const body = t(item.allowEmpty ? "secretPrompt.bodyAllowEmpty" : "secretPrompt.body", {
+      name: item.connectionName || "",
+      kind: KIND_LABEL[item.kind] || item.kind || "",
+      target: item.target || "",
+      label,
+    });
+    while (true) {
+      let value = null;
+      let failed = "";
+      try {
+        value = await Dialog.PromptAsync({
+          title,
+          body,
+          secret: true,
+          placeholder: t("secretPrompt.placeholder"),
+          confirmLabel: t("secretPrompt.confirm"),
+          cancelLabel: t("common.cancel"),
+        });
+      } catch (e) {
+        failed = "1";
+        value = null;
+      }
+      if (failed) {
+        send("provideSecret", {
+          id: item.id,
+          value: null,
+          error: t("errors.addConnectionPromptUnavailable"),
+        });
+        return;
+      }
+      if (value === null || value === undefined) {
+        send("provideSecret", { id: item.id, value: null });
+        return;
+      }
+      const text = String(value);
+      if (!item.allowEmpty && text.length === 0) {
+        try {
+          await Dialog.AlertAsync({
+            title,
+            body: t("secretPrompt.emptyError"),
+            okLabel: t("common.ok"),
+          });
+        } catch (e) {
+          // ignore
+        }
+        continue;
+      }
+      send("provideSecret", { id: item.id, value: text });
+      return;
+    }
+  }
+
+  function openAddConnectionForm(item) {
+    const prefill = item.prefill && typeof item.prefill === "object" ? item.prefill : {};
+    clearFormTest(true);
+    formOpenedFromManager = false;
+    resetFormFor({ ...prefill, id: "" }, prefill.kind);
+    form.addJobId = item.jobId;
+    rev.Fire();
+    try {
+      Dialog.Open(CONNECTION_FORM_DIALOG_ID);
+    } catch (e) {
+      form.addJobId = "";
+      send("cancelAddConnection", { jobId: item.jobId });
+    }
+  }
+
+  async function pumpSecretPrompts() {
+    if (promptingSecrets) return;
+    promptingSecrets = true;
+    try {
+      while (true) {
+        const snap = apiNow();
+        if (!snap) break;
+        const pending = Array.isArray(snap.pendingSecrets) ? snap.pendingSecrets : [];
+        prunePromptedSecrets(pending);
+        let next = null;
+        for (const item of pending) {
+          if (!item || !item.id) continue;
+          if (!promptedSecrets[item.id]) {
+            next = item;
+            break;
+          }
+        }
+        if (!next) break;
+        promptedSecrets[next.id] = true;
+        if (next.mode === "connectionForm") {
+          openAddConnectionForm(next);
+          await task.wait(0.05);
+          continue;
+        }
+        await promptForSecret(next);
+        await task.wait(0.05);
+      }
+    } finally {
+      promptingSecrets = false;
+    }
+  }
+
   // ------------------------------------------------------------ confirm pump
 
   function prunePrompted(pending) {
@@ -3862,6 +4008,9 @@ module.exports = plugin.defineWindow((ctx) => {
       });
     },
     onDismiss: () => {
+      const addJobId = form.addJobId || "";
+      form.addJobId = "";
+      if (addJobId) send("cancelAddConnection", { jobId: addJobId });
       const backToManager = formOpenedFromManager;
       formOpenedFromManager = false;
       clearFormTest(true);
@@ -4003,15 +4152,18 @@ module.exports = plugin.defineWindow((ctx) => {
     rev.Fire();
     task.defer(() => {
       pumpConfirms();
+      pumpSecretPrompts();
     });
   });
 
   task.defer(() => {
     pumpConfirms();
+    pumpSecretPrompts();
   });
 
   ctx.Disposing.Connect(() => {
     confirming = false;
+    promptingSecrets = false;
     if (writeConfirm) {
       const current = writeConfirm;
       writeConfirm = null;
