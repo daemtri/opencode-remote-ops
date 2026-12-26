@@ -2789,6 +2789,220 @@ test("database jobs reject wrong tool, redact opt-in output summaries and clear 
   }
 });
 
+test("operations and audits carry sessionId and clearDisplay only clears the requested sessions", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const perm = (sessionID) => ({ sessionID, agent: "build" });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s1",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "echo one", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: perm("ses_1") },
+      }),
+      makeReq({
+        id: "job-s2",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "echo two", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: perm("ses_2") },
+      }),
+      makeReq({
+        id: "job-nosession",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "echo three", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      ["job-s1", "job-s2", "job-nosession"].every((id) =>
+        host.latest.operations.some((op) => op.id === id && op.status === "ok")
+      )
+    );
+    const ops = host.latest.operations;
+    assert.equal(ops.find((op) => op.id === "job-s1").sessionId, "ses_1");
+    assert.equal(ops.find((op) => op.id === "job-s2").sessionId, "ses_2");
+    assert.equal(ops.find((op) => op.id === "job-nosession").sessionId, "");
+    const audit = host.storeValues.audit;
+    assert.equal(audit.find((e) => e.id === "job-s1").sessionId, "ses_1");
+    assert.equal(audit.find((e) => e.id === "job-s2").sessionId, "ses_2");
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(audit.find((e) => e.id === "job-nosession"), "sessionId"),
+      false
+    );
+
+    // Clearing ses_1 keeps ses_2 and the unassigned operation.
+    host.latest.request("clearDisplay", { sessionIds: ["ses_1"] });
+    await waitFor(() => !host.latest.operations.some((op) => op.id === "job-s1"));
+    assert.ok(host.latest.operations.some((op) => op.id === "job-s2"));
+    assert.ok(host.latest.operations.some((op) => op.id === "job-nosession"));
+    assert.equal(host.storeValues.audit.length, 3, "clearDisplay keeps audit entries");
+
+    // The single-session form works too.
+    host.latest.request("clearDisplay", { sessionId: "ses_2" });
+    await waitFor(() => !host.latest.operations.some((op) => op.id === "job-s2"));
+    assert.ok(host.latest.operations.some((op) => op.id === "job-nosession"));
+
+    // No scope still clears every finished operation.
+    host.latest.request("clearDisplay", {});
+    await waitFor(() => host.latest.operations.length === 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("per-session operation limit keeps active jobs and separates sessions", async () => {
+  const host = start();
+  try {
+    let releaseSlow = null;
+    const slowGate = new Promise((resolve) => {
+      releaseSlow = resolve;
+    });
+    let slowStarted = false;
+    host.rpc.sshExecHandler = async (input) => {
+      if (input.command === "slow-op") {
+        slowStarted = true;
+        await slowGate;
+      }
+      return {
+        stdout: "done\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const capPerm = { sessionID: "ses_cap", agent: "build" };
+    const otherPerm = { sessionID: "ses_other", agent: "build" };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-other",
+        action: "ssh_exec",
+        connectionId: "missing-other",
+        payload: { command: "echo other", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: otherPerm },
+      }),
+      makeReq({
+        id: "job-slow",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "slow-op", timeoutSec: 60 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: capPerm },
+      })
+    );
+    await waitFor(
+      () =>
+        slowStarted &&
+        host.latest.operations.some((op) => op.id === "job-slow" && op.status === "running") &&
+        host.latest.operations.some((op) => op.id === "job-other" && op.status === "error")
+    );
+
+    const bulk = 205;
+    for (let i = 0; i < bulk; i += 1) {
+      host.rpc.incoming.push(
+        makeReq({
+          id: "job-bulk-" + i,
+          action: "ssh_exec",
+          connectionId: "missing-conn",
+          payload: { command: "echo " + i, timeoutSec: 10 },
+          needsConfirm: false,
+          meta: { readOnly: true, permission: capPerm },
+        })
+      );
+    }
+    await waitFor(
+      () => host.rpc.finishCalls.filter((f) => String(f.input.id).startsWith("job-bulk-")).length >= bulk
+    );
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-bulk-204"));
+    let capOps = host.latest.operations.filter((op) => op.sessionId === "ses_cap");
+    assert.equal(capOps.length, 200);
+    assert.ok(capOps.some((op) => op.id === "job-slow" && op.status === "running"));
+    assert.ok(capOps.some((op) => op.id === "job-bulk-204"));
+    assert.ok(capOps.some((op) => op.id === "job-bulk-6"));
+    assert.equal(capOps.some((op) => op.id === "job-bulk-5"), false);
+    assert.ok(
+      host.latest.operations.some((op) => op.id === "job-other" && op.sessionId === "ses_other"),
+      "another session keeps its history"
+    );
+
+    // The running job survives and stays listed after it completes.
+    releaseSlow();
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-slow"));
+    await waitFor(() => host.latest.operations.some((op) => op.id === "job-slow" && op.status === "ok"));
+    capOps = host.latest.operations.filter((op) => op.sessionId === "ses_cap");
+    assert.equal(capOps.length, 200);
+    assert.ok(capOps.some((op) => op.id === "job-slow"));
+    assert.ok(capOps.some((op) => op.id === "job-bulk-6"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("global operation limit evicts oldest finished operations across sessions", async () => {
+  const host = start();
+  try {
+    const perSession = 200;
+    const fullSessions = 5;
+    const total = 1 + fullSessions * perSession;
+    // One oldest operation, then five sessions at their per-session cap.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-g0",
+        action: "ssh_exec",
+        connectionId: "missing-conn",
+        payload: { command: "echo oldest", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: { sessionID: "ses_g0" } },
+      })
+    );
+    for (let s = 1; s <= fullSessions; s += 1) {
+      for (let i = 0; i < perSession; i += 1) {
+        host.rpc.incoming.push(
+          makeReq({
+            id: `job-g${s}-${i}`,
+            action: "ssh_exec",
+            connectionId: "missing-conn",
+            payload: { command: "echo " + i, timeoutSec: 10 },
+            needsConfirm: false,
+            meta: { readOnly: true, permission: { sessionID: "ses_g" + s } },
+          })
+        );
+      }
+    }
+    await waitFor(
+      () => host.rpc.finishCalls.filter((f) => String(f.input.id).startsWith("job-g")).length >= total,
+      20000
+    );
+    await waitFor(() => host.latest.operations.length === 1000, 20000);
+    const counts = new Map();
+    for (const op of host.latest.operations) {
+      const key = op.sessionId;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    assert.equal(counts.get("ses_g0") || 0, 0, "oldest operation was evicted");
+    assert.equal(counts.get("ses_g1"), 200);
+    assert.equal(counts.get("ses_g5"), 200);
+    assert.ok(host.latest.operations.some((op) => op.id === "job-g5-199"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("ssh tunnel forwards db traffic, maps port and marks error when tunnel exits", async () => {
   const host = start({
     driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },

@@ -14,7 +14,7 @@
 - **Integrierte Treiber**: Die Server-Seite nutzt `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` aus der in OpenCode Desktop mitgelieferten Bun-Laufzeit und `ssh2` für SSH/SFTP/Tunnel (kein lokales `ssh`/`scp`). Datenbank-Clients, Redis-CLI, AWS CLI oder eine OpenSSH-Installation sind nicht erforderlich.
 - **Sichere Zugangsdaten**: Private Schlüssel, Passwörter und S3 Secret Access Key / Session Token werden nur im OS-Schlüsselbund gespeichert; sie werden nicht in Stores, Logs, Audits oder Tool-Ergebnissen geschrieben.
 - **Bestätigung für Schreibvorgänge**: Schreibbefehle, schreibendes SQL, Redis-Schreib-/sensible Befehle sowie S3-Schreib- und Löschvorgänge erfordern standardmäßig eine manuelle Bestätigung; schreibgeschützte Verbindungen lehnen Schreibvorgänge direkt ab.
-- **Echtzeit-Operationsstream und Audit**: Das rechte Panel zeigt Status, Dauer und Ausgabe; Filter nach Verbindung / nur Schreibvorgänge; Audit-Einträge werden redigiert und auf die letzten 500 begrenzt.
+- **Echtzeit-Operationsstream und Audit**: Das rechte Panel zeigt Status, Dauer und Ausgabe der aktuellen Sitzung (Unteragenten-Sitzungen eingeschlossen); Filter nach Verbindung / nur Schreibvorgänge; Audit-Einträge werden redigiert und auf die letzten 500 begrenzt.
 - **Explizite Sicherheitsgrenze**: Die integrierten Datenbank-/Redis-/S3-Treiber sind nur aktiv, wenn Server und Desktop auf derselben Maschine laufen und die Laufzeit sie unterstützt (fail-closed); S3 ignoriert Umgebungsvariablen für Zugangsdaten.
 
 ## Unterstützte Tools
@@ -134,10 +134,10 @@ Je nach wirksamem Genehmiger und Umfang laufen Vorgänge direkt, werden vom konf
 
 ### 3. Panel und Audit
 
-- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, Filter nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
+- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, sitzungsbezogener Operationsstream mit Filtern nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
 - **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
 - **Einstellungsdialog**: globale Genehmigung durch (manuell / automatisch), Genehmigungsumfang (nur Schreibvorgänge / alle Vorgänge), Genehmigungsmodell (bei automatischer Genehmigung), Option „Redigierte Ausgabezusammenfassung im Audit speichern“ und Audit-Einträge löschen (mit Bestätigung).
-- **Leeren** im Operationsstream entfernt nur die Anzeige und Filter im Speicher; Audit-Einträge werden nicht gelöscht. Das Audit behält maximal 500 Einträge.
+- **Leeren** im Operationsstream entfernt nur die Anzeige und Filter der aktuellen Sitzung (einschließlich ihrer Unteragenten-Sitzungen) im Speicher; Audit-Einträge werden nicht gelöscht. Pro Sitzung bleiben die letzten 200 Vorgänge erhalten, insgesamt maximal 1000; das Audit behält maximal 500 Einträge.
 
 ## Sicherheitsmodell
 

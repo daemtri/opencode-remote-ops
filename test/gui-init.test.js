@@ -240,6 +240,13 @@ function createInitHost(options = {}) {
     i18n.setLocale(locale);
   };
   const modelsChanged = createSignal();
+  const sessionsChanged = createSignal();
+  host.sessions = Array.isArray(options.sessions) ? options.sessions.slice() : [];
+  host.sessionLookup = {};
+  host.setSessions = (list) => {
+    host.sessions = Array.isArray(list) ? list.slice() : [];
+    sessionsChanged.Fire();
+  };
   host.models = options.models || [
     {
       providerId: "openai",
@@ -266,6 +273,18 @@ function createInitHost(options = {}) {
         return host.models;
       },
       Changed: modelsChanged,
+    },
+    Sessions: {
+      Get(id) {
+        if (Object.prototype.hasOwnProperty.call(host.sessionLookup, id)) {
+          return host.sessionLookup[id];
+        }
+        return host.sessions.find((item) => item && item.id === id) || null;
+      },
+      List() {
+        return host.sessions.slice();
+      },
+      Changed: sessionsChanged,
     },
     Contracts: {
       Use() {
@@ -574,6 +593,7 @@ function makeOperation(overrides = {}) {
   return {
     id: "job-a",
     ts: Date.now(),
+    sessionId: "s1",
     connectionId: "c1",
     connectionName: "prod-web",
     kind: "ssh",
@@ -1364,6 +1384,158 @@ test("panel streams operations: expand, filter, only-write, clear and reset", as
       host.requests.some((r) => r.kind === "connect" || r.kind === "disconnect"),
       false
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation flow is scoped to the routed session and keeps panel state per session", async () => {
+  const operations = [
+    makeOperation({
+      id: "job-s1-read",
+      sessionId: "s1",
+      summary: "ssh: s1-read",
+      output: "s1-read-output",
+    }),
+    makeOperation({
+      id: "job-s1-write",
+      sessionId: "s1",
+      summary: "ssh: s1-write",
+      readOnly: false,
+      write: true,
+      needsConfirm: true,
+      output: "s1-write-output",
+    }),
+    makeOperation({
+      id: "job-s2-read",
+      sessionId: "s2",
+      summary: "ssh: s2-read",
+      output: "s2-read-output",
+    }),
+    makeOperation({
+      id: "job-unscoped",
+      sessionId: "",
+      summary: "ssh: unscoped",
+    }),
+  ];
+  const host = startWindow(
+    {
+      connections: [sshConnection],
+      operations,
+      auditCount: 4,
+    },
+    { sessions: [{ id: "s1" }, { id: "s2" }] }
+  );
+  try {
+    let tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "ssh: s1-read"));
+    assert.ok(findByText(tree, "ssh: s1-write"));
+    assert.equal(findByText(tree, "ssh: s2-read"), null);
+    assert.equal(findByText(tree, "ssh: unscoped"), null);
+    assert.ok(findByText(tree, "操作 2 条 · 审计 4 条"));
+
+    // Filter and expanded row are stored for s1 only.
+    findByKey(tree, "ops-only-write").props.onChange({ checked: true });
+    tree = host.panel.render(view, panelProps);
+    assert.equal(findByText(tree, "ssh: s1-read"), null);
+    assert.ok(findByText(tree, "ssh: s1-write"));
+    findPressableWithText(tree, "ssh: s1-write").props.onPress({ kind: "press" });
+    tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "s1-write-output"));
+
+    // Switching to s2 shows only s2's operations and its own clean filter state.
+    const s2Props = { ...panelProps, sessionId: "s2" };
+    tree = host.panel.render(view, s2Props);
+    assert.ok(findByText(tree, "ssh: s2-read"));
+    assert.equal(findByText(tree, "ssh: s1-read"), null);
+    assert.equal(findByText(tree, "ssh: s1-write"), null);
+    assert.equal(findByText(tree, "ssh: unscoped"), null);
+    assert.equal(findByKey(tree, "ops-only-write").props.checked, false);
+    assert.equal(findByKey(tree, "ops-filter-conn").props.value, "");
+    assert.ok(findByText(tree, "操作 1 条 · 审计 4 条"));
+
+    // Switching back restores s1's filter and expanded row.
+    tree = host.panel.render(view, panelProps);
+    assert.equal(findByKey(tree, "ops-only-write").props.checked, true);
+    assert.ok(findByText(tree, "s1-write-output"));
+
+    // Clear is scoped to the visible session and resets only its filters.
+    findByKey(tree, "ops-clear").props.onPress({ kind: "press" });
+    const clear = host.requests.filter((r) => r.kind === "clearDisplay").pop();
+    assert.ok(clear);
+    assert.deepEqual(clear.payload, { sessionIds: ["s1"] });
+    tree = host.panel.render(view, panelProps);
+    assert.equal(findByKey(tree, "ops-only-write").props.checked, false);
+    assert.equal(findByKey(tree, "ops-filter-conn").props.value, "");
+
+    // Without a routed session the panel falls back to the whole stream.
+    tree = host.panel.render(view, { ...panelProps, sessionId: "" });
+    assert.ok(findByText(tree, "ssh: s1-read"));
+    assert.ok(findByText(tree, "ssh: s2-read"));
+    assert.ok(findByText(tree, "ssh: unscoped"));
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation flow includes subagent sessions under the routed parent session", async () => {
+  const operations = [
+    makeOperation({ id: "job-parent", sessionId: "s1", summary: "ssh: parent-op" }),
+    makeOperation({ id: "job-child", sessionId: "s1-child", summary: "ssh: child-op" }),
+    makeOperation({ id: "job-grand", sessionId: "s1-grand", summary: "ssh: grand-op" }),
+    makeOperation({ id: "job-other", sessionId: "s2-child", summary: "ssh: other-op" }),
+    makeOperation({ id: "job-outside", sessionId: "s9", summary: "ssh: outside-op" }),
+  ];
+  const host = startWindow(
+    {
+      connections: [sshConnection],
+      operations,
+    },
+    {
+      sessions: [
+        { id: "s1" },
+        { id: "s1-child", parentId: "s1" },
+        { id: "s1-grand", parentId: "s1-child" },
+        { id: "s2" },
+        { id: "s2-child", parentId: "s2" },
+      ],
+    }
+  );
+  try {
+    let tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "ssh: parent-op"));
+    assert.ok(findByText(tree, "ssh: child-op"));
+    assert.ok(findByText(tree, "ssh: grand-op"));
+    assert.equal(findByText(tree, "ssh: other-op"), null);
+    assert.equal(findByText(tree, "ssh: outside-op"), null);
+
+    // Clear carries the whole descendant scope.
+    findByKey(tree, "ops-clear").props.onPress({ kind: "press" });
+    const clear = host.requests.filter((r) => r.kind === "clearDisplay").pop();
+    assert.ok(clear);
+    assert.deepEqual(clear.payload.sessionIds.slice().sort(), ["s1", "s1-child", "s1-grand"]);
+
+    const s2Tree = host.panel.render(view, { ...panelProps, sessionId: "s2" });
+    assert.ok(findByText(s2Tree, "ssh: other-op"));
+    assert.equal(findByText(s2Tree, "ssh: parent-op"), null);
+
+    // A child only Sessions.Get can resolve still rolls up to its parent.
+    host.setSessions([{ id: "s1" }]);
+    host.sessionLookup["ses-unlisted-child"] = { id: "ses-unlisted-child", parentId: "s1" };
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        operations: [
+          makeOperation({
+            id: "job-unlisted",
+            sessionId: "ses-unlisted-child",
+            summary: "ssh: unlisted-child-op",
+          }),
+        ],
+      })
+    );
+    tree = host.panel.render(view, panelProps);
+    assert.ok(findByText(tree, "ssh: unlisted-child-op"));
   } finally {
     cleanupWindow(host);
   }

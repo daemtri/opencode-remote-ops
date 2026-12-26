@@ -14,7 +14,7 @@
 - **Controladores integrados**: la mitad servidor usa `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` del entorno de ejecución Bun incluido en OpenCode Desktop y `ssh2` para SSH/SFTP/túneles (sin `ssh`/`scp` locales). No hace falta instalar clientes de base de datos, Redis CLI, AWS CLI ni OpenSSH.
 - **Seguridad de credenciales**: las claves privadas, contraseñas y S3 Secret Access Key / Session Token solo se guardan en el llavero del sistema operativo; no se escriben en Stores, registros, auditoría ni resultados de herramientas.
 - **Confirmación de escrituras**: los comandos de escritura, SQL de escritura, comandos Redis de escritura/sensibles y las escrituras y eliminaciones S3 requieren confirmación manual de forma predeterminada; las conexiones de solo lectura rechazan directamente las operaciones de escritura.
-- **Flujo de operaciones en tiempo real y auditoría**: el panel lateral muestra el estado, la duración y la salida; filtros por conexión / solo escrituras; los registros de auditoría se guardan redactados con las últimas 500 entradas.
+- **Flujo de operaciones en tiempo real y auditoría**: el panel lateral muestra el estado, la duración y la salida de la sesión actual (incluidas las sesiones de subagentes); filtros por conexión / solo escrituras; los registros de auditoría se guardan redactados con las últimas 500 entradas.
 - **Límite de seguridad explícito**: los controladores integrados de base de datos/Redis/S3 solo se habilitan cuando el servidor y el escritorio están en la misma máquina y el entorno de ejecución los admite (fail-closed); S3 ignora las credenciales de variables de entorno.
 
 ## Herramientas compatibles
@@ -134,10 +134,10 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 
 ### 3. Panel y auditoría
 
-- **Panel principal**: resumen del estado de las conexiones, un único botón para alternar entre el flujo de operaciones y Conexiones, filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
+- **Panel principal**: resumen del estado de las conexiones, un único botón para alternar entre el flujo de operaciones y Conexiones, flujo de operaciones de la sesión actual con filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
 - **Vista de conexiones**: búsqueda por nombre, host o etiqueta; filtros por protocolo y etiquetas; tarjetas de conexión con etiquetas de tipo, direcciones de destino y etiquetas; editar/eliminar (eliminar pide confirmación), con un diálogo independiente para crear/editar.
 - **Diálogo de configuración**: aprobación global por (humano / automático), alcance de aprobación (solo escrituras / todas las operaciones), modelo de aprobación (para aprobación automática), activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación).
-- **Limpiar** en el flujo de operaciones solo borra la visualización en memoria, no elimina la auditoría; la auditoría conserva como máximo 500 entradas.
+- **Limpiar** en el flujo de operaciones solo borra la visualización en memoria y los filtros de la sesión actual (incluidos sus subagentes), sin eliminar la auditoría; cada sesión conserva las últimas 200 operaciones, con un máximo global de 1000; la auditoría conserva como máximo 500 entradas.
 
 ## Modelo de seguridad
 

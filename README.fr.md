@@ -14,7 +14,7 @@
 - **Pilotes intégrés** : la moitié serveur utilise `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` du runtime Bun fourni avec OpenCode Desktop et `ssh2` pour SSH/SFTP/tunnels (sans `ssh`/`scp` locaux). Aucun client de base de données, Redis CLI, AWS CLI ni installation d'OpenSSH n'est nécessaire.
 - **Sécurité des identifiants** : les clés privées, mots de passe et S3 Secret Access Key / Session Token sont stockés uniquement dans le keychain de l'OS ; ils ne sont jamais écrits dans les Stores, journaux, audits ni résultats d'outils.
 - **Confirmation des écritures** : les commandes d'écriture, le SQL d'écriture, les commandes Redis d'écriture/sensibles ainsi que les écritures et suppressions S3 demandent par défaut une confirmation manuelle ; les connexions en lecture seule refusent directement toute écriture.
-- **Flux d'opérations en temps réel et audit** : le panneau latéral affiche l'état, la durée et la sortie ; filtrage par connexion / écritures uniquement ; les enregistrements d'audit sont masqués et limités aux 500 derniers.
+- **Flux d'opérations en temps réel et audit** : le panneau latéral affiche l'état, la durée et la sortie de la session en cours (sessions de sous-agents incluses) ; filtrage par connexion / écritures uniquement ; les enregistrements d'audit sont masqués et limités aux 500 derniers.
 - **Frontière de sécurité explicite** : les pilotes intégrés de base de données/Redis/S3 ne sont activés que si le serveur et le bureau sont sur la même machine et que le runtime les prend en charge (fail-closed) ; S3 ignore les identifiants issus des variables d'environnement.
 
 ## Outils disponibles
@@ -134,10 +134,10 @@ Selon l'approbateur et la portée effectifs, les opérations s'exécutent direct
 
 ### 3. Panneau et audit
 
-- **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
+- **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, flux d'opérations de la session en cours avec filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
 - **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier.
 - **Boîte de paramètres** : approbation globale par (humain / automatique), portée d'approbation (écritures uniquement / toutes les opérations), modèle d'approbation (pour l'approbation automatique), activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation).
-- **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire, sans supprimer l'audit ; l'audit conserve au maximum 500 entrées.
+- **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire et les filtres de la session en cours (sous-agents inclus), sans supprimer l'audit ; chaque session conserve les 200 dernières opérations, 1000 au total ; l'audit conserve au maximum 500 entrées.
 
 ## Modèle de sécurité
 

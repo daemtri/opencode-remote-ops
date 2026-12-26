@@ -64,6 +64,12 @@ module.exports = plugin.defineWindow((ctx) => {
   } catch (e) {
     Models = null;
   }
+  let Sessions = null;
+  try {
+    Sessions = ctx.GetService("Sessions");
+  } catch (e) {
+    Sessions = null;
+  }
   const live = Contracts.Use("remote-ops");
   const rev = ctx.CreateSignal();
   const I18n = ctx.GetService("I18n");
@@ -105,6 +111,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   if (Models && Models.Changed && typeof Models.Changed.Connect === "function") {
     Models.Changed.Connect(() => rev.Fire());
+  }
+  let lastSessionShape = sessionHierarchySignature();
+  if (Sessions && Sessions.Changed && typeof Sessions.Changed.Connect === "function") {
+    Sessions.Changed.Connect(() => {
+      const nextShape = sessionHierarchySignature();
+      if (nextShape === lastSessionShape) return;
+      lastSessionShape = nextShape;
+      rev.Fire();
+    });
   }
 
   const ed = {
@@ -197,9 +212,9 @@ module.exports = plugin.defineWindow((ctx) => {
   let lastReportedLocale = "";
   let latestDirectory = "";
   let lastLiveState = "pending";
-  let filterConnection = "";
-  let onlyWrite = false;
-  let expandedOpId = "";
+  // Per-session panel UI state (connection filter, only-write, expanded row).
+  const panelStates = new Map();
+  const PANEL_STATE_LIMIT = 64;
   let confirming = false;
   let writeConfirm = null;
   const promptedConfirms = {};
@@ -236,6 +251,104 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       return false;
     }
+  }
+
+  function panelStateFor(sessionId) {
+    const key = sessionId ? String(sessionId) : "";
+    let state = panelStates.get(key);
+    if (!state) {
+      state = { filterConnection: "", onlyWrite: false, expandedOpId: "" };
+      panelStates.set(key, state);
+      if (panelStates.size > PANEL_STATE_LIMIT) {
+        const oldest = panelStates.keys().next().value;
+        if (oldest !== undefined && oldest !== key) panelStates.delete(oldest);
+      }
+    }
+    return state;
+  }
+
+  function listSessionsSafe() {
+    if (!Sessions || typeof Sessions.List !== "function") return [];
+    try {
+      const list = Sessions.List({ server: "*" });
+      if (Array.isArray(list)) return list;
+    } catch (e) {
+      // fall through to the unfiltered list
+    }
+    try {
+      const list = Sessions.List();
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // Cheap signature of session membership/parent links; ignores unrelated
+  // session updates so streaming titles/busy flags do not redraw the panel.
+  function sessionHierarchySignature() {
+    const list = listSessionsSafe();
+    if (!list.length) return "";
+    return list
+      .filter((item) => item && typeof item.id === "string" && item.id)
+      .map((item) => item.id + ":" + (typeof item.parentId === "string" ? item.parentId : ""))
+      .sort()
+      .join("|");
+  }
+
+  // The panel shows the routed session and every subagent session below it.
+  function sessionScopeIds(rootId) {
+    const scope = new Set();
+    const root = typeof rootId === "string" ? rootId.trim() : "";
+    if (!root) return scope;
+    scope.add(root);
+    const list = listSessionsSafe();
+    if (!list.length) return scope;
+    let added = true;
+    while (added) {
+      added = false;
+      for (const item of list) {
+        if (!item || typeof item.id !== "string" || !item.id || scope.has(item.id)) continue;
+        const parentId = typeof item.parentId === "string" ? item.parentId : "";
+        if (parentId && scope.has(parentId)) {
+          scope.add(item.id);
+          added = true;
+        }
+      }
+    }
+    return scope;
+  }
+
+  // Resolves a session's parent chain through the host when it was not in the
+  // list; returns whether the session belongs to the scope, growing it by the
+  // matched chain.
+  function expandSessionScope(scope, sessionId) {
+    let current = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!current) return false;
+    if (scope.has(current)) return true;
+    if (!Sessions || typeof Sessions.Get !== "function") return false;
+    const trail = [];
+    while (current && trail.length < 64) {
+      if (scope.has(current)) {
+        for (const id of trail) scope.add(id);
+        return true;
+      }
+      trail.push(current);
+      let node = null;
+      try {
+        node = Sessions.Get(current);
+      } catch (e) {
+        node = null;
+      }
+      if (!node || typeof node !== "object") return false;
+      current = typeof node.parentId === "string" ? node.parentId.trim() : "";
+    }
+    return false;
+  }
+
+  function operationInScope(op, scope) {
+    const sessionId = op && typeof op.sessionId === "string" ? op.sessionId.trim() : "";
+    if (!sessionId) return false;
+    return expandSessionScope(scope, sessionId);
   }
 
   function reportDirectory(directory) {
@@ -2898,7 +3011,9 @@ module.exports = plugin.defineWindow((ctx) => {
         ok = false;
       }
       if (!ok) return;
-      if (filterConnection === conn.id) filterConnection = "";
+      for (const state of panelStates.values()) {
+        if (state.filterConnection === conn.id) state.filterConnection = "";
+      }
       send("deleteConnection", { id: conn.id });
       rev.Fire();
     });
@@ -3008,35 +3123,35 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function buildToolbar(view, snap, allOps) {
+  function buildToolbar(view, snap, allOps, state, scope) {
     const connOptions = [{ value: "", label: t("toolbar.allConnections") }];
     for (const c of snap.connections || []) {
       const base = c.name || c.id;
       const kind = KIND_LABEL[c.kind] || c.kind || "";
       connOptions.push({ value: c.id, label: kind ? base + " · " + kind : base });
     }
-    if (filterConnection && !connOptions.some((o) => o.value === filterConnection)) {
-      connOptions.push({ value: filterConnection, label: t("toolbar.deletedConnection") });
+    if (state.filterConnection && !connOptions.some((o) => o.value === state.filterConnection)) {
+      connOptions.push({ value: state.filterConnection, label: t("toolbar.deletedConnection") });
     }
     return ui.row({ key: "ops-toolbar", w: "full", px: 12, py: 8, gap: 8, align: "center", wrap: true }, [
       ui.select({
         key: "ops-filter-conn",
-        value: filterConnection,
+        value: state.filterConnection,
         options: connOptions,
         placeholder: t("toolbar.allConnections"),
         grow: 1,
         minW: 150,
         onChange: view.Handler((ev) => {
-          filterConnection = ev && ev.value ? ev.value : "";
+          state.filterConnection = ev && ev.value ? ev.value : "";
           rev.Fire();
         }),
       }),
       ui.checkbox({
         key: "ops-only-write",
         text: t("toolbar.onlyWrite"),
-        checked: onlyWrite,
+        checked: state.onlyWrite,
         onChange: view.Handler((ev) => {
-          onlyWrite = !!(ev && ev.checked);
+          state.onlyWrite = !!(ev && ev.checked);
           rev.Fire();
         }),
       }),
@@ -3049,10 +3164,11 @@ module.exports = plugin.defineWindow((ctx) => {
         disabled: allOps.length === 0,
         help: t("toolbar.clearHelp"),
         onPress: view.Handler(() => {
-          send("clearDisplay", {});
-          expandedOpId = "";
-          filterConnection = "";
-          onlyWrite = false;
+          const payload = scope && scope.size ? { sessionIds: Array.from(scope) } : {};
+          send("clearDisplay", payload);
+          state.expandedOpId = "";
+          state.filterConnection = "";
+          state.onlyWrite = false;
           rev.Fire();
         }),
       }),
@@ -3125,8 +3241,8 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
-  function buildOperationRow(view, op) {
-    const expanded = expandedOpId === op.id;
+  function buildOperationRow(view, op, state) {
+    const expanded = state.expandedOpId === op.id;
     const head = [
       op.status === "running" || op.status === "approving"
         ? ui.loader({ key: op.id + "-loader", size: 10 })
@@ -3211,7 +3327,7 @@ module.exports = plugin.defineWindow((ctx) => {
         cursor: "pointer",
         hover: "surface-hover",
         onPress: view.Handler(() => {
-          expandedOpId = expanded ? "" : op.id;
+          state.expandedOpId = expanded ? "" : op.id;
           rev.Fire();
         }),
       },
@@ -3289,8 +3405,8 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function buildOperationsEmpty(view, snap, allOps) {
-    const filtered = !!filterConnection || onlyWrite;
+  function buildOperationsEmpty(view, snap, allOps, state) {
+    const filtered = !!state.filterConnection || state.onlyWrite;
     if (allOps.length && filtered) {
       return ui.col({ key: "ops-empty-filtered", w: "full", grow: 1, center: true, gap: 8, pad: 24 }, [
         ui.icon("magnifying-glass", { size: 20, color: "icon-weaker" }),
@@ -3306,8 +3422,8 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "ghost",
           size: "small",
           onPress: view.Handler(() => {
-            filterConnection = "";
-            onlyWrite = false;
+            state.filterConnection = "";
+            state.onlyWrite = false;
             rev.Fire();
           }),
         }),
@@ -3387,7 +3503,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function buildPanel(view, props) {
+  function buildPanel(view, props, state, scope) {
     const snap = apiNow();
     const root = [buildHeader(view, snap)];
 
@@ -3401,10 +3517,14 @@ module.exports = plugin.defineWindow((ctx) => {
       return ui.frame({ direction: "col", w: "full", h: "full", fill: "bg-base", gap: 0, minH: 0 }, root);
     }
 
-    const allOps = Array.isArray(snap.operations) ? snap.operations : [];
+    const currentSessionId = props && props.sessionId ? String(props.sessionId) : "";
+    const snapshotOps = Array.isArray(snap.operations) ? snap.operations : [];
+    const allOps = currentSessionId
+      ? snapshotOps.filter((op) => operationInScope(op, scope))
+      : snapshotOps.slice();
     let ops = allOps;
-    if (filterConnection) ops = ops.filter((op) => op.connectionId === filterConnection);
-    if (onlyWrite) ops = ops.filter((op) => op.write === true);
+    if (state.filterConnection) ops = ops.filter((op) => op.connectionId === state.filterConnection);
+    if (state.onlyWrite) ops = ops.filter((op) => op.write === true);
     let runningCount = 0;
     for (const op of ops) {
       if (OP_ACTIVE[op.status]) runningCount += 1;
@@ -3419,9 +3539,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     // The toolbar only shows while there is something to filter; the clear
     // action resets the filters so a hidden filter never applies to new rows.
-    if (allOps.length) body.push(buildToolbar(view, snap, allOps));
+    if (allOps.length) body.push(buildToolbar(view, snap, allOps, state, scope));
     if (!ops.length) {
-      body.push(buildOperationsEmpty(view, snap, allOps));
+      body.push(buildOperationsEmpty(view, snap, allOps, state));
     } else {
       const rows = ui.each(
         ops,
@@ -3440,9 +3560,9 @@ module.exports = plugin.defineWindow((ctx) => {
             op.output ? op.output.length : 0,
             op.error,
             op.ts,
-            expandedOpId === op.id ? "1" : "0",
+            state.expandedOpId === op.id ? "1" : "0",
           ].join("|"),
-        (op) => buildOperationRow(view, op)
+        (op) => buildOperationRow(view, op, state)
       );
       body.push(
         ui.col({ key: "ops-list", w: "full", grow: 1, minH: 0, scrollY: true, px: 6, pb: 8 }, rows)
@@ -3467,6 +3587,9 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view, props) => {
       const directory = props && props.directory ? String(props.directory) : "";
       if (directory) reportDirectory(directory);
+      const sessionId = props && props.sessionId ? String(props.sessionId) : "";
+      const state = panelStateFor(sessionId);
+      const scope = sessionScopeIds(sessionId);
       const version = [
         localeId(),
         live.State(),
@@ -3477,14 +3600,17 @@ module.exports = plugin.defineWindow((ctx) => {
         Array.from(connFilter.tags).sort().join(","),
         props.width,
         props.height,
-        props.sessionId || "",
+        sessionId,
+        Array.from(scope).sort().join(","),
         directory,
         props.active ? "1" : "0",
-        filterConnection,
-        onlyWrite ? "1" : "0",
-        expandedOpId,
+        state.filterConnection,
+        state.onlyWrite ? "1" : "0",
+        state.expandedOpId,
       ].join("|");
-      return view.Memo("remote-ops-panel", version, () => buildPanel(view, props));
+      return view.Memo("remote-ops-panel", version, () =>
+        buildPanel(view, props, state, scope)
+      );
     },
     onFocus: () => {
       rev.Fire();

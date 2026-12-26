@@ -14,7 +14,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 - **Built-in drivers**: the server half uses `Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` from OpenCode Desktop's bundled Bun runtime and `ssh2` for SSH/SFTP/tunnels (no local `ssh`/`scp`). No database clients, Redis CLI, AWS CLI, or OpenSSH installation is required.
 - **Credential security**: private keys, passwords, and S3 Secret Access Key / Session Token live only in the OS keychain; they are never written to Stores, logs, audit records, or tool results.
 - **Write confirmation**: write commands, write SQL, Redis write/sensitive commands, S3 writes, and S3 deletes require explicit confirmation. Read-only connections reject writes outright.
-- **Live operation stream and audit**: the side panel shows operation status, duration, and output; filter by connection or writes only; audit records are redacted and capped at the latest 500 entries.
+- **Live operation stream and audit**: the side panel shows operation status, duration, and output for the current session (subagent sessions included); filter by connection or writes only; audit records are redacted and capped at the latest 500 entries.
 - **Explicit security boundary**: built-in database/Redis/S3 drivers are enabled only when the server is on the same machine as Desktop and the runtime supports them (fail-closed). S3 ignores ambient credential environment variables.
 
 ## Supported tools
@@ -134,10 +134,10 @@ Depending on the effective approver and scope, operations run directly, are revi
 
 ### 3. Panel and audit
 
-- **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, operation filters by connection / writes only, clear display, and Settings entry.
+- **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, current-session operation filters by connection / writes only, clear display, and Settings entry.
 - **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
 - **Settings dialog**: global approver (human / automatic), approval scope (writes only / all operations), approval model (shown for automatic approval), toggle "Save redacted output summary in audit", and clear audit records (with confirmation).
-- **Clear** in the operation stream only clears in-memory display and filters; it does not delete audit entries. Audit retains the latest 500 entries.
+- **Clear** in the operation stream only clears the current session's in-memory display (including its subagent sessions) and resets its filters; it does not delete audit entries. Each session keeps the latest 200 operations, with a global cap of 1000; audit retains the latest 500 entries.
 
 ## Security model
 

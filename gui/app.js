@@ -25,7 +25,8 @@ const SSH_CONNECT_TIMEOUT_SEC = 15;
 const DB_PROBE_TIMEOUT_SEC = 5;
 const AUTO_CONNECT_TIMEOUT_MS = 30000;
 const MAX_CAPTURE_CHARS = 512 * 1024;
-const MAX_OPERATIONS = 200;
+const MAX_OPERATIONS_PER_SESSION = 200;
+const MAX_OPERATIONS_TOTAL = 1000;
 const MAX_SNAPSHOT_OUTPUT_CHARS = 65536;
 const SUMMARY_MAX_CHARS = 2000;
 const REQUEST_TIMEOUT_SEC = 5;
@@ -452,6 +453,7 @@ module.exports = plugin.defineApp((ctx) => {
       operations.push({
         id: op.id,
         ts: op.ts,
+        sessionId: op.sessionId || "",
         connectionId: op.connectionId,
         connectionName: op.connectionName,
         kind: op.kind,
@@ -1720,13 +1722,60 @@ module.exports = plugin.defineApp((ctx) => {
     return redactSecrets(text).slice(0, 65536);
   }
 
-  function createOp(req, conn, rawSummary, commandText) {
+  // Trim operations so each session keeps its own recent history while the
+  // whole process stays bounded. Active jobs always keep a slot (they are
+  // never evicted) and count toward the limits, so a long-running operation
+  // does not vanish the moment it finishes.
+  function trimOperations() {
+    const activeIds = new Set();
+    for (const job of jobs.values()) activeIds.add(String(job.id));
+    const removeIds = new Set();
+    const activePerSession = new Map();
+    let activeTotal = 0;
+    for (const op of opsList) {
+      if (!activeIds.has(String(op.id))) continue;
+      activeTotal += 1;
+      const key = String(op.sessionId || "");
+      activePerSession.set(key, (activePerSession.get(key) || 0) + 1);
+    }
+    const keptPerSession = new Map();
+    for (const op of opsList) {
+      const id = String(op.id);
+      if (activeIds.has(id)) continue;
+      const key = String(op.sessionId || "");
+      const activeCount = activePerSession.get(key) || 0;
+      const quota = Math.max(0, MAX_OPERATIONS_PER_SESSION - activeCount);
+      const kept = keptPerSession.get(key) || 0;
+      if (kept >= quota) {
+        removeIds.add(id);
+        continue;
+      }
+      keptPerSession.set(key, kept + 1);
+    }
+    const globalQuota = Math.max(0, MAX_OPERATIONS_TOTAL - activeTotal);
+    let keptTotal = 0;
+    for (const op of opsList) {
+      const id = String(op.id);
+      if (activeIds.has(id) || removeIds.has(id)) continue;
+      if (keptTotal >= globalQuota) {
+        removeIds.add(id);
+        continue;
+      }
+      keptTotal += 1;
+    }
+    if (removeIds.size) {
+      opsList = opsList.filter((op) => !removeIds.has(String(op.id)));
+    }
+  }
+
+  function createOp(req, conn, rawSummary, commandText, sessionId) {
     const now = System.Now();
     const readOnlyOp =
       req.meta && typeof req.meta.readOnly === "boolean" ? req.meta.readOnly : !req.needsConfirm;
     const op = {
       id: String(req.id),
       ts: now,
+      sessionId: typeof sessionId === "string" ? sessionId.trim() : "",
       connectionId: conn ? conn.id : String(req.connectionId || ""),
       connectionName: conn ? conn.name : t("errors.unknownConnection"),
       kind: conn ? conn.kind : "",
@@ -1745,7 +1794,6 @@ module.exports = plugin.defineApp((ctx) => {
       stderr: "",
     };
     opsList.unshift(op);
-    if (opsList.length > MAX_OPERATIONS) opsList = opsList.slice(0, MAX_OPERATIONS);
     return op;
   }
 
@@ -1769,6 +1817,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (errorMessage) {
         entry.error = redactSecrets(String(errorMessage)).slice(0, 500);
       }
+      if (job.sessionId) entry.sessionId = String(job.sessionId);
       if (job.approvalApprover) entry.approvalApprover = job.approvalApprover;
       if (job.approvalScope) entry.approvalScope = job.approvalScope;
       if (job.approval && job.approval.source) {
@@ -1820,6 +1869,7 @@ module.exports = plugin.defineApp((ctx) => {
     if (!job.finished) {
       job.finished = true;
       if (jobs.get(job.id) === job) jobs.delete(job.id);
+      trimOperations();
       try {
         const result =
           info.result && typeof info.result === "object" && !Array.isArray(info.result)
@@ -1989,7 +2039,9 @@ module.exports = plugin.defineApp((ctx) => {
     const conn = readConnections().find((c) => c.id === String(req.connectionId || ""));
     const rawSummary = makeSummaryRaw(action, payload);
     const commandText = makeCommandText(action, payload);
-    const op = createOp(req, conn, rawSummary, commandText);
+    const permission = normalizePermissionContext(req.meta && req.meta.permission);
+    const sessionId = permission ? permission.sessionID : "";
+    const op = createOp(req, conn, rawSummary, commandText, sessionId);
     const readOnlyOp =
       req.meta && typeof req.meta.readOnly === "boolean" ? req.meta.readOnly : !req.needsConfirm;
     const job = {
@@ -2005,7 +2057,8 @@ module.exports = plugin.defineApp((ctx) => {
       write: readOnlyOp !== true,
       summary: op.summary,
       confirmSummary: rawSummary.slice(0, 300),
-      permission: normalizePermissionContext(req.meta && req.meta.permission),
+      permission,
+      sessionId,
       dir: dir || null,
       op,
       phase: "queued",
@@ -2020,6 +2073,7 @@ module.exports = plugin.defineApp((ctx) => {
       builtinCancelSent: false,
     };
     jobs.set(id, job);
+    trimOperations();
 
     if (!conn) {
       op.status = "error";
@@ -3536,10 +3590,29 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
-  function handleClearDisplay() {
+  function clearDisplayScope(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const scope = new Set();
+    if (Array.isArray(p.sessionIds)) {
+      for (const item of p.sessionIds) {
+        const id = typeof item === "string" ? item.trim() : "";
+        if (id) scope.add(id);
+      }
+    }
+    const single = typeof p.sessionId === "string" ? p.sessionId.trim() : "";
+    if (single) scope.add(single);
+    return scope;
+  }
+
+  function handleClearDisplay(payload) {
+    const scope = clearDisplayScope(payload);
     const activeIds = new Set();
-    for (const job of jobs.values()) activeIds.add(job.id);
-    opsList = opsList.filter((op) => activeIds.has(op.id));
+    for (const job of jobs.values()) activeIds.add(String(job.id));
+    opsList = opsList.filter((op) => {
+      if (activeIds.has(String(op.id))) return true;
+      if (scope.size) return !scope.has(String(op.sessionId || ""));
+      return false;
+    });
     bump(true);
   }
 
@@ -3602,7 +3675,7 @@ module.exports = plugin.defineApp((ctx) => {
       else if (kind === "reportLocale") {
         const locale = typeof p.locale === "string" ? p.locale.trim().slice(0, 64) : "";
         if (locale) reportedLocale = locale;
-      } else if (kind === "clearDisplay") handleClearDisplay();
+      } else if (kind === "clearDisplay") handleClearDisplay(p);
       else if (kind === "updateSettings") handleUpdateSettings(p);
       else if (kind === "clearAudit") {
         auditStore.Set([]);
