@@ -136,9 +136,9 @@ Je nach wirksamem Genehmiger und Umfang laufen Vorgänge direkt, werden vom konf
 
 ### 3. Panel und Audit
 
-- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, sitzungsbezogener Operationsstream mit Filtern nach Verbindung / nur Schreibvorgänge, Anzeige leeren, Einstieg in die Einstellungen.
-- **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog.
-- **Einstellungsdialog**: globale Genehmigung durch (manuell / automatisch), Genehmigungsumfang (nur Schreibvorgänge / alle Vorgänge), Genehmigungsmodell (bei automatischer Genehmigung), Option „Redigierte Ausgabezusammenfassung im Audit speichern“ und Audit-Einträge löschen (mit Bestätigung). Außerdem werden gemerkte Genehmigungen mit **Widerrufen** pro Eintrag und **Gemerkte Genehmigungen löschen** (mit Bestätigung) aufgelistet; beim Löschen einer Verbindung werden deren gemerkte Genehmigungen entfernt.
+- **Hauptpanel**: Zusammenfassung des Verbindungsstatus, einzelne Umschalttaste zwischen Operationsstream und Verbindungen, sitzungsbezogener Operationsstream mit Filtern nach Verbindung / nur Schreibvorgänge, Anzeige leeren und eine Schaltfläche „Einstellungen“, die die Remote-Ops-Einstellungsseite direkt öffnet.
+- **Verbindungsansicht**: Suche nach Name, Host oder Tag; Filter nach Protokoll und Tags; Verbindungskarten mit Typ-Badges, Zieladressen und Tags; Bearbeiten/Löschen (Löschen mit Bestätigung), Erstellen/Bearbeiten in einem eigenen Dialog sowie eine Schaltfläche „Einstellungen“ im Fußbereich, die die Remote-Ops-Einstellungsseite direkt öffnet.
+- **Remote-Ops-Einstellungsseite**: Die Schaltflächen „Einstellungen“ am unteren Rand des Hauptpanels und der Verbindungsansicht öffnen die offizielle OpenCode-Einstellungsseite des Plugins direkt über `Layout.OpenSettings("remote-ops")` (kein eigener Einstellungsdialog). Sie bietet globale Genehmigung durch (manuell / automatisch), Genehmigungsumfang (nur Schreibvorgänge / alle Vorgänge), Genehmigungsmodell (bei automatischer Genehmigung), Option „Redigierte Ausgabezusammenfassung im Audit speichern“ und Audit-Einträge löschen (mit Bestätigung). Außerdem werden gemerkte Genehmigungen mit **Widerrufen** pro Eintrag und **Gemerkte Genehmigungen löschen** (mit Bestätigung) aufgelistet; beim Löschen einer Verbindung werden deren gemerkte Genehmigungen entfernt.
 - **Leeren** im Operationsstream entfernt nur die Anzeige und Filter der aktuellen Sitzung (einschließlich ihrer Unteragenten-Sitzungen) im Speicher; Audit-Einträge werden nicht gelöscht. Standardmäßig bleiben pro Sitzung die letzten 200 Vorgänge erhalten (die globale Obergrenze folgt der Sitzungseinstellung) und das Audit behält maximal 500 Einträge; beides ist in den Einstellungen änderbar (Vorgänge pro Sitzung: 100/200/500/1000; Audit-Einträge: 200/500/1000/2000), und ein Verringern kürzt vorhandene Historieneinträge sofort.
 
 ## Sicherheitsmodell
@@ -186,10 +186,10 @@ src/
 gui/
   plugin.toml           GUI-Manifest (contract 1.22, capabilities: secrets/server-rpc)
   app.js                App-Hälfte: Verbindungen/Tunnel/Zugangsdaten/Audit/RPC-Polling/integrierte Treiber
-  init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungen, Bestätigungsdialoge
+  init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungsseite-Einstieg, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages)
-test/                   Unit-Tests und Host-Simulationstests (351 Tests, 20 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (352 Tests, 20 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -202,7 +202,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `351/351` Tests.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. Derzeit bestehen `352/352` Tests.
 
 ```bash
 node --check src/server.js

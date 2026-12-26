@@ -136,9 +136,9 @@ Depending on the effective approver and scope, operations run directly, are revi
 
 ### 3. Panel and audit
 
-- **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, current-session operation filters by connection / writes only, clear display, and Settings entry.
-- **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog.
-- **Settings dialog**: global approver (human / automatic), approval scope (writes only / all operations), approval model (shown for automatic approval), toggle "Save redacted output summary in audit", and clear audit records (with confirmation). It lists remembered approvals with per-item **Revoke** and **Clear remembered approvals** (with confirmation); deleting a connection clears that connection's remembered approvals.
+- **Main panel**: connection status summary, a single toggle button switching between the operation stream and Connections, current-session operation filters by connection / writes only, clear display, and a Settings button that opens the Remote Ops settings page directly.
+- **Connections view**: search by name, host, or tag; filter by protocol and tags; connection cards show type badges, target addresses, and tags; edit/delete (delete asks for confirmation), with a separate new/edit dialog and a Settings button that opens the Remote Ops settings page directly.
+- **Remote Ops settings page**: the Settings buttons in the main panel footer and connection manager footer open the plugin's official OpenCode settings page directly via `Layout.OpenSettings("remote-ops")` (no separate settings dialog). It provides global approver (human / automatic), approval scope (writes only / all operations), approval model (shown for automatic approval), toggle "Save redacted output summary in audit", and clear audit records (with confirmation). It lists remembered approvals with per-item **Revoke** and **Clear remembered approvals** (with confirmation); deleting a connection clears that connection's remembered approvals.
 - **Clear** in the operation stream only clears the current session's in-memory display (including its subagent sessions) and resets its filters; it does not delete audit entries. By default each session keeps the latest 200 operations (the global cap follows the per-session setting) and audit retains the latest 500 entries; both can be changed in Settings (operations per session: 100/200/500/1000; audit entries: 200/500/1000/2000), and lowering a limit trims existing history immediately.
 
 ## Security model
@@ -186,10 +186,10 @@ src/
 gui/
   plugin.toml           GUI manifest (contract 1.22, capabilities: secrets/server-rpc)
   app.js                app half: connections/tunnels/credentials/audit/RPC polling/drivers
-  init.js               window half: panel, connection manager, settings, confirm dialogs
+  init.js               window half: panel, connection manager, settings page entry, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (351 tests, 20 files)
+test/                   unit tests and host simulation tests (352 tests, 20 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -202,7 +202,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `351/351` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `352/352` tests pass.
 
 ```bash
 node --check src/server.js

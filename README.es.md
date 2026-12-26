@@ -136,9 +136,9 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 
 ### 3. Panel y auditoría
 
-- **Panel principal**: resumen del estado de las conexiones, un único botón para alternar entre el flujo de operaciones y Conexiones, flujo de operaciones de la sesión actual con filtros por conexión / solo escrituras, limpiar vista y acceso a configuración.
-- **Vista de conexiones**: búsqueda por nombre, host o etiqueta; filtros por protocolo y etiquetas; tarjetas de conexión con etiquetas de tipo, direcciones de destino y etiquetas; editar/eliminar (eliminar pide confirmación), con un diálogo independiente para crear/editar.
-- **Diálogo de configuración**: aprobación global por (humano / automático), alcance de aprobación (solo escrituras / todas las operaciones), modelo de aprobación (para aprobación automática), activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación). También muestra las aprobaciones recordadas con **Revocar** por elemento y **Limpiar aprobaciones recordadas** (con confirmación); eliminar una conexión elimina sus aprobaciones recordadas.
+- **Panel principal**: resumen del estado de las conexiones, un único botón para alternar entre el flujo de operaciones y Conexiones, flujo de operaciones de la sesión actual con filtros por conexión / solo escrituras, limpiar vista y un botón Configuración que abre directamente la página de configuración de Remote Ops.
+- **Vista de conexiones**: búsqueda por nombre, host o etiqueta; filtros por protocolo y etiquetas; tarjetas de conexión con etiquetas de tipo, direcciones de destino y etiquetas; editar/eliminar (eliminar pide confirmación), con un diálogo independiente para crear/editar y un botón Configuración en la parte inferior que abre directamente la página de configuración de Remote Ops.
+- **Página de configuración de Remote Ops**: los botones Configuración de la parte inferior del panel principal y de la gestión de conexiones abren directamente la página de configuración oficial de OpenCode (`Layout.OpenSettings("remote-ops")`, sin diálogo de configuración independiente). Ofrece aprobación global por (humano / automático), alcance de aprobación (solo escrituras / todas las operaciones), modelo de aprobación (para aprobación automática), activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación). También muestra las aprobaciones recordadas con **Revocar** por elemento y **Limpiar aprobaciones recordadas** (con confirmación); eliminar una conexión elimina sus aprobaciones recordadas.
 - **Limpiar** en el flujo de operaciones solo borra la visualización en memoria y los filtros de la sesión actual (incluidos sus subagentes), sin eliminar la auditoría; por defecto cada sesión conserva las últimas 200 operaciones (el máximo global sigue el ajuste por sesión) y la auditoría conserva como máximo 500 entradas; ambos se pueden cambiar en Configuración (operaciones por sesión: 100/200/500/1000; entradas de auditoría: 200/500/1000/2000), y reducir un límite recorta el historial existente al instante.
 
 ## Modelo de seguridad
@@ -186,10 +186,10 @@ src/
 gui/
   plugin.toml           manifiesto GUI (contract 1.22, capabilities: secrets/server-rpc)
   app.js                mitad app: conexiones/túneles/credenciales/auditoría/sondeo RPC/controladores integrados
-  init.js               mitad window: panel, gestión de conexiones, configuración, diálogos de confirmación
+  init.js               mitad window: panel, gestión de conexiones, acceso a la página de configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (351 pruebas, 20 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (352 pruebas, 20 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -202,7 +202,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `351/351` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `352/352` pruebas.
 
 ```bash
 node --check src/server.js

@@ -136,9 +136,9 @@ Selon l'approbateur et la portée effectifs, les opérations s'exécutent direct
 
 ### 3. Panneau et audit
 
-- **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, flux d'opérations de la session en cours avec filtres par connexion / écritures uniquement, effacement de l'affichage, accès aux paramètres.
-- **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier.
-- **Boîte de paramètres** : approbation globale par (humain / automatique), portée d'approbation (écritures uniquement / toutes les opérations), modèle d'approbation (pour l'approbation automatique), activer/désactiver « Enregistrer le résumé de sortie masqué dans l'audit » et effacer les enregistrements d'audit (avec confirmation). Elle liste aussi les approbations mémorisées avec **Révoquer** par élément et **Effacer les approbations mémorisées** (avec confirmation) ; supprimer une connexion efface ses approbations mémorisées.
+- **Panneau principal** : résumé de l'état des connexions, un seul bouton pour basculer entre le flux d'opérations et Connexions, flux d'opérations de la session en cours avec filtres par connexion / écritures uniquement, effacement de l'affichage et un bouton Paramètres qui ouvre directement la page de paramètres Remote Ops.
+- **Vue Connexions** : recherche par nom, hôte ou étiquette ; filtres par protocole et étiquettes ; cartes de connexion avec badges de type, adresses cibles et étiquettes ; modification/suppression (suppression avec confirmation), avec une boîte de dialogue séparée pour créer/modifier et un bouton Paramètres en bas qui ouvre directement la page de paramètres Remote Ops.
+- **Page de paramètres Remote Ops** : les boutons Paramètres en bas du panneau principal et de la vue Connexions ouvrent directement la page de paramètres officielle d'OpenCode (`Layout.OpenSettings("remote-ops")`, sans boîte de dialogue de paramètres séparée) ; elle propose l'approbation globale par (humain / automatique), la portée d'approbation (écritures uniquement / toutes les opérations), le modèle d'approbation (pour l'approbation automatique), l'option « Enregistrer le résumé de sortie masqué dans l'audit » et l'effacement des enregistrements d'audit (avec confirmation). Elle liste aussi les approbations mémorisées avec **Révoquer** par élément et **Effacer les approbations mémorisées** (avec confirmation) ; supprimer une connexion efface ses approbations mémorisées.
 - **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire et les filtres de la session en cours (sous-agents inclus), sans supprimer l'audit ; par défaut chaque session conserve les 200 dernières opérations (la limite globale suit le réglage par session) et l'audit conserve au maximum 500 entrées ; les deux se règlent dans les paramètres (opérations par session : 100/200/500/1000 ; entrées d'audit : 200/500/1000/2000), et baisser une limite tronque immédiatement l'historique existant.
 
 ## Modèle de sécurité
@@ -186,10 +186,10 @@ src/
 gui/
   plugin.toml           manifeste GUI (contract 1.22, capabilities: secrets/server-rpc)
   app.js                moitié app : connexions/tunnels/identifiants/audit/sondage RPC/pilotes intégrés
-  init.js               moitié window : panneau, gestion des connexions, paramètres, boîtes de confirmation
+  init.js               moitié window : panneau, gestion des connexions, accès à la page de paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (351 tests, 20 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (352 tests, 20 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -202,7 +202,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `351/351` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `352/352` tests passent.
 
 ```bash
 node --check src/server.js
