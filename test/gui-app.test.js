@@ -6052,3 +6052,360 @@ test("add_connection re-checks duplicate names before saving after credential co
     cleanupHost(host);
   }
 });
+
+async function saveExistingConnection(host, payload) {
+  host.latest.request("saveConnection", payload);
+  await waitFor(() => host.latest.connections.some((c) => c.name === payload.name));
+  return host.latest.connections.find((c) => c.name === payload.name);
+}
+
+const MYSQL_CONN_PAYLOAD = {
+  name: "app-db",
+  kind: "mysql",
+  readOnly: false,
+  dbHost: "db.local",
+  dbPort: "3306",
+  dbName: "app",
+  dbUser: "app",
+  dbPassword: "pw-old",
+  sshTunnel: "",
+};
+
+test("update_connection changes non-secret fields without prompting and reuses stored secrets", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    const existing = await saveExistingConnection(host, MYSQL_CONN_PAYLOAD);
+    const secretKey = "conn." + existing.id + ".dbPassword";
+    assert.equal(host.secrets.get(secretKey), "pw-old");
+    let sawPending = false;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-host",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: {
+          connectionId: existing.id,
+          kind: "mysql",
+          dbHost: "new.db.local",
+          name: "app-db-renamed",
+        },
+        needsConfirm: false,
+        meta: { readOnly: false, permission: { sessionID: "s1" } },
+      })
+    );
+    await waitFor(() => {
+      if ((host.latest.pendingSecrets || []).length) sawPending = true;
+      return host.rpc.finishCalls.some((f) => f.input.id === "job-upd-host");
+    });
+    const finished = await waitForAddFinish(host, "job-upd-host");
+    assert.equal(sawPending, false);
+    assert.equal(finished.input.result.ok, true);
+    assert.equal(finished.input.result.connection.id, existing.id);
+    assert.equal(finished.input.result.connection.name, "app-db-renamed");
+    assert.equal(finished.input.result.target, "app@new.db.local:3306/app");
+    const dbCall = host.rpc.calls.find(
+      (c) => c.method === "dbRun" && c.input.sql === "SELECT 1" && c.input.host === "new.db.local"
+    );
+    assert.ok(dbCall);
+    assert.equal(dbCall.input.password, "pw-old");
+    assert.equal(host.secrets.get(secretKey), "pw-old");
+    const saved = host.latest.connections.find((c) => c.id === existing.id);
+    assert.equal(saved.dbHost, "new.db.local");
+    assert.equal(saved.name, "app-db-renamed");
+    assert.equal(host.latest.connections.length, 1);
+    assert.equal(JSON.stringify(host.latest).includes("pw-old"), false);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-upd-host" && op.status === "ok")
+    );
+    const op = host.latest.operations.find((o) => o.id === "job-upd-host");
+    assert.match(op.summary, /^update mysql connection "app-db-renamed"/);
+    assert.equal(op.tool, "update_connection");
+    assert.equal(op.write, true);
+    const audit = host.storeValues.audit.find((e) => e.id === "job-upd-host");
+    assert.equal(audit.tool, "update_connection");
+    assert.equal(audit.status, "ok");
+    assert.equal(JSON.stringify(audit).includes("pw-old"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("update_connection writes a newly provided password and rejects invalid updates", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    const existing = await saveExistingConnection(host, MYSQL_CONN_PAYLOAD);
+    const secretKey = "conn." + existing.id + ".dbPassword";
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-pw",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: { connectionId: existing.id, kind: "mysql", password: "pw-new" },
+        needsConfirm: false,
+      })
+    );
+    const finished = await waitForAddFinish(host, "job-upd-pw");
+    assert.equal(finished.input.result.ok, true);
+    assert.equal(host.secrets.get(secretKey), "pw-new");
+    const dbCall = host.rpc.calls.find(
+      (c) => c.method === "dbRun" && c.input.sql === "SELECT 1" && c.input.password === "pw-new"
+    );
+    assert.ok(dbCall);
+    assert.equal(JSON.stringify(host.latest).includes("pw-new"), false);
+    assert.equal(JSON.stringify(host.rpc.finishCalls).includes("pw-new"), false);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-missing",
+        action: "update_connection",
+        connectionId: "c-nope",
+        payload: { connectionId: "c-nope", kind: "mysql" },
+        needsConfirm: false,
+      })
+    );
+    const missing = await waitForAddFinish(host, "job-upd-missing");
+    assert.equal(missing.input.result.ok, false);
+    assert.match(missing.input.result.error, /不存在/);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-kind",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: { connectionId: existing.id, kind: "postgres", dbHost: "x.local" },
+        needsConfirm: false,
+      })
+    );
+    const kindMismatch = await waitForAddFinish(host, "job-upd-kind");
+    assert.equal(kindMismatch.input.result.ok, false);
+    assert.match(kindMismatch.input.result.error, /不能更改|类型/);
+
+    await saveExistingConnection(host, { ...MYSQL_CONN_PAYLOAD, name: "other-db" });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-dup",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: { connectionId: existing.id, kind: "mysql", name: "other-db" },
+        needsConfirm: false,
+      })
+    );
+    const dup = await waitForAddFinish(host, "job-upd-dup");
+    assert.equal(dup.input.result.ok, false);
+    assert.match(dup.input.result.error, /同名|已存在/);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-self",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: { connectionId: existing.id, kind: "mysql", name: "app-db", dbHost: "self.db.local" },
+        needsConfirm: false,
+      })
+    );
+    const self = await waitForAddFinish(host, "job-upd-self");
+    assert.equal(self.input.result.ok, true);
+    assert.equal(host.latest.connections.find((c) => c.id === existing.id).dbHost, "self.db.local");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("update_connection handles SSH auth switches, prompts and the edit form fallback", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    const probeInputs = [];
+    host.rpc.sshProbeHandler = (input) => {
+      probeInputs.push(input);
+      return { ok: true, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+    };
+    host.latest.request(
+      "saveConnection",
+      sshPayload(host, { name: "ssh-key-conn", auth: "key", sshKey: SHORT_KEY })
+    );
+    await waitFor(() => host.latest.connections.some((c) => c.name === "ssh-key-conn"));
+    const keyConn = host.latest.connections.find((c) => c.name === "ssh-key-conn");
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-ssh-pw",
+        action: "update_connection",
+        connectionId: keyConn.id,
+        payload: { connectionId: keyConn.id, kind: "ssh", auth: "password" },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-upd-ssh-pw")
+    );
+    const promptItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-upd-ssh-pw");
+    assert.equal(promptItem.secretKind, "sshPassword");
+    assert.equal(promptItem.allowEmpty, false);
+    host.latest.request("provideSecret", { id: promptItem.id, value: "typed-pw" });
+    const switched = await waitForAddFinish(host, "job-upd-ssh-pw");
+    assert.equal(switched.input.result.ok, true);
+    const pwConn = host.latest.connections.find((c) => c.id === keyConn.id);
+    assert.equal(pwConn.auth, "password");
+    assert.equal(host.secrets.get("conn." + keyConn.id + ".sshPassword"), "typed-pw");
+    assert.equal(host.secrets.has("conn." + keyConn.id + ".sshKey"), false);
+    assert.equal(probeInputs[probeInputs.length - 1].password, "typed-pw");
+    assert.equal(JSON.stringify(host.latest).includes("typed-pw"), false);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-ssh-key",
+        action: "update_connection",
+        connectionId: keyConn.id,
+        payload: { connectionId: keyConn.id, kind: "ssh", auth: "key", passphrase: "pp-upd" },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-upd-ssh-key")
+    );
+    const formItem = host.latest.pendingSecrets.find((p) => p.jobId === "job-upd-ssh-key");
+    assert.equal(formItem.mode, "connectionForm");
+    assert.equal(formItem.prefill.id, keyConn.id);
+    assert.equal(formItem.prefill.auth, "key");
+    assert.equal(formItem.prefill.host, "10.0.0.5");
+    assert.equal(JSON.stringify(host.latest).includes("pp-upd"), false);
+
+    const formPayload = {
+      id: keyConn.id,
+      name: "ssh-key-conn",
+      kind: "ssh",
+      readOnly: false,
+      host: "10.0.0.5",
+      port: "22",
+      username: "deploy",
+      auth: "key",
+      sshKey: SHORT_KEY,
+      sshPassphrase: "",
+      sshPassword: "",
+    };
+    host.latest.request("testConnection", {
+      testId: "test-upd-key",
+      addJobId: "job-upd-ssh-key",
+      payload: formPayload,
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-upd-key" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    const usedProbe = probeInputs[probeInputs.length - 1];
+    assert.match(usedProbe.privateKey, /BEGIN OPENSSH PRIVATE KEY/);
+    assert.equal(usedProbe.passphrase, "pp-upd");
+
+    host.latest.request("saveConnection", { ...formPayload, addJobId: "job-upd-ssh-key" });
+    const formDone = await waitForAddFinish(host, "job-upd-ssh-key");
+    assert.equal(formDone.input.result.ok, true);
+    assert.equal(host.secrets.get("conn." + keyConn.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + keyConn.id + ".sshPassphrase"), "pp-upd");
+    assert.equal(host.secrets.has("conn." + keyConn.id + ".sshPassword"), false);
+    assert.equal(JSON.stringify(host.latest).includes("pp-upd"), false);
+    assert.equal(JSON.stringify(host.storeValues).includes("pp-upd"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("update_connection rejects auth/secret mismatches, probe failures and cancellation", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    const mysql = await saveExistingConnection(host, MYSQL_CONN_PAYLOAD);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-fail",
+        action: "update_connection",
+        connectionId: mysql.id,
+        payload: { connectionId: mysql.id, kind: "mysql", dbHost: "bad.db.local" },
+        needsConfirm: false,
+      })
+    );
+    host.rpc.dbRunHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "access denied for pw-old",
+      cancelled: false,
+      timedOut: false,
+    });
+    const failed = await waitForAddFinish(host, "job-upd-fail");
+    assert.equal(failed.input.result.ok, false);
+    assert.match(failed.input.result.error, /连接测试未通过/);
+    assert.match(failed.input.result.error, /\[REDACTED\]/);
+    assert.equal(host.latest.connections.find((c) => c.id === mysql.id).dbHost, "db.local");
+    assert.equal(JSON.stringify(host.latest).includes("pw-old"), false);
+
+    await saveExistingConnection(
+      host,
+      sshPayload(host, { name: "ssh-key-only", auth: "key", sshKey: SHORT_KEY })
+    );
+    const ssh = host.latest.connections.find((c) => c.name === "ssh-key-only");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-mismatch",
+        action: "update_connection",
+        connectionId: ssh.id,
+        payload: { connectionId: ssh.id, kind: "ssh", password: "bad-secret" },
+        needsConfirm: false,
+      })
+    );
+    const mismatch = await waitForAddFinish(host, "job-upd-mismatch");
+    assert.equal(mismatch.input.result.ok, false);
+    assert.match(mismatch.input.result.error, /不匹配/);
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-cancel",
+        action: "update_connection",
+        connectionId: ssh.id,
+        payload: { connectionId: ssh.id, kind: "ssh", auth: "password" },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-upd-cancel")
+    );
+    const item = host.latest.pendingSecrets.find((p) => p.jobId === "job-upd-cancel");
+    host.latest.request("provideSecret", { id: item.id, value: null });
+    const cancelled = await waitForAddFinish(host, "job-upd-cancel");
+    assert.equal(cancelled.input.result.cancelled, true);
+    assert.match(cancelled.input.result.error, /取消/);
+    assert.equal(host.latest.connections.find((c) => c.id === ssh.id).auth, "key");
+    assert.equal(host.secrets.get("conn." + ssh.id + ".sshKey"), SHORT_KEY);
+  } finally {
+    cleanupHost(host);
+  }
+});
