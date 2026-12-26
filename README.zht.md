@@ -53,7 +53,7 @@
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` 會在 OpenCode 啟動時自動檢查更新；也可以固定版本（如 `opencode-remote-ops@0.9.0`）或透過 `opencode plugin update` 手動更新。
+`@latest` 會在 OpenCode 啟動時自動檢查更新；也可以固定版本（如 `opencode-remote-ops@0.9.1`）或透過 `opencode plugin update` 手動更新。
 
 也可以直接寫入 `opencode.jsonc`：
 
