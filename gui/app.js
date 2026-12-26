@@ -642,11 +642,11 @@ module.exports = plugin.defineApp((ctx) => {
     rt.secrets = null;
   }
 
-  function disconnectConnection(id, finalStatus, finalError) {
+  function disconnectConnection(id, finalStatus, finalError, excludeJobId) {
     const status = finalStatus || "disconnected";
     const disconnectedText = t("errors.disconnected");
     const reason = status === "error" ? finalError || disconnectedText : disconnectedText;
-    cancelJobsForConnection(id, reason);
+    cancelJobsForConnection(id, reason, excludeJobId);
     stopRuntime(id, status, finalError || "");
     const list = readConnections();
     let isSsh = false;
@@ -3003,6 +3003,11 @@ module.exports = plugin.defineApp((ctx) => {
         await finishError("error", t("errors.keychainRetry"));
         return;
       }
+      const rt = runtime.get(prev.id);
+      if (rt && (rt.status === "connected" || rt.status === "connecting")) {
+        disconnectConnection(prev.id, "disconnected", "", job.id);
+        bump(true);
+      }
       let meta;
       try {
         meta = await persistConnection(candidate, prev);
@@ -4358,9 +4363,10 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  function cancelJobsForConnection(connectionId, reason) {
+  function cancelJobsForConnection(connectionId, reason, excludeJobId) {
     const list = [];
     for (const job of jobs.values()) {
+      if (excludeJobId && job.id === excludeJobId) continue;
       if (job.connectionId === connectionId) list.push(job);
     }
     for (const job of list) {

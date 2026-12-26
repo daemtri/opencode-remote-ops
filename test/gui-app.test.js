@@ -6409,3 +6409,62 @@ test("update_connection rejects auth/secret mismatches, probe failures and cance
     cleanupHost(host);
   }
 });
+
+test("update_connection disconnects a connected runtime so later operations use the new config", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    const existing = await saveExistingConnection(host, MYSQL_CONN_PAYLOAD);
+    host.latest.request("connect", { id: existing.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === existing.id);
+      return c && c.connected === true;
+    });
+    const probesBefore = host.rpc.calls.filter((c) => c.method === "dbRun").length;
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-upd-live",
+        action: "update_connection",
+        connectionId: existing.id,
+        payload: { connectionId: existing.id, kind: "mysql", password: "pw-new" },
+        needsConfirm: false,
+      })
+    );
+    const updated = await waitForAddFinish(host, "job-upd-live");
+    assert.equal(updated.input.result.ok, true);
+    assert.equal(host.secrets.get("conn." + existing.id + ".dbPassword"), "pw-new");
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === existing.id);
+      return c && c.connected === false && c.status === "disconnected";
+    });
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-q-after-update",
+        action: "db_query",
+        connectionId: existing.id,
+        payload: { sql: "SELECT 1", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    const query = await waitForAddFinish(host, "job-q-after-update");
+    assert.equal(query.input.result.exitCode, 0);
+    const dbCalls = host.rpc.calls.filter((c) => c.method === "dbRun").slice(probesBefore);
+    assert.equal(dbCalls[dbCalls.length - 1].input.password, "pw-new");
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === existing.id);
+      return c && c.connected === true;
+    });
+  } finally {
+    cleanupHost(host);
+  }
+});
