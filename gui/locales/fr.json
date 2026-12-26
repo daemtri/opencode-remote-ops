@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "Aucune entrée d'audit à exporter.",
   "errors.auditExportUnavailable": "L'export de fichiers n'est pas disponible dans cet environnement.",
   "errors.auditExportFailed": "Échec de l'export du journal d'audit : {{detail}}",
-  "toast.auditExported": "Journal d'audit exporté : {{path}}"
+  "toast.auditExported": "Journal d'audit exporté : {{path}}",
+  "common.ok": "OK",
+  "secretPrompt.title": "Saisir l'identifiant",
+  "secretPrompt.body": "Connexion \"{{name}}\" ({{kind}}) {{target}}\nSaisissez {{label}} :",
+  "secretPrompt.bodyAllowEmpty": "Connexion \"{{name}}\" ({{kind}}) {{target}}\nSaisissez {{label}} (laisser vide s'il n'y a pas de mot de passe) :",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "Confirmer",
+  "secretPrompt.labelSshPassword": "mot de passe SSH",
+  "secretPrompt.labelDbPassword": "mot de passe de la base de données",
+  "secretPrompt.labelRedisPassword": "mot de passe Redis",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "L'identifiant ne peut pas être vide",
+  "errors.addConnectionCancelled": "L'utilisateur a annulé la saisie de l'identifiant ; connexion non ajoutée",
+  "errors.addConnectionInputTimeout": "Délai dépassé en attendant l'identifiant ; connexion non ajoutée",
+  "errors.addConnectionSecretEmpty": "L'identifiant ne peut pas être vide ; connexion non enregistrée",
+  "errors.addConnectionPromptUnavailable": "Impossible d'ouvrir la saisie de l'identifiant ; ajoutez la connexion manuellement dans le panneau",
+  "errors.addConnectionTestFailed": "Le test de connexion a échoué ; connexion non enregistrée : {{detail}}",
+  "form.testRequired": "Testez la connexion et réussissez le test avant d'enregistrer"
 }

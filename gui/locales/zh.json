@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "没有可导出的审计记录。",
   "errors.auditExportUnavailable": "当前环境不支持导出文件。",
   "errors.auditExportFailed": "导出审计记录失败：{{detail}}",
-  "toast.auditExported": "审计记录已导出：{{path}}"
+  "toast.auditExported": "审计记录已导出：{{path}}",
+  "common.ok": "确定",
+  "secretPrompt.title": "输入凭据",
+  "secretPrompt.body": "连接「{{name}}」（{{kind}}）{{target}}\n请输入{{label}}：",
+  "secretPrompt.bodyAllowEmpty": "连接「{{name}}」（{{kind}}）{{target}}\n请输入{{label}}（留空表示无密码）：",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "确认",
+  "secretPrompt.labelSshPassword": "SSH 密码",
+  "secretPrompt.labelDbPassword": "数据库密码",
+  "secretPrompt.labelRedisPassword": "Redis 密码",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "凭据不能为空",
+  "errors.addConnectionCancelled": "用户取消了凭据输入，未添加连接",
+  "errors.addConnectionInputTimeout": "等待用户输入凭据超时，未添加连接",
+  "errors.addConnectionSecretEmpty": "凭据不能为空，未保存连接",
+  "errors.addConnectionPromptUnavailable": "无法打开凭据输入弹窗，请在面板中手动添加连接",
+  "errors.addConnectionTestFailed": "连接测试未通过，未保存连接：{{detail}}",
+  "form.testRequired": "请先测试连接并通过后再保存"
 }

@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "No hay entradas de auditoría para exportar.",
   "errors.auditExportUnavailable": "La exportación de archivos no está disponible en este entorno.",
   "errors.auditExportFailed": "Error al exportar el registro de auditoría: {{detail}}",
-  "toast.auditExported": "Registro de auditoría exportado: {{path}}"
+  "toast.auditExported": "Registro de auditoría exportado: {{path}}",
+  "common.ok": "Aceptar",
+  "secretPrompt.title": "Introducir credencial",
+  "secretPrompt.body": "Conexión \"{{name}}\" ({{kind}}) {{target}}\nIntroduce {{label}}:",
+  "secretPrompt.bodyAllowEmpty": "Conexión \"{{name}}\" ({{kind}}) {{target}}\nIntroduce {{label}} (déjalo vacío si no hay contraseña):",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "Confirmar",
+  "secretPrompt.labelSshPassword": "contraseña SSH",
+  "secretPrompt.labelDbPassword": "contraseña de la base de datos",
+  "secretPrompt.labelRedisPassword": "contraseña de Redis",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "La credencial no puede estar vacía",
+  "errors.addConnectionCancelled": "El usuario canceló la introducción de la credencial; conexión no añadida",
+  "errors.addConnectionInputTimeout": "Se agotó el tiempo de espera para introducir la credencial; conexión no añadida",
+  "errors.addConnectionSecretEmpty": "La credencial no puede estar vacía; conexión no guardada",
+  "errors.addConnectionPromptUnavailable": "No se pudo abrir el cuadro de credencial; añade la conexión manualmente en el panel",
+  "errors.addConnectionTestFailed": "La prueba de conexión falló; conexión no guardada: {{detail}}",
+  "form.testRequired": "Prueba la conexión y supera la prueba antes de guardar"
 }

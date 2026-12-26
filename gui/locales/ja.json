@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "エクスポートする監査項目がありません。",
   "errors.auditExportUnavailable": "この環境ではファイルをエクスポートできません。",
   "errors.auditExportFailed": "監査ログのエクスポートに失敗しました：{{detail}}",
-  "toast.auditExported": "監査ログをエクスポートしました：{{path}}"
+  "toast.auditExported": "監査ログをエクスポートしました：{{path}}",
+  "common.ok": "OK",
+  "secretPrompt.title": "認証情報を入力",
+  "secretPrompt.body": "接続「{{name}}」（{{kind}}）{{target}}\n{{label}}を入力してください：",
+  "secretPrompt.bodyAllowEmpty": "接続「{{name}}」（{{kind}}）{{target}}\n{{label}}を入力してください（空欄の場合はパスワードなし）：",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "確認",
+  "secretPrompt.labelSshPassword": "SSH パスワード",
+  "secretPrompt.labelDbPassword": "データベースのパスワード",
+  "secretPrompt.labelRedisPassword": "Redis パスワード",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "認証情報は空にできません",
+  "errors.addConnectionCancelled": "ユーザーが認証情報の入力をキャンセルしたため、接続は追加されませんでした",
+  "errors.addConnectionInputTimeout": "認証情報の入力待ちがタイムアウトしたため、接続は追加されませんでした",
+  "errors.addConnectionSecretEmpty": "認証情報が空のため、接続は保存されませんでした",
+  "errors.addConnectionPromptUnavailable": "認証情報の入力ダイアログを開けませんでした。パネルから手動で接続を追加してください",
+  "errors.addConnectionTestFailed": "接続テストに失敗したため、接続は保存されませんでした：{{detail}}",
+  "form.testRequired": "接続テストに合格してから保存してください"
 }

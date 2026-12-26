@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "There are no audit entries to export.",
   "errors.auditExportUnavailable": "Exporting files is not available in this environment.",
   "errors.auditExportFailed": "Failed to export the audit log: {{detail}}",
-  "toast.auditExported": "Audit log exported: {{path}}"
+  "toast.auditExported": "Audit log exported: {{path}}",
+  "common.ok": "OK",
+  "secretPrompt.title": "Enter credential",
+  "secretPrompt.body": "Connection \"{{name}}\" ({{kind}}) {{target}}\nEnter {{label}}:",
+  "secretPrompt.bodyAllowEmpty": "Connection \"{{name}}\" ({{kind}}) {{target}}\nEnter {{label}} (leave blank if there is no password):",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "Confirm",
+  "secretPrompt.labelSshPassword": "SSH password",
+  "secretPrompt.labelDbPassword": "database password",
+  "secretPrompt.labelRedisPassword": "Redis password",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "Credential cannot be empty",
+  "errors.addConnectionCancelled": "User cancelled credential input; connection not added",
+  "errors.addConnectionInputTimeout": "Timed out waiting for credential input; connection not added",
+  "errors.addConnectionSecretEmpty": "Credential cannot be empty; connection not saved",
+  "errors.addConnectionPromptUnavailable": "Could not open the credential prompt; add the connection manually in the panel",
+  "errors.addConnectionTestFailed": "Connection test failed; connection not saved: {{detail}}",
+  "form.testRequired": "Test the connection and pass before saving"
 }

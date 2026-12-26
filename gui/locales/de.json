@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "Es gibt keine Audit-Einträge zum Exportieren.",
   "errors.auditExportUnavailable": "Das Exportieren von Dateien ist in dieser Umgebung nicht verfügbar.",
   "errors.auditExportFailed": "Export des Audit-Protokolls fehlgeschlagen: {{detail}}",
-  "toast.auditExported": "Audit-Protokoll exportiert: {{path}}"
+  "toast.auditExported": "Audit-Protokoll exportiert: {{path}}",
+  "common.ok": "OK",
+  "secretPrompt.title": "Zugangsdaten eingeben",
+  "secretPrompt.body": "Verbindung \"{{name}}\" ({{kind}}) {{target}}\n{{label}} eingeben:",
+  "secretPrompt.bodyAllowEmpty": "Verbindung \"{{name}}\" ({{kind}}) {{target}}\n{{label}} eingeben (leer lassen, wenn kein Passwort vorhanden ist):",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "Bestätigen",
+  "secretPrompt.labelSshPassword": "SSH-Passwort",
+  "secretPrompt.labelDbPassword": "Datenbank-Passwort",
+  "secretPrompt.labelRedisPassword": "Redis-Passwort",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "Zugangsdaten dürfen nicht leer sein",
+  "errors.addConnectionCancelled": "Benutzer hat die Eingabe der Zugangsdaten abgebrochen; Verbindung nicht hinzugefügt",
+  "errors.addConnectionInputTimeout": "Zeitüberschreitung beim Warten auf Zugangsdaten; Verbindung nicht hinzugefügt",
+  "errors.addConnectionSecretEmpty": "Zugangsdaten dürfen nicht leer sein; Verbindung nicht gespeichert",
+  "errors.addConnectionPromptUnavailable": "Eingabedialog für Zugangsdaten konnte nicht geöffnet werden; bitte die Verbindung im Panel manuell hinzufügen",
+  "errors.addConnectionTestFailed": "Verbindungstest fehlgeschlagen; Verbindung nicht gespeichert: {{detail}}",
+  "form.testRequired": "Bitte zuerst den Verbindungstest bestehen, bevor gespeichert wird"
 }

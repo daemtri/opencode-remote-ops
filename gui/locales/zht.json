@@ -331,5 +331,22 @@
   "errors.auditExportEmpty": "沒有可匯出的稽核記錄。",
   "errors.auditExportUnavailable": "目前環境不支援匯出檔案。",
   "errors.auditExportFailed": "匯出稽核記錄失敗：{{detail}}",
-  "toast.auditExported": "稽核記錄已匯出：{{path}}"
+  "toast.auditExported": "稽核記錄已匯出：{{path}}",
+  "common.ok": "確定",
+  "secretPrompt.title": "輸入憑證",
+  "secretPrompt.body": "連線「{{name}}」（{{kind}}）{{target}}\n請輸入{{label}}：",
+  "secretPrompt.bodyAllowEmpty": "連線「{{name}}」（{{kind}}）{{target}}\n請輸入{{label}}（留空表示無密碼）：",
+  "secretPrompt.placeholder": "••••••••",
+  "secretPrompt.confirm": "確認",
+  "secretPrompt.labelSshPassword": "SSH 密碼",
+  "secretPrompt.labelDbPassword": "資料庫密碼",
+  "secretPrompt.labelRedisPassword": "Redis 密碼",
+  "secretPrompt.labelS3Secret": "S3 Secret Access Key",
+  "secretPrompt.emptyError": "憑證不能為空",
+  "errors.addConnectionCancelled": "使用者取消了憑證輸入，未新增連線",
+  "errors.addConnectionInputTimeout": "等待使用者輸入憑證逾時，未新增連線",
+  "errors.addConnectionSecretEmpty": "憑證不能為空，未儲存連線",
+  "errors.addConnectionPromptUnavailable": "無法開啟憑證輸入彈窗，請在面板中手動新增連線",
+  "errors.addConnectionTestFailed": "連線測試未通過，未儲存連線：{{detail}}",
+  "form.testRequired": "請先測試連線並通過後再儲存"
 }
