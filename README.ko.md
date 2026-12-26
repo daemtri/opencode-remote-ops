@@ -52,7 +52,7 @@ npm에 게시됨: <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest`는 OpenCode 시작 시 업데이트를 자동 확인합니다. 특정 버전(예: `opencode-remote-ops@0.8.0`)을 고정하거나 `opencode plugin update`로 수동 업데이트할 수도 있습니다.
+`@latest`는 OpenCode 시작 시 업데이트를 자동 확인합니다. 특정 버전(예: `opencode-remote-ops@0.9.0`)을 고정하거나 `opencode plugin update`로 수동 업데이트할 수도 있습니다.
 
 `opencode.jsonc`에 직접 추가할 수도 있습니다:
 
