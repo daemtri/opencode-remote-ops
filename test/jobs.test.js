@@ -95,6 +95,21 @@ test("list_connections is claimable even when no connection is connected", () =>
   assert.deepEqual(res.requests.map((r) => r.id), [list.id]);
 });
 
+test("add_connection is a supported global action claimable without connections", () => {
+  const store = createJobStore();
+  const job = store.add({ action: "add_connection", connectionId: "", payload: { kind: "ssh" }, needsConfirm: false });
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5000;
+    const res = store.poll("win-a", [], []);
+    assert.deepEqual(res.requests.map((r) => r.id), [job.id]);
+    assert.equal(res.requests[0].action, "add_connection");
+    assert.equal(res.requests[0].connectionId, "");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("a job for an unconnected connection fails after the grace period", async () => {
   const store = createJobStore();
   const job = store.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });

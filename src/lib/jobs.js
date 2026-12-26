@@ -9,6 +9,7 @@ const ACTIONS = new Set([
   "db_schema",
   "redis_command",
   "list_connections",
+  "add_connection",
   "s3_list",
   "s3_stat",
   "s3_read",
@@ -19,7 +20,7 @@ const ACTIONS = new Set([
 
 // Actions that do not target a connection and can be claimed even when nothing
 // is connected (remote_list_connections only reports saved connection metadata).
-const GLOBAL_ACTIONS = new Set(["list_connections"]);
+const GLOBAL_ACTIONS = new Set(["list_connections", "add_connection"]);
 
 // How long a job waits for a window that has its connection open before it is
 // failed with a clear "not connected" error. Keeps the AI from hanging when the

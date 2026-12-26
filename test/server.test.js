@@ -63,13 +63,14 @@ function makeToolContext() {
   };
 }
 
-test("setup registers thirteen tools and the remoteops RPC", async () => {
+test("setup registers fourteen tools and the remoteops RPC", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
   assert.deepEqual([...tools.keys()].sort(), [
     "db_query",
     "db_schema",
     "redis_command",
+    "remote_add_connection",
     "remote_list_connections",
     "s3_delete",
     "s3_list",
@@ -276,6 +277,224 @@ test("remote_list_connections reports when no connections exist", async () => {
   await rpc.handlers.finish({ id: polled.requests[0].id, result: { connections: [] } }, {});
   const result = await pending;
   assert.match(result.content, /没有已保存的连接/);
+  await cleanup();
+});
+
+function addConnectionInput(overrides = {}) {
+  return {
+    kind: "ssh",
+    name: "prod",
+    host: "10.0.0.5",
+    port: 22,
+    username: "deploy",
+    auth: "password",
+    ...overrides,
+  };
+}
+
+test("remote_add_connection registers a schema that accepts optional secrets", async () => {
+  const { ctx, tools } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_add_connection");
+  assert.ok(tool);
+  assert.match(tool.description, /密码/);
+  assert.match(tool.description, /弹窗|输入框/);
+  assert.match(tool.description, /测试/);
+  assert.deepEqual(tool.input.required, ["kind", "name"]);
+  assert.equal(tool.input.additionalProperties, false);
+  assert.deepEqual(tool.input.properties.kind.enum, ["ssh", "mysql", "postgres", "redis", "s3"]);
+  assert.equal(Object.prototype.hasOwnProperty.call(tool.input.properties, "password"), true);
+  assert.equal(tool.input.required.includes("password"), false);
+  assert.equal(tool.input.required.includes("privateKey"), false);
+  assert.equal(tool.input.required.includes("secretAccessKey"), false);
+  await cleanup();
+});
+
+test("remote_add_connection queues an add_connection job with mapped payload and no secrets unless supplied", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_add_connection");
+  const { context, progressCalls } = makeToolContext();
+  const pending = tool.execute(addConnectionInput(), context);
+  assert.equal(rpc.events.length, 1);
+  assert.deepEqual(progressCalls[0], { status: "queued", action: "add_connection" });
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polled.requests.length, 1);
+  const req = polled.requests[0];
+  assert.equal(req.action, "add_connection");
+  assert.equal(req.connectionId, "");
+  assert.equal(req.needsConfirm, false);
+  assert.equal(req.payload.kind, "ssh");
+  assert.equal(req.payload.name, "prod");
+  assert.equal(req.payload.host, "10.0.0.5");
+  assert.equal(req.payload.port, 22);
+  assert.equal(req.payload.auth, "password");
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "sshPassword"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "password"), false);
+
+  const finished = await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: {
+        ok: true,
+        connection: {
+          id: "c-1",
+          name: "prod",
+          kind: "ssh",
+          tags: ["web"],
+          readOnly: false,
+        },
+        target: "deploy@10.0.0.5:22",
+      },
+    },
+    {}
+  );
+  assert.deepEqual(finished, { ok: true });
+  const result = await pending;
+  assert.match(result.content, /prod/);
+  assert.match(result.content, /c-1/);
+  assert.match(result.content, /deploy@10\.0\.0\.5:22/);
+  assert.match(result.content, /tags=web/);
+  assert.match(result.content, /测试/);
+  assert.equal(result.content.includes("password"), false);
+  await cleanup();
+});
+
+test("remote_add_connection maps only supplied secrets into form fields", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_add_connection");
+  const { context } = makeToolContext();
+  const finishStub = async (id) =>
+    rpc.handlers.finish({ id, result: { ok: false, error: "stop" } }, {});
+
+  const pendingSsh = tool.execute(addConnectionInput({ password: "pw-direct" }), context);
+  const polledSsh = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polledSsh.requests[0].payload.sshPassword, "pw-direct");
+  assert.equal(Object.prototype.hasOwnProperty.call(polledSsh.requests[0].payload, "password"), false);
+  await finishStub(polledSsh.requests[0].id);
+  await pendingSsh;
+
+  const pendingKey = tool.execute(
+    addConnectionInput({
+      auth: "key",
+      privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+      passphrase: "pp",
+    }),
+    context
+  );
+  const polledKey = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polledKey.requests[0].payload.sshKey, "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
+  assert.equal(polledKey.requests[0].payload.sshPassphrase, "pp");
+  assert.equal(Object.prototype.hasOwnProperty.call(polledKey.requests[0].payload, "sshPassword"), false);
+  await finishStub(polledKey.requests[0].id);
+  await pendingKey;
+
+  const pendingDb = tool.execute(
+    {
+      kind: "postgres",
+      name: "app-db",
+      dbHost: "db.local",
+      dbPort: 5432,
+      dbName: "app",
+      dbUser: "app",
+      password: "dbpw",
+      sshTunnel: "c-ssh",
+    },
+    context
+  );
+  const polledDb = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polledDb.requests[0].payload.dbPassword, "dbpw");
+  assert.equal(polledDb.requests[0].payload.dbName, "app");
+  assert.equal(polledDb.requests[0].payload.dbUser, "app");
+  assert.equal(polledDb.requests[0].payload.sshTunnel, "c-ssh");
+  await finishStub(polledDb.requests[0].id);
+  await pendingDb;
+
+  const pendingS3 = tool.execute(
+    {
+      kind: "s3",
+      name: "bucket",
+      s3Bucket: "my-bucket",
+      s3AccessKeyId: "AKIA",
+      secretAccessKey: "s3-secret",
+      sessionToken: "tok",
+      s3Region: "us-east-1",
+      s3VirtualHostedStyle: true,
+    },
+    context
+  );
+  const polledS3 = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polledS3.requests[0].payload.s3SecretAccessKey, "s3-secret");
+  assert.equal(polledS3.requests[0].payload.s3SessionToken, "tok");
+  assert.equal(polledS3.requests[0].payload.s3VirtualHostedStyle, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(polledS3.requests[0].payload, "secretAccessKey"), false);
+  await finishStub(polledS3.requests[0].id);
+  await pendingS3;
+  await cleanup();
+});
+
+test("remote_add_connection rejects invalid input without queueing", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_add_connection");
+  const { context } = makeToolContext();
+  const bad = [
+    { kind: "oracle", name: "x", host: "h", username: "u" },
+    { kind: "ssh", name: "", host: "10.0.0.5", username: "deploy" },
+    { kind: "ssh", name: "prod", host: "", username: "deploy" },
+    { kind: "ssh", name: "prod", host: "10.0.0.5", port: 70000, username: "deploy" },
+    { kind: "ssh", name: "prod", host: "10.0.0.5", username: "deploy", approvalScope: "bogus" },
+    { kind: "mysql", name: "app", dbHost: "", dbName: "app", dbUser: "root" },
+    { kind: "ssh", name: "prod", host: "10.0.0.5", username: "deploy", password: 123 },
+    { kind: "ssh", name: "prod", host: "10.0.0.5", username: "deploy", password: "x".repeat(65537) },
+    { kind: "redis", name: "cache", dbHost: "redis.local", dbName: "70000" },
+    { kind: "s3", name: "assets", s3Bucket: "", s3AccessKeyId: "AKIA" },
+  ];
+  for (const input of bad) {
+    const res = await tool.execute(input, context);
+    assert.match(res.content, /^error:/, JSON.stringify(input).slice(0, 80));
+  }
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.deepEqual(polled.requests, []);
+  await cleanup();
+});
+
+test("remote_add_connection formats failure, cancellation and timeout results", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_add_connection");
+  const { context } = makeToolContext();
+
+  const p1 = tool.execute(addConnectionInput(), context);
+  const req1 = (await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {})).requests[0];
+  await rpc.handlers.finish({ id: req1.id, result: { ok: false, error: "连接测试未通过：auth failed" } }, {});
+  assert.match((await p1).content, /^error: 连接测试未通过/);
+
+  const p2 = tool.execute(addConnectionInput(), context);
+  const req2 = (await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {})).requests[0];
+  await rpc.handlers.finish({ id: req2.id, result: { ok: false, cancelled: true } }, {});
+  assert.match((await p2).content, /cancelled/);
+
+  const p3 = tool.execute(addConnectionInput(), context);
+  const req3 = (await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {})).requests[0];
+  await rpc.handlers.finish({ id: req3.id, result: { ok: false, timedOut: true } }, {});
+  assert.match((await p3).content, /timed out/);
+
+  const p4 = tool.execute(addConnectionInput(), context);
+  const req4 = (await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {})).requests[0];
+  await rpc.handlers.finish({ id: req4.id, result: {} }, {});
+  assert.match((await p4).content, /无效结果/);
+  await cleanup();
+});
+
+test("remote_add_connection times out and cancels the queued job", async () => {
+  const { ctx, tools } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx, { addConnectionTimeoutMs: 20, toolTimeoutMarginMs: 5 });
+  const tool = tools.get("remote_add_connection");
+  const { context } = makeToolContext();
+  const result = await tool.execute(addConnectionInput(), context);
+  assert.match(result.content, /timed out/);
   await cleanup();
 });
 
