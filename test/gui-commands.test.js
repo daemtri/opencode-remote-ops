@@ -875,6 +875,8 @@ test("approvalScopeKey builds connection-tool-mode keys and rejects invalid inpu
   assert.equal(approvalScopeKey("c\n1", "ssh_exec", true), "");
   assert.equal(approvalScopeKey("c".repeat(129), "ssh_exec", true), "");
   assert.equal(approvalScopeKey("c1", "t".repeat(65), true), "");
+  assert.equal(approvalScopeKey(5, "ssh_exec", true), "");
+  assert.equal(approvalScopeKey("c1", 5, true), "");
 });
 
 test("normalizeRememberedApprovals validates, dedupes, and caps entries", () => {
@@ -886,6 +888,8 @@ test("normalizeRememberedApprovals validates, dedupes, and caps entries", () => 
     { connectionId: "c1", tool: "db_query", write: false, createdAt: -1 },
     { connectionId: "c1", tool: "s3_delete" },
     { connectionId: "bad|id", tool: "ssh_exec", write: true },
+    { connectionId: 5, tool: "ssh_exec", write: true },
+    { connectionId: "c1", tool: 5, write: true },
     null,
   ]);
   assert.deepEqual(out, [

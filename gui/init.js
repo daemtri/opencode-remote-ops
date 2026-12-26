@@ -2204,7 +2204,18 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildRememberedApprovalsSection(view, snap) {
     const raw = snap && Array.isArray(snap.rememberedApprovals) ? snap.rememberedApprovals : [];
-    const entries = raw.filter((entry) => entry && typeof entry === "object");
+    const entries = raw.filter(
+      (entry) =>
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.key === "string" &&
+        entry.key &&
+        typeof entry.connectionId === "string" &&
+        entry.connectionId &&
+        typeof entry.tool === "string" &&
+        entry.tool &&
+        typeof entry.write === "boolean"
+    );
     const children = [
       ui.text(t("settings.rememberedTitle"), {
         key: "settings-remembered-title",
@@ -3330,48 +3341,59 @@ module.exports = plugin.defineWindow((ctx) => {
         ]
       ),
       ui.box({ key: "write-confirm-footer-divider", w: "full", h: 1, opacity: 0.6, fill: "border-weak" }),
-      ui.row(
-        { key: "write-confirm-actions", w: "full", px: 18, py: 12, gap: 8, align: "center" },
+      ui.col(
+        { key: "write-confirm-footer", w: "full", px: 18, py: 12, gap: 8 },
         [
-          ui.button({
-            key: "write-confirm-copy",
-            text: t("common.copyCommand"),
-            icon: "copy",
-            variant: "outline",
-            size: "small",
-            onPress: view.Handler(() => {
-              const cur = writeConfirm;
-              if (cur) copyText(cur.command || cur.summary || "");
-            }),
+          ui.text(t("confirm.alwaysHint"), {
+            key: "write-confirm-always-hint",
+            size: 10,
+            color: "text-weaker",
+            wrap: true,
           }),
-          ui.spacer({ key: "write-confirm-spacer" }),
-          ui.button({
-            key: "write-confirm-deny",
-            text: t("confirm.deny"),
-            variant: "ghost",
-            size: "small",
-            onPress: view.Handler(() => {
-              settleWriteConfirm("reject");
-            }),
-          }),
-          ui.button({
-            key: "write-confirm-always",
-            text: t("confirm.always"),
-            variant: "outline",
-            size: "small",
-            onPress: view.Handler(() => {
-              settleWriteConfirm("always");
-            }),
-          }),
-          ui.button({
-            key: "write-confirm-run",
-            text: t("confirm.run"),
-            variant: danger ? "danger" : "outline",
-            size: "small",
-            onPress: view.Handler(() => {
-              settleWriteConfirm("once");
-            }),
-          }),
+          ui.row(
+            { key: "write-confirm-actions", w: "full", gap: 8, align: "center" },
+            [
+              ui.button({
+                key: "write-confirm-copy",
+                text: t("common.copyCommand"),
+                icon: "copy",
+                variant: "outline",
+                size: "small",
+                onPress: view.Handler(() => {
+                  const cur = writeConfirm;
+                  if (cur) copyText(cur.command || cur.summary || "");
+                }),
+              }),
+              ui.spacer({ key: "write-confirm-spacer" }),
+              ui.button({
+                key: "write-confirm-deny",
+                text: t("confirm.deny"),
+                variant: "ghost",
+                size: "small",
+                onPress: view.Handler(() => {
+                  settleWriteConfirm("reject");
+                }),
+              }),
+              ui.button({
+                key: "write-confirm-always",
+                text: t("confirm.always"),
+                variant: "outline",
+                size: "small",
+                onPress: view.Handler(() => {
+                  settleWriteConfirm("always");
+                }),
+              }),
+              ui.button({
+                key: "write-confirm-run",
+                text: t("confirm.run"),
+                variant: danger ? "danger" : "outline",
+                size: "small",
+                onPress: view.Handler(() => {
+                  settleWriteConfirm("once");
+                }),
+              }),
+            ]
+          ),
         ]
       ),
     ]);

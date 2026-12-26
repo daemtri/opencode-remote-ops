@@ -138,6 +138,7 @@
   "confirm.run": "Ausführen",
   "confirm.deny": "Ablehnen",
   "confirm.always": "Immer erlauben",
+  "confirm.alwaysHint": "„Immer erlauben“ merkt sich alle Vorgänge dieser Verbindung, dieses Tools und dieser Lese-/Schreibart.",
   "confirm.reasonRemembered": "Gemerkte Genehmigung",
   "confirm.reasonTitle": "Grund für manuelle Bestätigung",
   "confirm.reasonHighRisk": "Die automatische Genehmigung hat diesen Vorgang als risikoreich eingestuft; eine manuelle Bestätigung ist erforderlich.",

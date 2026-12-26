@@ -130,13 +130,12 @@ const MAX_APPROVAL_SCOPE_TOOL_CHARS = 64;
 const MAX_REMEMBERED_APPROVALS = 200;
 
 function approvalScopeKey(connectionId, tool, write) {
+  if (typeof connectionId !== "string" || typeof tool !== "string") return "";
   if (typeof write !== "boolean") return "";
-  const rawConnection = String(connectionId ?? "");
-  const rawTool = String(tool ?? "");
-  if (/[|\x00-\x1f\x7f]/.test(rawConnection)) return "";
-  if (/[|\x00-\x1f\x7f]/.test(rawTool)) return "";
-  const connection = rawConnection.trim();
-  const toolName = rawTool.trim();
+  if (/[|\x00-\x1f\x7f]/.test(connectionId)) return "";
+  if (/[|\x00-\x1f\x7f]/.test(tool)) return "";
+  const connection = connectionId.trim();
+  const toolName = tool.trim();
   if (!connection || connection.length > MAX_APPROVAL_SCOPE_CONNECTION_CHARS) return "";
   if (!toolName || toolName.length > MAX_APPROVAL_SCOPE_TOOL_CHARS) return "";
   return `${connection}|${toolName}|${write ? "write" : "read"}`;

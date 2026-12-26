@@ -4849,8 +4849,11 @@ module.exports = plugin.defineApp((ctx) => {
           }
         }
       } else if (kind === "clearRememberedApprovals") {
-        approvalsStore.Set([]);
-        bump(true);
+        const raw = approvalsStore.Get();
+        if (!Array.isArray(raw) || raw.length > 0) {
+          approvalsStore.Set([]);
+          bump(true);
+        }
       } else if (kind === "provideSecret") handleProvideSecret(p);
       else if (kind === "cancelAddConnection") handleCancelAddConnection(p);
       else if (kind === "reportLocale") {

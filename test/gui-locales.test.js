@@ -22,11 +22,29 @@ test("always-allow confirm labels are present in every locale catalog", () => {
       catalog["confirm.reasonRemembered"].length > 0,
       `${locale}:confirm.reasonRemembered is empty`
     );
+    assert.equal(
+      typeof catalog["confirm.alwaysHint"],
+      "string",
+      `${locale}:confirm.alwaysHint`
+    );
+    assert.ok(
+      catalog["confirm.alwaysHint"].length > 0,
+      `${locale}:confirm.alwaysHint is empty`
+    );
   }
   assert.equal(catalogs.zh["confirm.always"], "始终允许");
   assert.equal(catalogs.en["confirm.always"], "Always allow");
+  assert.equal(
+    catalogs.zh["confirm.alwaysHint"],
+    "「始终允许」会记住此连接、工具与读/写类型的全部后续操作。"
+  );
+  assert.equal(
+    catalogs.en["confirm.alwaysHint"],
+    "\"Always allow\" remembers every operation of this connection, tool, and read/write mode."
+  );
   assert.equal(catalogs.zh["confirm.reasonRemembered"], "已记住的授权");
   assert.equal(catalogs.en["confirm.reasonRemembered"], "Remembered approval");
+  assert.equal(catalogs.ko["confirm.reasonRemembered"], "기억된 승인");
 });
 
 test("remembered approval settings labels are present in every locale catalog", () => {

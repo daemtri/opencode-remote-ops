@@ -972,11 +972,15 @@ test("settings page and dialog list remembered approvals with revoke and clear a
       );
     }
 
-    // missing entry names fall back to the current connection name, then the id
+    // missing entry names fall back to the current connection name, then the id,
+    // and malformed snapshot entries are ignored defensively
     host.setSnapshot(
       makeSnapshot(host, {
         connections: [sshConnection],
         rememberedApprovals: [
+          null,
+          "x",
+          { connectionId: 5, tool: "ssh_exec", write: true },
           {
             key: "c1|ssh_exec|read",
             connectionId: "c1",
@@ -990,6 +994,8 @@ test("settings page and dialog list remembered approvals with revoke and clear a
     );
     const fallbackTree = host.settingsPage.render(view, {});
     assert.ok(findByText(fallbackTree, "prod-web · ssh_exec · 读操作"));
+    assert.ok(findByKey(fallbackTree, "remembered-row-0"));
+    assert.equal(findByKey(fallbackTree, "remembered-row-1"), null);
   } finally {
     cleanupWindow(host);
   }
@@ -1904,6 +1910,12 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
     assert.equal(alwaysButton.props.text, "始终允许");
     assert.equal(alwaysButton.props.variant, "outline");
     assert.equal(alwaysButton.props.size, "small");
+    const alwaysHint = findByKey(dialogTree, "write-confirm-always-hint");
+    assert.ok(alwaysHint);
+    assert.equal(
+      alwaysHint.content,
+      "「始终允许」会记住此连接、工具与读/写类型的全部后续操作。"
+    );
     assert.equal(findByKey(dialogTree, "write-confirm-reason"), null);
     findByKey(dialogTree, "write-confirm-copy").props.onPress({ kind: "press" });
     assert.deepEqual(host.copied, ["rm -rf /tmp/x"]);

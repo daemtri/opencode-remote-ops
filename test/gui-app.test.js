@@ -2046,6 +2046,12 @@ test("remembered approvals can be revoked, cleared, and are removed on connectio
     await waitFor(() => host.latest.rememberedApprovals.length === 0);
     assert.deepEqual(host.storeValues.approvals, []);
 
+    const emptyVersion = host.stores.approvals.Version();
+    const emptyRevision = host.latest.revision;
+    host.latest.request("clearRememberedApprovals", {});
+    assert.equal(host.stores.approvals.Version(), emptyVersion);
+    assert.equal(host.latest.revision, emptyRevision);
+
     host.stores.approvals.Set(entriesFor());
     host.latest.request("deleteConnection", { id: connA.id });
     await waitFor(() => host.latest.connections.length === 1);
@@ -2055,6 +2061,51 @@ test("remembered approvals can be revoked, cleared, and are removed on connectio
       host.storeValues.approvals.map((e) => e.key),
       [keyB]
     );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("corrupted approvals store normalizes safely and stays operable", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host, { name: "prod" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+
+    const expectEmptySnapshot = async () => {
+      const before = host.latest.revision;
+      host.latest.request("clearNotice", {});
+      await waitFor(() => host.latest.revision > before);
+      assert.deepEqual(host.latest.rememberedApprovals, []);
+    };
+
+    host.stores.approvals.Set("garbage");
+    await expectEmptySnapshot();
+    let version = host.stores.approvals.Version();
+    host.latest.request("revokeRememberedApproval", { key: "missing|ssh_exec|write" });
+    assert.equal(host.stores.approvals.Version(), version);
+    host.latest.request("clearRememberedApprovals", {});
+    assert.equal(host.stores.approvals.Version(), version + 1);
+    assert.deepEqual(host.storeValues.approvals, []);
+
+    host.stores.approvals.Set([
+      null,
+      "x",
+      { connectionId: 5, tool: "ssh_exec", write: true },
+    ]);
+    await expectEmptySnapshot();
+    version = host.stores.approvals.Version();
+    host.latest.request("revokeRememberedApproval", { key: "5|ssh_exec|write" });
+    assert.equal(host.stores.approvals.Version(), version);
+    host.latest.request("clearRememberedApprovals", {});
+    assert.equal(host.stores.approvals.Version(), version + 1);
+    assert.deepEqual(host.storeValues.approvals, []);
+
+    host.stores.approvals.Set("garbage");
+    host.latest.request("deleteConnection", { id: conn.id });
+    await waitFor(() => host.latest.connections.length === 0);
+    assert.deepEqual(host.latest.rememberedApprovals, []);
   } finally {
     cleanupHost(host);
   }

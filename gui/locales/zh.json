@@ -138,6 +138,7 @@
   "confirm.run": "执行",
   "confirm.deny": "拒绝",
   "confirm.always": "始终允许",
+  "confirm.alwaysHint": "「始终允许」会记住此连接、工具与读/写类型的全部后续操作。",
   "confirm.reasonRemembered": "已记住的授权",
   "confirm.reasonTitle": "人工确认原因",
   "confirm.reasonHighRisk": "自动审批判断该操作风险较高，需要人工确认。",

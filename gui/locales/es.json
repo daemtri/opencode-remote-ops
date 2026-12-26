@@ -138,6 +138,7 @@
   "confirm.run": "Ejecutar",
   "confirm.deny": "Denegar",
   "confirm.always": "Permitir siempre",
+  "confirm.alwaysHint": "\"Permitir siempre\" recuerda todas las operaciones de esta conexión, esta herramienta y este modo de lectura/escritura.",
   "confirm.reasonRemembered": "Aprobación recordada",
   "confirm.reasonTitle": "Motivo de la confirmación manual",
   "confirm.reasonHighRisk": "La aprobación automática marcó esta operación como de alto riesgo; se requiere confirmación manual.",

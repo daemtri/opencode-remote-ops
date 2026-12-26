@@ -138,6 +138,7 @@
   "confirm.run": "Run",
   "confirm.deny": "Deny",
   "confirm.always": "Always allow",
+  "confirm.alwaysHint": "\"Always allow\" remembers every operation of this connection, tool, and read/write mode.",
   "confirm.reasonRemembered": "Remembered approval",
   "confirm.reasonTitle": "Reason for manual confirmation",
   "confirm.reasonHighRisk": "Auto-approval flagged this operation as high risk and requires manual confirmation.",

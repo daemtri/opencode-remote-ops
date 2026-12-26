@@ -138,6 +138,7 @@
   "confirm.run": "実行",
   "confirm.deny": "拒否",
   "confirm.always": "常に許可",
+  "confirm.alwaysHint": "「常に許可」はこの接続・ツール・読み取り/書き込み種別の操作をすべて記憶します。",
   "confirm.reasonRemembered": "記憶された承認",
   "confirm.reasonTitle": "手動確認の理由",
   "confirm.reasonHighRisk": "自動承認でこの操作が高リスクと判断されたため、手動確認が必要です。",

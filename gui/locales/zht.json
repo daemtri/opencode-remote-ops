@@ -138,6 +138,7 @@
   "confirm.run": "執行",
   "confirm.deny": "拒絕",
   "confirm.always": "始終允許",
+  "confirm.alwaysHint": "「始終允許」會記住此連線、工具與讀/寫類型的全部後續操作。",
   "confirm.reasonRemembered": "已記住的授權",
   "confirm.reasonTitle": "人工確認原因",
   "confirm.reasonHighRisk": "自動審批判斷此操作風險較高，需要人工確認。",
