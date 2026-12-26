@@ -95,6 +95,12 @@ const mockUi = {
   loader(props) {
     return makeUiNode("loader", props, []);
   },
+  settingsRow(props, control) {
+    return makeUiNode("settingsRow", props, control ? [control] : []);
+  },
+  settingsList(props, rows) {
+    return makeUiNode("settingsList", props, Array.isArray(rows) ? rows : []);
+  },
   badge(props) {
     return makeUiNode("badge", props, []);
   },
@@ -144,6 +150,8 @@ function createInitHost(options = {}) {
     timers: new Set(),
     dialogs: {},
     commands: {},
+    settingsPages: [],
+    settingsPage: null,
   };
   const liveChanged = createSignal();
   const live = {
@@ -333,6 +341,10 @@ function createInitHost(options = {}) {
     AddDialog(spec) {
       host.dialogs[spec.id] = spec;
       host.dialog = spec;
+    },
+    AddSettingsPage(spec) {
+      host.settingsPages.push(spec);
+      host.settingsPage = spec;
     },
     AddCommand(spec) {
       host.commands[spec.id] = spec;
@@ -660,6 +672,107 @@ test("panel keeps the operation stream and opens connection management as a dial
     assert.equal(host.dialogOpens[host.dialogOpens.length - 1].id, "remote-ops-connections-dialog");
     assert.deepEqual(host.panelOpens, []);
     assert.deepEqual(host.panelToggles, ["remote-ops"]);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("system settings page lays out plugin settings above the connection list", async () => {
+  const host = startWindow({
+    connections: [sshConnection, dbConnection],
+    auditCount: 3,
+    settings: { saveOutputSummary: false, approvalApprover: "human", approvalScope: "writes" },
+  });
+  try {
+    assert.equal(host.settingsPages.length, 1);
+    const page = host.settingsPage;
+    assert.ok(page);
+    assert.equal(page.id, "remote-ops");
+    assert.equal(page.title, "远程操作");
+    assert.equal(page.icon, "server");
+
+    let tree = page.render(view, {});
+    assert.ok(findByKey(tree, "remote-ops-settings-page"));
+    assert.equal(findByKey(tree, "remote-ops-connections-view"), null);
+    assert.equal(findByKey(tree, "remote-ops-open-settings"), null);
+
+    // top: flat plugin settings (approval + audit), no settings dialog entry
+    const approverRow = findByKey(tree, "settings-page-approver-row");
+    assert.ok(approverRow);
+    const approverSelect = findByKey(tree, "remote-ops-approval-approver");
+    assert.equal(approverSelect.props.value, "human");
+    assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
+    assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
+    assert.equal(findByKey(tree, "remote-ops-export-audit").props.disabled, false);
+    assert.equal(findByKey(tree, "remote-ops-clear-audit").props.disabled, false);
+    approverSelect.props.onChange({ value: "auto" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
+      { kind: "updateSettings", payload: { approvalApprover: "auto" } },
+    ]);
+    findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
+    findByKey(tree, "remote-ops-export-audit").props.onPress({ kind: "press" });
+
+    // bottom: connection list with search, filters, and create/edit actions
+    assert.ok(findByKey(tree, "remote-ops-settings-page-connections"));
+    assert.ok(findByKey(tree, "settings-page-connections-title"));
+    assert.ok(findByText(tree, "显示 2 / 2 个连接"));
+    assert.ok(findByKey(tree, "conn-search"));
+    assert.ok(findByKey(tree, "conn-new"));
+    assert.ok(findByText(tree, "prod-web"));
+    assert.ok(findByText(tree, "app-db"));
+
+    // filters work inside the settings page
+    findByKey(tree, "conn-kind-mysql").props.onPress({ kind: "press" });
+    tree = page.render(view, {});
+    assert.equal(findByKey(tree, "conn-kind-mysql").props.variant, "primary");
+    assert.ok(findByText(tree, "app-db"));
+    assert.equal(findByText(tree, "prod-web"), null);
+
+    // edit opens the shared connection form; cancelling returns to the settings page
+    findByKey(tree, "c2-edit").props.onPress({ kind: "press" });
+    const formTree = formDialog(host).render(view, {});
+    assert.ok(findByText(formTree, "编辑连接"));
+    assert.equal(host.openDialogId, "remote-ops-connection-form-dialog");
+    findByKey(formTree, "form-cancel").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "");
+
+    // auto approver adds the flat model row and sends partial updates
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection, dbConnection],
+        auditCount: 3,
+        settings: {
+          saveOutputSummary: false,
+          approvalApprover: "auto",
+          approvalScope: "writes",
+          approvalModel: null,
+        },
+      })
+    );
+    tree = page.render(view, {});
+    const modelSelect = findByKey(tree, "remote-ops-approval-model");
+    assert.ok(modelSelect);
+    assert.ok(findByKey(tree, "settings-page-model-warning"));
+    assert.equal(findByKey(tree, "remote-ops-approval-scope").props.value, "writes");
+    findByKey(tree, "remote-ops-approval-scope").props.onChange({ value: "all" });
+    findByKey(tree, "remote-ops-approval-model").props.onChange({
+      value: JSON.stringify(["anthropic", "claude-haiku"]),
+    });
+    assert.ok(
+      host.requests.some(
+        (r) =>
+          r.kind === "updateSettings" &&
+          r.payload.approvalScope === "all"
+      )
+    );
+    assert.ok(
+      host.requests.some(
+        (r) =>
+          r.kind === "updateSettings" &&
+          r.payload.approvalModel &&
+          r.payload.approvalModel.modelId === "claude-haiku"
+      )
+    );
   } finally {
     cleanupWindow(host);
   }

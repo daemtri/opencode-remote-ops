@@ -1857,6 +1857,359 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
+  function buildSettingsPageApprovalSection(view, settings) {
+    const globalApprover = commands.normalizeApprovalApprover(
+      settings && settings.approvalApprover,
+      "human"
+    );
+    const globalScope = commands.normalizeApprovalScope(
+      settings && settings.approvalScope,
+      "writes"
+    );
+    const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
+    const rows = [
+      ui.settingsRow(
+        {
+          key: "settings-page-approver-row",
+          id: "remote-ops-approval-approver",
+          title: t("settings.approvalApproverTitle"),
+        },
+        ui.select({
+          key: "remote-ops-approval-approver",
+          value: globalApprover,
+          options: approvalApproverOptions(),
+          onChange: view.Handler((ev) => {
+            send("updateSettings", {
+              approvalApprover: commands.normalizeApprovalApprover(
+                ev && ev.value,
+                globalApprover
+              ),
+            });
+          }),
+        })
+      ),
+    ];
+    let missingModel = false;
+    if (globalApprover === "auto") {
+      const allModels = availableApprovalModels().filter(
+        (m) => m && typeof m === "object" && m.providerId && m.modelId
+      );
+      const selectedValue = approvalModel
+        ? approvalModelOptionValue(approvalModel.providerId, approvalModel.modelId)
+        : "";
+      const modelOptions = [
+        { value: "", label: t("settings.approvalModelPlaceholder") },
+      ];
+      const seenValues = new Set([""]);
+      const addModelOption = (value, label) => {
+        if (!value || seenValues.has(value)) return;
+        seenValues.add(value);
+        modelOptions.push({ value, label });
+      };
+      if (approvalModel) {
+        const selectedEntry = allModels.find(
+          (m) =>
+            m.providerId === approvalModel.providerId &&
+            m.modelId === approvalModel.modelId
+        );
+        addModelOption(
+          selectedValue,
+          selectedEntry
+            ? commands.modelDisplayLabel(selectedEntry)
+            : t("settings.approvalModelUnavailable", {
+                model: approvalModel.providerId + "/" + approvalModel.modelId,
+              })
+        );
+      }
+      for (const m of allModels) {
+        addModelOption(
+          approvalModelOptionValue(m.providerId, m.modelId),
+          commands.modelDisplayLabel(m)
+        );
+      }
+      missingModel = !approvalModel;
+      rows.push(
+        ui.settingsRow(
+          {
+            key: "settings-page-model-row",
+            id: "remote-ops-approval-model",
+            title: t("settings.approvalModelTitle"),
+            description: allModels.length === 0 && !approvalModel
+              ? t("settings.approvalModelEmpty")
+              : t("settings.approvalPrivacyHint"),
+          },
+          ui.select({
+            key: "remote-ops-approval-model",
+            value: selectedValue,
+            options: modelOptions,
+            onChange: view.Handler((ev) => {
+              const value = ev && ev.value ? String(ev.value) : "";
+              if (!value) {
+                send("updateSettings", { approvalModel: null });
+                return;
+              }
+              const parsed = parseApprovalModelOption(value);
+              if (parsed) send("updateSettings", { approvalModel: parsed });
+            }),
+          })
+        )
+      );
+    }
+    rows.push(
+      ui.settingsRow(
+        {
+          key: "settings-page-scope-row",
+          id: "remote-ops-approval-scope",
+          title: t("settings.approvalScopeTitle"),
+          description: t("settings.approvalModeHint"),
+        },
+        ui.select({
+          key: "remote-ops-approval-scope",
+          value: globalScope,
+          options: globalApprovalScopeOptions(),
+          onChange: view.Handler((ev) => {
+            send("updateSettings", {
+              approvalScope: commands.normalizeApprovalScope(ev && ev.value, globalScope),
+            });
+          }),
+        })
+      )
+    );
+    const children = [
+      ui.text(t("settings.approvalTitle"), {
+        key: "settings-page-approval-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.settingsList({ key: "settings-page-approval-list", w: "full" }, rows),
+    ];
+    if (missingModel) {
+      children.push(
+        ui.text(t("settings.approvalModelRequired"), {
+          key: "settings-page-model-warning",
+          size: 10,
+          color: "status-warning",
+          wrap: true,
+          role: "status",
+        })
+      );
+    }
+    return ui.col({ key: "settings-page-approval-section", w: "full", gap: 6 }, children);
+  }
+
+  function buildSettingsPage(view, snap) {
+    const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
+    const saveSummary = settings.saveOutputSummary === true;
+    const auditCount = Number(snap.auditCount) || 0;
+    const conns = Array.isArray(snap.connections) ? snap.connections : [];
+    const visible = filteredConnections(snap);
+    const noticeBanners = [];
+    if (!snap.secretsAvailable) noticeBanners.push(buildSecretsBanner(view, "settings-page-secrets-warning"));
+    if (snap.notice) noticeBanners.push(buildNoticeBanner(view, snap.notice, "settings-page-notice"));
+
+    const auditRows = [
+      ui.settingsRow(
+        {
+          key: "settings-page-summary-row",
+          id: "remote-ops-summary",
+          title: t("settings.summaryTitle"),
+          description: t("settings.summaryHint"),
+        },
+        ui.switch({
+          key: "remote-ops-summary-switch",
+          checked: saveSummary,
+          onChange: view.Handler((ev) => {
+            send("updateSettings", { saveOutputSummary: !!(ev && ev.checked) });
+          }),
+        })
+      ),
+      ui.settingsRow(
+        {
+          key: "settings-page-export-row",
+          id: "remote-ops-export-audit",
+          title: t("settings.exportTitle"),
+          description: t("settings.exportHint", { count: auditCount }),
+        },
+        ui.button({
+          key: "remote-ops-export-audit",
+          text: t("common.export"),
+          icon: "download",
+          variant: "outline",
+          size: "small",
+          disabled: !(auditCount > 0),
+          onPress: view.Handler(() => {
+            send("exportAudit", {});
+          }),
+        })
+      ),
+      ui.settingsRow(
+        {
+          key: "settings-page-clear-row",
+          id: "remote-ops-clear-audit",
+          title: t("settings.clearTitle"),
+          description: t("settings.clearHint", { count: auditCount }),
+        },
+        ui.button({
+          key: "remote-ops-clear-audit",
+          text: t("common.clear"),
+          variant: "danger",
+          size: "small",
+          disabled: !(auditCount > 0),
+          onPress: view.Handler(() => {
+            confirmClearAudit();
+          }),
+        })
+      ),
+    ];
+
+    const connBody = [];
+    if (!conns.length) {
+      connBody.push(
+        ui.col({ key: "settings-page-conn-empty", w: "full", center: true, gap: 8, py: 20, px: 12 }, [
+          ui.icon("server", { size: 22, color: "icon-weaker" }),
+          ui.text(t("manager.emptyTitle"), {
+            size: 13,
+            weight: "semibold",
+            color: "text-strong",
+          }),
+          ui.text(t("manager.emptyHint"), {
+            size: 11,
+            color: "text-weak",
+            textAlign: "center",
+            wrap: true,
+            maxW: 340,
+          }),
+          ui.button({
+            key: "conn-empty-new",
+            text: t("common.newConnection"),
+            icon: "plus",
+            variant: "primary",
+            size: "small",
+            onPress: view.Handler(() => {
+              openConnectionForm(null);
+            }),
+          }),
+        ])
+      );
+    } else {
+      connBody.push(buildConnectionsToolbar(view));
+      connBody.push(...buildConnectionsFilters(view, conns));
+      const hasFilters =
+        connFilter.kind !== "all" ||
+        connFilter.tags.size > 0 ||
+        String(ed.connSearch.Text() || "").trim().length > 0;
+      connBody.push(
+        ui.row(
+          { key: "conn-result-line", w: "full", gap: 8, align: "center" },
+          kids([
+            ui.text(
+              t("conn.filteredCount", { visible: visible.length, total: conns.length }),
+              {
+                key: "conn-result-count",
+                size: 11,
+                color: "text-weaker",
+                grow: 1,
+                minW: 0,
+                truncate: true,
+              }
+            ),
+            hasFilters
+              ? ui.button({
+                  key: "conn-clear-filters",
+                  text: t("common.clearFilters"),
+                  variant: "ghost",
+                  size: "small",
+                  onPress: view.Handler(() => {
+                    resetConnectionFilters();
+                  }),
+                })
+              : null,
+          ])
+        )
+      );
+      if (!visible.length) {
+        connBody.push(
+          ui.col({ key: "conn-empty-filter", w: "full", center: true, gap: 6, py: 18, px: 12 }, [
+            ui.icon("server", { size: 20, color: "icon-weaker" }),
+            ui.text(t("conn.noMatchesTitle"), {
+              size: 12,
+              weight: "semibold",
+              color: "text-strong",
+            }),
+            ui.text(t("conn.noMatchesHint"), {
+              size: 11,
+              color: "text-weak",
+              textAlign: "center",
+              wrap: true,
+              maxW: 300,
+            }),
+            ui.button({
+              key: "conn-reset-filters",
+              text: t("common.clearFilters"),
+              variant: "outline",
+              size: "small",
+              onPress: view.Handler(() => {
+                resetConnectionFilters();
+              }),
+            }),
+          ])
+        );
+      } else {
+        const rows = ui.each(
+          visible,
+          "id",
+          (c) =>
+            [
+              live.Generation(),
+              c.id,
+              c.name,
+              c.readOnly ? "1" : "0",
+              c.target,
+              ...(Array.isArray(c.tags) ? c.tags : []),
+            ].join("|"),
+          (c) =>
+            ui.col(
+              {
+                key: c.id + "-card",
+                w: "full",
+                radius: 8,
+                border: "border-weak",
+                fill: "surface-1",
+                clip: true,
+              },
+              [buildConnectionRow(view, c)]
+            )
+        );
+        connBody.push(
+          ui.col({ key: "conn-list", w: "full", gap: 6 }, rows)
+        );
+      }
+    }
+
+    return ui.col(
+      { key: "remote-ops-settings-page", w: "full", gap: 16, pb: 24 },
+      kids([
+        ...(noticeBanners.length
+          ? [ui.col({ key: "settings-page-banners", w: "full", gap: 6 }, noticeBanners)]
+          : []),
+        buildSettingsPageApprovalSection(view, settings),
+        ui.col({ key: "settings-page-audit-section", w: "full", gap: 6 }, [
+          ui.settingsList({ key: "settings-page-audit-list", w: "full" }, auditRows),
+        ]),
+        ui.col({ key: "remote-ops-settings-page-connections", w: "full", gap: 8 }, [
+          ui.text(t("panel.connections"), {
+            key: "settings-page-connections-title",
+            size: 12,
+            weight: "semibold",
+            color: "text-strong",
+          }),
+          ...connBody,
+        ]),
+      ])
+    );
+  }
+
   function availableApprovalModels() {
     try {
       if (Models && typeof Models.List === "function") {
@@ -3063,6 +3416,44 @@ module.exports = plugin.defineWindow((ctx) => {
     },
     onFocus: () => {
       rev.Fire();
+    },
+  });
+
+  ctx.AddSettingsPage({
+    id: "remote-ops",
+    title: t("panel.title"),
+    description: t("panel.description"),
+    icon: "server",
+    render: (view) => {
+      const editorVersion = editorList.map((editor) => editor.Version()).join(",");
+      const version = [
+        localeId(),
+        live.State(),
+        live.Generation(),
+        rev.Version(),
+        editorVersion,
+        connFilter.kind,
+        Array.from(connFilter.tags).sort().join(","),
+      ].join("|");
+      return view.Memo("remote-ops-settings-page", version, () => {
+        const snap = apiNow();
+        if (!snap) {
+          return ui.col(
+            {
+              key: "remote-ops-settings-page-waiting",
+              w: "full",
+              center: true,
+              gap: 8,
+              pad: 24,
+            },
+            [
+              ui.loader({ size: 16 }),
+              ui.text(t("panel.waiting"), { size: 12, color: "text-weak" }),
+            ]
+          );
+        }
+        return buildSettingsPage(view, snap);
+      });
     },
   });
 
