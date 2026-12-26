@@ -519,6 +519,103 @@ test("validateConnectionInput validates new connections and blank secrets on edi
   assert.ok(noDbPassword.errors.some((e) => /密码/.test(e)));
 });
 
+test("validateConnectionInput can skip secret requirements for add-connection prechecks", () => {
+  const precheck = { requireSecrets: false };
+  const sshKey = validateConnectionInput(
+    { name: "prod", kind: "ssh", host: "10.0.0.5", port: 22, username: "deploy", auth: "key", sshKey: "" },
+    null,
+    precheck
+  );
+  assert.equal(sshKey.ok, true, sshKey.errors.join("; "));
+
+  const sshPassword = validateConnectionInput(
+    {
+      name: "prod",
+      kind: "ssh",
+      host: "10.0.0.5",
+      port: 22,
+      username: "deploy",
+      auth: "password",
+      sshPassword: "",
+    },
+    null,
+    precheck
+  );
+  assert.equal(sshPassword.ok, true, sshPassword.errors.join("; "));
+
+  const db = validateConnectionInput(
+    {
+      name: "app",
+      kind: "postgres",
+      dbHost: "db.local",
+      dbPort: "5432",
+      dbName: "app",
+      dbUser: "root",
+      dbPassword: "",
+    },
+    null,
+    precheck
+  );
+  assert.equal(db.ok, true, db.errors.join("; "));
+
+  const s3 = validateConnectionInput(
+    {
+      name: "assets",
+      kind: "s3",
+      s3Bucket: "bucket",
+      s3AccessKeyId: "AKIA",
+      s3SecretAccessKey: "",
+      s3Region: "us-east-1",
+    },
+    null,
+    precheck
+  );
+  assert.equal(s3.ok, true, s3.errors.join("; "));
+
+  const invalidKey = validateConnectionInput(
+    {
+      name: "prod",
+      kind: "ssh",
+      host: "10.0.0.5",
+      port: 22,
+      username: "deploy",
+      auth: "key",
+      sshKey: "not a pem key",
+    },
+    null,
+    precheck
+  );
+  assert.equal(invalidKey.ok, false);
+  assert.ok(invalidKey.errors.some((e) => /私钥/.test(e)));
+
+  const badHost = validateConnectionInput(
+    {
+      name: "app",
+      kind: "mysql",
+      dbHost: "",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "root",
+      dbPassword: "",
+    },
+    null,
+    precheck
+  );
+  assert.equal(badHost.ok, false);
+
+  const defaultRequired = validateConnectionInput({
+    name: "prod",
+    kind: "ssh",
+    host: "10.0.0.5",
+    port: 22,
+    username: "deploy",
+    auth: "key",
+    sshKey: "",
+  });
+  assert.equal(defaultRequired.ok, false);
+  assert.ok(defaultRequired.errors.some((e) => /私钥/.test(e)));
+});
+
 test("sanitizeConnection ignores legacy driver fields", () => {
   for (const driver of ["auto", "builtin", "cli", "weird", undefined]) {
     const safe = sanitizeConnection({ id: "c", kind: "mysql", driver });

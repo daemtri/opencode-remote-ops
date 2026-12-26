@@ -532,8 +532,9 @@ function connectionTarget(conn) {
   return `${user}@${host}:${port}/${dbName}`;
 }
 
-function validateConnectionInput(input, existing = null) {
+function validateConnectionInput(input, existing = null, options = {}) {
   const form = input || {};
+  const requireSecrets = !(options && options.requireSecrets === false);
   const errors = [];
   const nameError = validateName(form.name);
   if (nameError) errors.push(nameError);
@@ -632,16 +633,18 @@ function validateConnectionInput(input, existing = null) {
       const providedKey = String(form.sshKey ?? "").trim();
       const hasStoredKey =
         !!prev && prev.kind === "ssh" && prev.auth === "key" && Number(prev.sshKeyChunks) > 0;
-      if (!providedKey && !hasStoredKey) {
-        errors.push(msg("validation.key.required", "私钥内容必填"));
-      } else if (providedKey && !/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(providedKey)) {
+      if (!providedKey) {
+        if (requireSecrets && !hasStoredKey) {
+          errors.push(msg("validation.key.required", "私钥内容必填"));
+        }
+      } else if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(providedKey)) {
         errors.push(
           msg("validation.key.invalid", "私钥格式无效：需要 PEM 私钥内容")
         );
       }
     } else {
       const hasStoredPassword = !!prev && prev.kind === "ssh" && prev.auth === "password";
-      if (!hasStoredPassword && !String(form.sshPassword ?? "")) {
+      if (requireSecrets && !hasStoredPassword && !String(form.sshPassword ?? "")) {
         errors.push(msg("validation.sshPassword.required", "SSH 密码必填"));
       }
     }
@@ -660,7 +663,7 @@ function validateConnectionInput(input, existing = null) {
 
     const secret = String(form.s3SecretAccessKey ?? "");
     const hasStoredSecret = !!prev && prev.kind === "s3";
-    if (!hasStoredSecret && !secret.trim()) {
+    if (requireSecrets && !hasStoredSecret && !secret.trim()) {
       errors.push(msg("validation.secret.required", "Secret Access Key 必填"));
     }
 
@@ -707,7 +710,7 @@ function validateConnectionInput(input, existing = null) {
       if (dbUserError) errors.push(dbUserError);
 
       const hasStoredPassword = !!prev && prev.kind === kind;
-      if (!hasStoredPassword && !String(form.dbPassword ?? "")) {
+      if (requireSecrets && !hasStoredPassword && !String(form.dbPassword ?? "")) {
         errors.push(
           msg("validation.dbPassword.required", "数据库密码必填")
         );
