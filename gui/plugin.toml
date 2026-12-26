@@ -19,3 +19,7 @@ scope = "global"
 [[stores]]
 name = "settings"
 scope = "global"
+
+[[stores]]
+name = "approvals"
+scope = "global"

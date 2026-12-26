@@ -53,5 +53,5 @@ test("plugin.toml requests only known capabilities and declares its stores", () 
   const stores = [...toml.matchAll(/\[\[stores\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nscope\s*=\s*"([^"]+)"/g)].map(
     (m) => `${m[1]}:${m[2]}`
   );
-  assert.deepEqual(stores, ["connections:global", "audit:global", "settings:global"]);
+  assert.deepEqual(stores, ["connections:global", "audit:global", "settings:global", "approvals:global"]);
 });

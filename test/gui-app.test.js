@@ -1611,7 +1611,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.agent, "build");
     assert.equal(permissionCall.action, "remote_ops");
     assert.deepEqual(permissionCall.resources, [conn.id]);
-    assert.equal(permissionCall.save, undefined);
+    assert.deepEqual(permissionCall.save, [conn.id + "|ssh_exec|write"]);
     assert.deepEqual(permissionCall.source, permissionMeta.source);
     assert.equal(permissionCall.metadata.tool, "ssh_exec");
     assert.equal(permissionCall.metadata.connectionId, conn.id);
@@ -1632,6 +1632,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(allowAudit.status, "ok");
     assert.equal(allowAudit.approvalSource, "human");
     assert.equal(allowAudit.approvalDecision, "approve");
+    assert.deepEqual(host.storeValues.approvals, []);
 
     // Deny through the host permission dialog: the operation never executes.
     host.rpc.permissionHandler = async () => ({
@@ -1706,6 +1707,292 @@ test("host permission dialog handles human approval, denial and fallback", async
     host.latest.request("confirm", { jobId: "job-legacy-confirm", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-legacy-confirm"));
     assert.equal(sshCalls, 3);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("host permission always allow remembers scope and skips matching approvals", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "ok\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.rpc.sshTransferHandler = () => ({
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const permissionMeta = {
+      sessionID: "ses_1",
+      agent: "build",
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+    };
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "always",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-always-1",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/always-1", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-1"));
+    assert.equal(host.rpc.permissionCalls.length, 1);
+    assert.deepEqual(host.rpc.permissionCalls[0].save, [conn.id + "|ssh_exec|write"]);
+    const stored = host.storeValues.approvals;
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].key, conn.id + "|ssh_exec|write");
+    assert.equal(stored[0].connectionId, conn.id);
+    assert.equal(stored[0].tool, "ssh_exec");
+    assert.equal(stored[0].write, true);
+    assert.equal(typeof stored[0].createdAt, "number");
+    assert.ok(stored[0].createdAt > 0);
+    await waitFor(() => host.latest.rememberedApprovals.length === 1);
+    assert.equal(host.latest.rememberedApprovals[0].connectionName, conn.name);
+
+    // A matching job skips the host permission dialog entirely.
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "once",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-always-2",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/always-2", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-2"));
+    assert.equal(host.rpc.permissionCalls.length, 1);
+    assert.equal(
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-always-2"),
+      false
+    );
+    const rememberedAudit = host.storeValues.audit.find((e) => e.id === "job-always-2");
+    assert.equal(rememberedAudit.status, "ok");
+    assert.equal(rememberedAudit.approvalSource, "remembered");
+    assert.equal(rememberedAudit.approvalDecision, "approve");
+
+    // Read jobs have a separate scope from write jobs.
+    host.latest.request("updateSettings", { approvalScope: "all" });
+    await waitFor(() => host.latest.settings.approvalScope === "all");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-always-read",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "ls", timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-read"));
+    assert.equal(host.rpc.permissionCalls.length, 2);
+    assert.deepEqual(host.rpc.permissionCalls[1].save, [conn.id + "|ssh_exec|read"]);
+    assert.equal(host.storeValues.approvals.length, 1);
+    assert.equal(
+      host.storeValues.approvals.some((e) => e.key === conn.id + "|ssh_exec|read"),
+      false
+    );
+
+    // Different tools are isolated from the remembered ssh_exec write grant.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-always-upload",
+        action: "ssh_upload",
+        connectionId: conn.id,
+        payload: {
+          localPath: "/tmp/upload.txt",
+          remotePath: "/srv/upload.txt",
+          timeoutSec: 10,
+        },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-upload"));
+    assert.equal(host.rpc.permissionCalls.length, 3);
+    assert.deepEqual(host.rpc.permissionCalls[2].save, [conn.id + "|ssh_upload|write"]);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("remembered approvals never bypass read-only connection write denial", async () => {
+  const host = start();
+  try {
+    let sshExecCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshExecCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.latest.request("saveConnection", sshPayload(host, { readOnly: true }));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    assert.equal(conn.readOnly, true);
+    host.stores.approvals.Set([
+      {
+        key: conn.id + "|ssh_exec|write",
+        connectionId: conn.id,
+        tool: "ssh_exec",
+        write: true,
+        createdAt: 1,
+      },
+    ]);
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "always",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-readonly-write",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/readonly", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: {
+          readOnly: false,
+          permission: { sessionID: "ses_1", agent: "build" },
+        },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-readonly-write")
+    );
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-readonly-write");
+    assert.equal(finish.input.result.denied, true);
+    assert.match(finish.input.result.error, /只读/);
+    assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.equal(sshExecCalls, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("remembered approvals short-circuit AI approval and reject malformed decisions", async () => {
+  const host = start();
+  try {
+    host.rpc.sshExecHandler = () => ({
+      stdout: "ok\n",
+      stderr: "",
+      exitCode: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    const approvalCalls = [];
+    host.rpc.approveHandler = (input) => {
+      approvalCalls.push(input);
+      return { ok: true, decision: "approve", reason: "safe" };
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", {
+      approvalApprover: "auto",
+      approvalScope: "writes",
+      approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+    });
+    await waitFor(
+      () =>
+        host.latest.settings.approvalApprover === "auto" &&
+        !!host.latest.settings.approvalModel
+    );
+    host.stores.approvals.Set([
+      {
+        key: conn.id + "|ssh_exec|write",
+        connectionId: conn.id,
+        tool: "ssh_exec",
+        write: true,
+        createdAt: 1,
+      },
+    ]);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-ai-remembered",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/remembered", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-remembered"));
+    const rememberedFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-ai-remembered"
+    );
+    assert.equal(rememberedFinish.input.result.exitCode, 0);
+    assert.equal(approvalCalls.length, 0);
+    const rememberedAudit = host.storeValues.audit.find((e) => e.id === "job-ai-remembered");
+    assert.equal(rememberedAudit.status, "ok");
+    assert.equal(rememberedAudit.approvalSource, "remembered");
+
+    // Malformed decisions from the host permission prompt never create grants.
+    host.stores.approvals.Set([]);
+    host.latest.request("updateSettings", { approvalApprover: "human" });
+    await waitFor(() => host.latest.settings.approvalApprover === "human");
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "sometimes",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-malformed-decision",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/malformed", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: {
+          readOnly: false,
+          permission: { sessionID: "ses_1", agent: "build" },
+        },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-malformed-decision")
+    );
+    assert.equal(host.storeValues.approvals.length, 0);
+    const malformedAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-malformed-decision"
+    );
+    assert.equal(malformedAudit.status, "ok");
+    assert.equal(malformedAudit.approvalSource, "human");
   } finally {
     cleanupHost(host);
   }

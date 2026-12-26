@@ -130,6 +130,7 @@ module.exports = plugin.defineApp((ctx) => {
     operationLimitPerSession: commands.DEFAULT_OPERATION_LIMIT_PER_SESSION,
     auditLimit: commands.DEFAULT_AUDIT_LIMIT,
   });
+  const approvalsStore = Store.Value("approvals", []);
   const drivers = {
     checked: false,
     sameMachine: false,
@@ -265,6 +266,38 @@ module.exports = plugin.defineApp((ctx) => {
   function readAudit() {
     const raw = auditStore.Get();
     return Array.isArray(raw) ? raw : [];
+  }
+
+  function readApprovals() {
+    return commands.normalizeRememberedApprovals(approvalsStore.Get());
+  }
+
+  function rememberApproval(job) {
+    if (!job) return false;
+    const connectionId = String(job.connectionId ?? "").trim();
+    const tool = String(job.action ?? "").trim();
+    const write = job.write === true;
+    const key = commands.approvalScopeKey(connectionId, tool, write);
+    if (!key) return false;
+    const rest = readApprovals().filter((entry) => entry.key !== key);
+    const next = commands.normalizeRememberedApprovals([
+      { key, connectionId, tool, write, createdAt: System.Now() },
+      ...rest,
+    ]);
+    approvalsStore.Set(next);
+    bump(true);
+    return true;
+  }
+
+  function hasRememberedApproval(job) {
+    if (!job) return false;
+    const key = commands.approvalScopeKey(
+      job.connectionId,
+      job.action,
+      job.write === true
+    );
+    if (!key) return false;
+    return readApprovals().some((entry) => entry.key === key);
   }
 
   function readSettings() {
@@ -463,6 +496,15 @@ module.exports = plugin.defineApp((ctx) => {
     });
   }
 
+  function snapshotRememberedApprovals() {
+    const names = new Map();
+    for (const conn of readConnections()) names.set(conn.id, conn.name || "");
+    return readApprovals().map((entry) => ({
+      ...entry,
+      connectionName: names.get(entry.connectionId) || "",
+    }));
+  }
+
   function opDuration(op) {
     if (!op || !(op.startedAt > 0)) return 0;
     const end = op.finishedAt > 0 ? op.finishedAt : System.Now();
@@ -513,6 +555,7 @@ module.exports = plugin.defineApp((ctx) => {
       operations,
       pendingConfirms: confirms,
       pendingSecrets: buildPendingSecretList(),
+      rememberedApprovals: snapshotRememberedApprovals(),
       settings: readSettings(),
       secretsAvailable: secretsAvailable(),
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
@@ -3197,6 +3240,15 @@ module.exports = plugin.defineApp((ctx) => {
       conn.approvalScope,
       job.needsConfirm
     );
+    if (policy !== "none" && hasRememberedApproval(job)) {
+      job.approval = {
+        source: "remembered",
+        decision: "approve",
+        reason: t("confirm.reasonRemembered"),
+      };
+      startRunning(job);
+      return;
+    }
     if (policy === "human") {
       beginHumanApproval(job, "");
       return;
@@ -3254,6 +3306,12 @@ module.exports = plugin.defineApp((ctx) => {
       resources: [connectionId],
       metadata,
     };
+    const scopeKey = commands.approvalScopeKey(
+      connectionId,
+      job.action,
+      job.write === true
+    );
+    if (scopeKey) payload.save = [scopeKey];
     if (permission.agent) payload.agent = permission.agent;
     if (permission.source) payload.source = { ...permission.source };
     return payload;
@@ -3276,6 +3334,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     if (job.finished || job.cancelRequested) return;
     if (res && res.ok === true) {
+      if (res.decision === "always") rememberApproval(job);
       job.approval = { source: "human", decision: "approve", reason: confirmReason };
       startRunning(job);
       return;
