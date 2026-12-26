@@ -289,6 +289,16 @@ module.exports = plugin.defineApp((ctx) => {
     return true;
   }
 
+  function forgetApprovalsForConnection(connectionId) {
+    const id = String(connectionId ?? "").trim();
+    if (!id) return;
+    const current = readApprovals();
+    const next = current.filter((entry) => entry.connectionId !== id);
+    if (next.length === current.length) return;
+    approvalsStore.Set(next);
+    bump(true);
+  }
+
   function hasRememberedApproval(job) {
     if (!job) return false;
     const key = commands.approvalScopeKey(
@@ -4452,7 +4462,16 @@ module.exports = plugin.defineApp((ctx) => {
     const job = jobs.get(jobId);
     if (!job || job.finished || job.phase !== "confirm") return;
     pendingConfirms.delete(jobId);
-    if (!payload || payload.allow !== true) {
+    let decision = "";
+    if (payload && typeof payload.decision === "string") {
+      const value = payload.decision.trim();
+      if (value === "once" || value === "always" || value === "reject") decision = value;
+    }
+    if (!decision) {
+      if (payload && payload.allow === true) decision = "once";
+      else decision = "reject";
+    }
+    if (decision === "reject") {
       const msg = t("errors.userDenied");
       job.approval = { source: "human", decision: "deny", reason: "" };
       job.op.status = "denied";
@@ -4465,6 +4484,7 @@ module.exports = plugin.defineApp((ctx) => {
       });
       return;
     }
+    if (decision === "always") rememberApproval(job);
     job.approval = { source: "human", decision: "approve", reason: "" };
     startRunning(job);
   }
@@ -4667,6 +4687,7 @@ module.exports = plugin.defineApp((ctx) => {
     runtime.delete(id);
     const next = readConnections().filter((c) => c.id !== id);
     connectionsStore.Set(next);
+    forgetApprovalsForConnection(id);
     bump(true);
     task.spawn(async () => {
       try {
@@ -4817,7 +4838,20 @@ module.exports = plugin.defineApp((ctx) => {
       } else if (kind === "disconnect") {
         if (p.id) handleDisconnect(String(p.id));
       } else if (kind === "confirm") handleConfirm(p);
-      else if (kind === "provideSecret") handleProvideSecret(p);
+      else if (kind === "revokeRememberedApproval") {
+        const key = typeof p.key === "string" ? p.key : "";
+        if (key) {
+          const current = readApprovals();
+          const next = current.filter((entry) => entry.key !== key);
+          if (next.length !== current.length) {
+            approvalsStore.Set(next);
+            bump(true);
+          }
+        }
+      } else if (kind === "clearRememberedApprovals") {
+        approvalsStore.Set([]);
+        bump(true);
+      } else if (kind === "provideSecret") handleProvideSecret(p);
       else if (kind === "cancelAddConnection") handleCancelAddConnection(p);
       else if (kind === "reportLocale") {
         const locale = typeof p.locale === "string" ? p.locale.trim().slice(0, 64) : "";

@@ -1998,6 +1998,190 @@ test("remembered approvals short-circuit AI approval and reject malformed decisi
   }
 });
 
+test("remembered approvals can be revoked, cleared, and are removed on connection delete", async () => {
+  const host = start();
+  try {
+    host.latest.request("saveConnection", sshPayload(host, { name: "prod-a" }));
+    await waitFor(() => host.latest.connections.length === 1);
+    host.latest.request("saveConnection", sshPayload(host, { name: "prod-b" }));
+    await waitFor(() => host.latest.connections.length === 2);
+    const connA = host.latest.connections.find((c) => c.name === "prod-a");
+    const connB = host.latest.connections.find((c) => c.name === "prod-b");
+    const keyA = connA.id + "|ssh_exec|write";
+    const keyB = connB.id + "|ssh_exec|write";
+    const entriesFor = () => [
+      { key: keyA, connectionId: connA.id, tool: "ssh_exec", write: true, createdAt: 1 },
+      { key: keyB, connectionId: connB.id, tool: "ssh_exec", write: true, createdAt: 2 },
+    ];
+
+    host.stores.approvals.Set(entriesFor());
+    host.latest.request("clearNotice", {});
+    await waitFor(() => host.latest.rememberedApprovals.length === 2);
+    assert.deepEqual(
+      host.latest.rememberedApprovals.map((e) => e.key).sort(),
+      [keyA, keyB].sort()
+    );
+    assert.equal(
+      host.latest.rememberedApprovals.find((e) => e.key === keyA).connectionName,
+      "prod-a"
+    );
+
+    host.latest.request("revokeRememberedApproval", { key: keyA });
+    await waitFor(() => host.latest.rememberedApprovals.length === 1);
+    assert.equal(host.latest.rememberedApprovals[0].key, keyB);
+    assert.deepEqual(
+      host.storeValues.approvals.map((e) => e.key),
+      [keyB]
+    );
+
+    const versionBeforeUnknown = host.stores.approvals.Version();
+    host.latest.request("revokeRememberedApproval", { key: "missing|ssh_exec|write" });
+    assert.equal(host.stores.approvals.Version(), versionBeforeUnknown);
+    assert.deepEqual(
+      host.storeValues.approvals.map((e) => e.key),
+      [keyB]
+    );
+
+    host.latest.request("clearRememberedApprovals", {});
+    await waitFor(() => host.latest.rememberedApprovals.length === 0);
+    assert.deepEqual(host.storeValues.approvals, []);
+
+    host.stores.approvals.Set(entriesFor());
+    host.latest.request("deleteConnection", { id: connA.id });
+    await waitFor(() => host.latest.connections.length === 1);
+    await waitFor(() => host.latest.rememberedApprovals.length === 1);
+    assert.equal(host.latest.rememberedApprovals[0].key, keyB);
+    assert.deepEqual(
+      host.storeValues.approvals.map((e) => e.key),
+      [keyB]
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("fallback confirm supports always, once, reject and legacy allow", async () => {
+  const host = start();
+  try {
+    let sshExecCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshExecCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const permissionMeta = { sessionID: "ses_1", agent: "build" };
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: false,
+      error: "宿主权限弹窗不可用",
+    });
+    const pushJob = (id) => {
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "ssh_exec",
+          connectionId: conn.id,
+          payload: { command: "touch /tmp/" + id, timeoutSec: 10 },
+          needsConfirm: true,
+          meta: { readOnly: false, permission: permissionMeta },
+        })
+      );
+    };
+    const waitPending = (id) =>
+      waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === id));
+
+    pushJob("job-fallback-always");
+    await waitPending("job-fallback-always");
+    host.latest.request("confirm", { jobId: "job-fallback-always", decision: "always" });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-always")
+    );
+    const alwaysFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-fallback-always"
+    );
+    assert.equal(alwaysFinish.input.result.exitCode, 0);
+    assert.equal(sshExecCalls, 1);
+    const alwaysAudit = host.storeValues.audit.find((e) => e.id === "job-fallback-always");
+    assert.equal(alwaysAudit.status, "ok");
+    assert.equal(alwaysAudit.approvalSource, "human");
+    assert.equal(alwaysAudit.approvalDecision, "approve");
+    const stored = host.storeValues.approvals;
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].key, conn.id + "|ssh_exec|write");
+    assert.equal(stored[0].connectionId, conn.id);
+    assert.equal(stored[0].tool, "ssh_exec");
+    assert.equal(stored[0].write, true);
+    assert.equal(typeof stored[0].createdAt, "number");
+    assert.ok(stored[0].createdAt > 0);
+
+    const permissionCallsAfterAlways = host.rpc.permissionCalls.length;
+    pushJob("job-fallback-remembered");
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-remembered")
+    );
+    assert.equal(sshExecCalls, 2);
+    assert.equal(host.rpc.permissionCalls.length, permissionCallsAfterAlways);
+    assert.equal(
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-fallback-remembered"),
+      false
+    );
+    const rememberedAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-fallback-remembered"
+    );
+    assert.equal(rememberedAudit.status, "ok");
+    assert.equal(rememberedAudit.approvalSource, "remembered");
+    assert.equal(rememberedAudit.approvalDecision, "approve");
+
+    host.latest.request("clearRememberedApprovals", {});
+    await waitFor(() => host.latest.rememberedApprovals.length === 0);
+
+    pushJob("job-fallback-once");
+    await waitPending("job-fallback-once");
+    host.latest.request("confirm", { jobId: "job-fallback-once", decision: "once" });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-once"));
+    const onceFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-fallback-once");
+    assert.equal(onceFinish.input.result.exitCode, 0);
+    assert.equal(sshExecCalls, 3);
+    assert.deepEqual(host.storeValues.approvals, []);
+
+    pushJob("job-fallback-reject");
+    await waitPending("job-fallback-reject");
+    host.latest.request("confirm", { jobId: "job-fallback-reject", decision: "reject" });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-reject"));
+    const rejectFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-fallback-reject"
+    );
+    assert.equal(rejectFinish.input.result.denied, true);
+    assert.equal(sshExecCalls, 3);
+    assert.deepEqual(host.storeValues.approvals, []);
+
+    pushJob("job-fallback-legacy");
+    await waitPending("job-fallback-legacy");
+    host.latest.request("confirm", { jobId: "job-fallback-legacy", allow: true });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-legacy")
+    );
+    const legacyFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-fallback-legacy"
+    );
+    assert.equal(legacyFinish.input.result.exitCode, 0);
+    assert.equal(sshExecCalls, 4);
+    assert.deepEqual(host.storeValues.approvals, []);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("showPermissionDetails setting controls metadata.input in host permission requests", async () => {
   const host = start();
   try {
