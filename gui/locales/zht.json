@@ -348,5 +348,6 @@
   "errors.addConnectionSecretEmpty": "憑證不能為空，未儲存連線",
   "errors.addConnectionPromptUnavailable": "無法開啟憑證輸入彈窗，請在面板中手動新增連線",
   "errors.addConnectionTestFailed": "連線測試未通過，未儲存連線：{{detail}}",
-  "form.testRequired": "請先測試連線並通過後再儲存"
+  "form.testRequired": "請先測試連線並通過後再儲存",
+  "errors.addConnectionFormStale": "本次新增連線請求已結束（逾時或已取消），未儲存連線；請重新發起新增。"
 }

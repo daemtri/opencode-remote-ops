@@ -348,5 +348,6 @@
   "errors.addConnectionSecretEmpty": "凭据不能为空，未保存连接",
   "errors.addConnectionPromptUnavailable": "无法打开凭据输入弹窗，请在面板中手动添加连接",
   "errors.addConnectionTestFailed": "连接测试未通过，未保存连接：{{detail}}",
-  "form.testRequired": "请先测试连接并通过后再保存"
+  "form.testRequired": "请先测试连接并通过后再保存",
+  "errors.addConnectionFormStale": "本次添加连接请求已结束（超时或已取消），未保存连接；请重新发起添加。"
 }

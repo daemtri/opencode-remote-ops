@@ -31,6 +31,14 @@ const APPROVAL_RPC_TIMEOUT_SEC = 30;
 const HOST_PERMISSION_TIMEOUT_SEC = 3600;
 const HOST_PERMISSION_ACTION = "remote_ops";
 const ADD_CONNECTION_INPUT_TIMEOUT_SEC = 300;
+const ADD_CONNECTION_SECRET_FIELDS = [
+  "sshKey",
+  "sshPassphrase",
+  "sshPassword",
+  "dbPassword",
+  "s3SecretAccessKey",
+  "s3SessionToken",
+];
 
 module.exports = plugin.defineApp((ctx) => {
   const Store = ctx.GetService("Store");
@@ -2065,14 +2073,7 @@ module.exports = plugin.defineApp((ctx) => {
 
   function clearAddConnectionSecrets(payload) {
     if (!payload || typeof payload !== "object") return;
-    for (const field of [
-      "sshKey",
-      "sshPassphrase",
-      "sshPassword",
-      "dbPassword",
-      "s3SecretAccessKey",
-      "s3SessionToken",
-    ]) {
+    for (const field of ADD_CONNECTION_SECRET_FIELDS) {
       delete payload[field];
     }
   }
@@ -2080,18 +2081,25 @@ module.exports = plugin.defineApp((ctx) => {
   function scrubAddConnectionSecrets(text, payload) {
     let out = String(text === undefined || text === null ? "" : text);
     const p = payload && typeof payload === "object" ? payload : {};
-    for (const field of [
-      "sshKey",
-      "sshPassphrase",
-      "sshPassword",
-      "dbPassword",
-      "s3SecretAccessKey",
-      "s3SessionToken",
-    ]) {
+    for (const field of ADD_CONNECTION_SECRET_FIELDS) {
       const value = typeof p[field] === "string" ? p[field] : "";
       if (value) out = out.split(value).join("[REDACTED]");
     }
     return redactSecrets(out);
+  }
+
+  function mergeAddConnectionSecrets(target, source) {
+    if (!target || typeof target !== "object" || !source || typeof source !== "object") return target;
+    for (const field of ADD_CONNECTION_SECRET_FIELDS) {
+      if (
+        String(target[field] ?? "") === "" &&
+        typeof source[field] === "string" &&
+        source[field]
+      ) {
+        target[field] = source[field];
+      }
+    }
+    return target;
   }
 
   function buildAddConnectionPrefill(payload) {
@@ -2503,6 +2511,26 @@ module.exports = plugin.defineApp((ctx) => {
           "error",
           t("errors.addConnectionTestFailed", { detail: testError })
         );
+        return;
+      }
+
+      const duplicateAfterProbe = commands.findDuplicateConnectionName(
+        readConnections(),
+        payload,
+        ""
+      );
+      if (duplicateAfterProbe) {
+        await finishError(
+          "error",
+          t("errors.duplicateName", {
+            name: duplicateAfterProbe.name || duplicateAfterProbe.id,
+            kind: duplicateAfterProbe.kind,
+          })
+        );
+        return;
+      }
+      if (!secretsAvailable()) {
+        await finishError("error", t("errors.keychainRetry"));
         return;
       }
 
@@ -3911,7 +3939,12 @@ module.exports = plugin.defineApp((ctx) => {
   function handleTestConnection(payload) {
     const testId = String((payload && payload.testId) || "");
     const testPayload =
-      payload && payload.payload && typeof payload.payload === "object" ? payload.payload : {};
+      payload && payload.payload && typeof payload.payload === "object"
+        ? { ...payload.payload }
+        : {};
+    const testAddJobId = payload && payload.addJobId ? String(payload.addJobId) : "";
+    const testAddJob = testAddJobId ? findAddConnectionFormJob(testAddJobId) : null;
+    if (testAddJob) mergeAddConnectionSecrets(testPayload, testAddJob.payload);
     if (!testId) return;
     if (activeConnectionTest) {
       const previous = activeConnectionTest;
@@ -4001,22 +4034,32 @@ module.exports = plugin.defineApp((ctx) => {
 
   function handleSaveConnection(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
-    const addJob = p.addJobId ? findAddConnectionFormJob(String(p.addJobId)) : null;
+    const rawAddJobId = p.addJobId ? String(p.addJobId) : "";
+    const addJob = rawAddJobId ? findAddConnectionFormJob(rawAddJobId) : null;
     const fail = (message) => {
       setNotice("error", message);
       settleAddConnectionFormJob(addJob, { error: message });
     };
-    const existingId = p.id ? String(p.id) : "";
-    const prev = existingId ? readConnections().find((c) => c.id === existingId) || null : null;
+    if (rawAddJobId && !addJob) {
+      fail(t("errors.addConnectionFormStale"));
+      return;
+    }
+    const candidate = { ...p };
+    delete candidate.addJobId;
+    if (addJob) mergeAddConnectionSecrets(candidate, addJob.payload);
+    const existingId = candidate.id ? String(candidate.id) : "";
+    const prev = existingId
+      ? readConnections().find((c) => c.id === existingId) || null
+      : null;
     if (existingId && !prev) {
       fail(t("errors.editMissingApp"));
       return;
     }
-    if (prev && p.kind !== prev.kind) {
+    if (prev && candidate.kind !== prev.kind) {
       fail(t("errors.kindImmutable"));
       return;
     }
-    const validation = commands.validateConnectionInput(p, prev);
+    const validation = commands.validateConnectionInput(candidate, prev);
     if (!validation.ok) {
       fail(
         t("errors.invalidConnection", {
@@ -4025,7 +4068,11 @@ module.exports = plugin.defineApp((ctx) => {
       );
       return;
     }
-    const duplicate = commands.findDuplicateConnectionName(readConnections(), p, existingId);
+    const duplicate = commands.findDuplicateConnectionName(
+      readConnections(),
+      candidate,
+      existingId
+    );
     if (duplicate) {
       fail(
         t("errors.duplicateName", {
@@ -4039,8 +4086,8 @@ module.exports = plugin.defineApp((ctx) => {
       fail(t("errors.keychainRetry"));
       return;
     }
-    if (p.kind !== "ssh" && p.kind !== "s3") {
-      const tunnelId = String(p.sshTunnel || "").trim();
+    if (candidate.kind !== "ssh" && candidate.kind !== "s3") {
+      const tunnelId = String(candidate.sshTunnel || "").trim();
       if (tunnelId) {
         const tunnelConn = readConnections().find((c) => c.id === tunnelId);
         if (!tunnelConn || tunnelConn.kind !== "ssh") {
@@ -4056,11 +4103,9 @@ module.exports = plugin.defineApp((ctx) => {
         bump(true);
       }
     }
-    const copy = { ...p };
-    delete copy.addJobId;
     task.spawn(async () => {
       try {
-        const meta = await persistConnection(copy, prev);
+        const meta = await persistConnection(candidate, prev);
         notice = null;
         settleAddConnectionFormJob(addJob, { saved: true, meta });
         bump(true);

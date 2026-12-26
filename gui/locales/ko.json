@@ -348,5 +348,6 @@
   "errors.addConnectionSecretEmpty": "자격 증명이 비어 있어 연결이 저장되지 않았습니다",
   "errors.addConnectionPromptUnavailable": "자격 증명 입력 창을 열 수 없습니다. 패널에서 직접 연결을 추가하세요",
   "errors.addConnectionTestFailed": "연결 테스트에 실패하여 연결이 저장되지 않았습니다: {{detail}}",
-  "form.testRequired": "연결 테스트를 통과한 후 저장하세요"
+  "form.testRequired": "연결 테스트를 통과한 후 저장하세요",
+  "errors.addConnectionFormStale": "이 연결 추가 요청은 이미 종료되었습니다(시간 초과 또는 취소). 연결이 저장되지 않았습니다. 다시 추가해 주세요."
 }

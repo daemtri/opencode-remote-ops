@@ -5914,3 +5914,141 @@ test("add_connection supports Redis empty password, S3 direct secret and the SSH
     cleanupHost(host);
   }
 });
+
+test("add_connection form save rejects a stale addJobId instead of saving normally", async () => {
+  const host = start();
+  try {
+    await waitFor(() => host.latest);
+    host.latest.request("saveConnection", {
+      ...sshPayload(host, { name: "stale-form" }),
+      addJobId: "job-missing",
+    });
+    await waitFor(() => host.latest.notice && host.latest.notice.level === "error");
+    assert.match(host.latest.notice.text, /已结束|未保存/);
+    assert.equal(host.latest.connections.length, 0);
+    assert.equal(host.secrets.size, 0);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection form test and save reuse a directly supplied SSH passphrase", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    const probeInputs = [];
+    host.rpc.sshProbeHandler = (input) => {
+      probeInputs.push(input);
+      return { ok: true, error: "", cancelled: false, timedOut: false, hostKeyLine: "" };
+    };
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-passphrase",
+        action: "add_connection",
+        payload: {
+          name: "keypass",
+          kind: "ssh",
+          readOnly: false,
+          approvalScope: "inherit",
+          host: "10.0.0.11",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+          sshPassphrase: "pp-direct",
+        },
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-passphrase")
+    );
+    const item = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-passphrase");
+    assert.equal(item.mode, "connectionForm");
+    assert.equal(JSON.stringify(host.latest).includes("pp-direct"), false);
+    const formPayload = {
+      name: "keypass",
+      kind: "ssh",
+      readOnly: false,
+      approvalScope: "inherit",
+      host: "10.0.0.11",
+      port: "22",
+      username: "deploy",
+      auth: "key",
+      sshKey: SHORT_KEY,
+      sshPassphrase: "",
+      sshPassword: "",
+    };
+    host.latest.request("testConnection", {
+      testId: "test-pass",
+      addJobId: "job-add-passphrase",
+      payload: formPayload,
+    });
+    await waitFor(
+      () =>
+        host.latest.connectionTest &&
+        host.latest.connectionTest.id === "test-pass" &&
+        host.latest.connectionTest.status === "ok"
+    );
+    assert.equal(probeInputs.length, 1);
+    assert.equal(probeInputs[0].passphrase, "pp-direct");
+    host.latest.request("saveConnection", { ...formPayload, addJobId: "job-add-passphrase" });
+    const done = await waitForAddFinish(host, "job-add-passphrase");
+    assert.equal(done.input.result.ok, true);
+    assert.equal(
+      host.secrets.get("conn." + done.input.result.connection.id + ".sshPassphrase"),
+      "pp-direct"
+    );
+    assert.equal(JSON.stringify(host.latest).includes("pp-direct"), false);
+    assert.equal(JSON.stringify(host.storeValues).includes("pp-direct"), false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("add_connection re-checks duplicate names before saving after credential collection", async () => {
+  const host = start({ driverStatusResponse: BUILTIN_DRIVER_STATUS });
+  try {
+    await waitFor(() => host.latest);
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-add-race",
+        action: "add_connection",
+        payload: addConnectionPayload({ name: "race" }),
+        needsConfirm: false,
+      })
+    );
+    await waitFor(() =>
+      (host.latest.pendingSecrets || []).some((p) => p.jobId === "job-add-race")
+    );
+    host.latest.request("saveConnection", {
+      name: "race",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw-existing",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const secretCount = host.secrets.size;
+    const item = host.latest.pendingSecrets.find((p) => p.jobId === "job-add-race");
+    host.latest.request("provideSecret", { id: item.id, value: "pw-race" });
+    const done = await waitForAddFinish(host, "job-add-race");
+    assert.equal(done.input.result.ok, false);
+    assert.match(done.input.result.error, /同名|已存在/);
+    assert.equal(host.latest.connections.length, 1);
+    assert.equal(host.secrets.size, secretCount);
+  } finally {
+    cleanupHost(host);
+  }
+});

@@ -348,5 +348,6 @@
   "errors.addConnectionSecretEmpty": "L'identifiant ne peut pas être vide ; connexion non enregistrée",
   "errors.addConnectionPromptUnavailable": "Impossible d'ouvrir la saisie de l'identifiant ; ajoutez la connexion manuellement dans le panneau",
   "errors.addConnectionTestFailed": "Le test de connexion a échoué ; connexion non enregistrée : {{detail}}",
-  "form.testRequired": "Testez la connexion et réussissez le test avant d'enregistrer"
+  "form.testRequired": "Testez la connexion et réussissez le test avant d'enregistrer",
+  "errors.addConnectionFormStale": "Cette demande d'ajout de connexion est déjà terminée (délai dépassé ou annulée) ; connexion non enregistrée. Relancez la demande."
 }

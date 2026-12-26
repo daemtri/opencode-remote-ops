@@ -3096,6 +3096,7 @@ test("SSH private key prompt opens a prefilled form that requires a passing test
     assert.equal(tests.length, 1);
     const testId = tests[0].payload.testId;
     assert.equal(tests[0].payload.payload.name, "key-conn");
+    assert.equal(tests[0].payload.addJobId, "job-form");
 
     host.setSnapshot(
       makeSnapshot(host, {
@@ -3143,6 +3144,24 @@ test("SSH key form cancel and dismiss notify the app", async () => {
       kind: "cancelAddConnection",
       payload: { jobId: "job-dismiss" },
     });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("SSH key form closes when its pending secret prompt disappears", async () => {
+  const host = startWindow({
+    connections: [],
+    pendingSecrets: [makeFormPrompt("job-stale")],
+  });
+  try {
+    await flush();
+    await flush();
+    assert.equal(host.openDialogId, "remote-ops-connection-form-dialog");
+    host.setSnapshot(makeSnapshot(host, { connections: [], pendingSecrets: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.openDialogId, "");
+    assert.equal(host.requests.some((r) => r.kind === "cancelAddConnection"), false);
   } finally {
     cleanupWindow(host);
   }

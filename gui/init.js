@@ -878,7 +878,9 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!checked) return;
     const testId = "form-test-" + Date.now().toString(36) + "-" + ++formTestSeq;
     form.testId = testId;
-    if (!send("testConnection", { testId, payload: checked.payload })) {
+    const request = { testId, payload: checked.payload };
+    if (form.addJobId) request.addJobId = form.addJobId;
+    if (!send("testConnection", request)) {
       form.testId = "";
       form.error = t("errors.testSubmitFailed");
       rev.Fire();
@@ -2948,6 +2950,24 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function closeStaleAddConnectionForm(pending) {
+    const addJobId = form.addJobId || "";
+    if (!addJobId) return;
+    const alive = pending.some(
+      (item) => item && item.mode === "connectionForm" && item.jobId === addJobId
+    );
+    if (alive) return;
+    form.addJobId = "";
+    rev.Fire();
+    if (isDialogOpen(CONNECTION_FORM_DIALOG_ID)) {
+      try {
+        Dialog.Close();
+      } catch (e) {
+        // ignore
+      }
+    }
+  }
+
   async function pumpSecretPrompts() {
     if (promptingSecrets) return;
     promptingSecrets = true;
@@ -2957,6 +2977,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!snap) break;
         const pending = Array.isArray(snap.pendingSecrets) ? snap.pendingSecrets : [];
         prunePromptedSecrets(pending);
+        closeStaleAddConnectionForm(pending);
         let next = null;
         for (const item of pending) {
           if (!item || !item.id) continue;

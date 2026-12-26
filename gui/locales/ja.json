@@ -348,5 +348,6 @@
   "errors.addConnectionSecretEmpty": "認証情報が空のため、接続は保存されませんでした",
   "errors.addConnectionPromptUnavailable": "認証情報の入力ダイアログを開けませんでした。パネルから手動で接続を追加してください",
   "errors.addConnectionTestFailed": "接続テストに失敗したため、接続は保存されませんでした：{{detail}}",
-  "form.testRequired": "接続テストに合格してから保存してください"
+  "form.testRequired": "接続テストに合格してから保存してください",
+  "errors.addConnectionFormStale": "この接続追加リクエストは既に終了しています（タイムアウトまたはキャンセル）。接続は保存されませんでした。もう一度追加してください。"
 }
