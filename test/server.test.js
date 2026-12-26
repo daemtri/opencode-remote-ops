@@ -82,6 +82,74 @@ function createMockCtx() {
   };
 }
 
+function createEventMock() {
+  const subscribers = [];
+  function subscribe(options) {
+    const queue = [];
+    let waiter = null;
+    let ended = false;
+    const subscriber = {
+      options,
+      ended: false,
+      push(event) {
+        if (ended) return;
+        if (waiter) {
+          const resolve = waiter;
+          waiter = null;
+          resolve({ value: event, done: false });
+        } else {
+          queue.push(event);
+        }
+      },
+      end() {
+        if (ended) return;
+        ended = true;
+        subscriber.ended = true;
+        if (waiter) {
+          const resolve = waiter;
+          waiter = null;
+          resolve({ value: undefined, done: true });
+        }
+      },
+    };
+    subscribers.push(subscriber);
+    if (options && options.signal) {
+      if (options.signal.aborted) {
+        subscriber.end();
+      } else {
+        options.signal.addEventListener("abort", () => subscriber.end(), { once: true });
+      }
+    }
+    return {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (queue.length) return Promise.resolve({ value: queue.shift(), done: false });
+            if (ended) return Promise.resolve({ value: undefined, done: true });
+            return new Promise((resolve) => {
+              waiter = resolve;
+            });
+          },
+          return() {
+            subscriber.end();
+            return Promise.resolve({ value: undefined, done: true });
+          },
+        };
+      },
+    };
+  }
+  return {
+    ctx: { event: { subscribe } },
+    subscribers,
+    emit(event) {
+      for (const subscriber of subscribers) subscriber.push(event);
+    },
+    end() {
+      for (const subscriber of subscribers) subscriber.end();
+    },
+  };
+}
+
 function makeToolContext() {
   const controller = new AbortController();
   const progressCalls = [];
@@ -145,6 +213,12 @@ test("setup registers fourteen tools and the remoteops RPC", async () => {
   assert.deepEqual(approvalSchema.properties.extraPrompt, { type: "string" });
   assert.equal(approvalSchema.required.includes("locale"), false);
   assert.equal(approvalSchema.required.includes("extraPrompt"), false);
+  const permissionSchema = rpc.definition.methods.permissionAssert;
+  assert.deepEqual(permissionSchema.output.properties.decision, {
+    type: "string",
+    enum: ["once", "always"],
+  });
+  assert.deepEqual(permissionSchema.output.required, ["ok", "denied", "error"]);
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
   await cleanup();
@@ -758,14 +832,18 @@ test("permissionAssert delegates to host permission dialog and supports async op
     source: { type: "tool", messageID: "msg_1", id: "call_1" },
   };
   const allowed = await rpc.handlers.permissionAssert(request, {});
-  assert.deepEqual(allowed, { ok: true, denied: false, error: "" });
+  assert.deepEqual(allowed, { ok: true, denied: false, error: "", decision: "once" });
   assert.deepEqual(calls[0], {
     sessionID: "ses_1",
     agent: "build",
     action: "remote_ops",
     resources: ["c1"],
     save: ["c1"],
-    metadata: { tool: "ssh_exec", connectionName: "prod-web" },
+    metadata: {
+      tool: "ssh_exec",
+      connectionName: "prod-web",
+      remoteOpsRequestId: "r2",
+    },
     source: { type: "tool", messageID: "msg_1", id: "call_1" },
   });
 
@@ -802,8 +880,242 @@ test("permissionAssert delegates to host permission dialog and supports async op
   assert.deepEqual(started, { ok: true, error: "" });
   const polled = await rpc.handlers.operationPoll({ requestId: "perm-op", waitSec: 1 }, {});
   assert.equal(polled.done, true);
-  assert.deepEqual(JSON.parse(polled.result), { ok: true, denied: false, error: "" });
+  assert.deepEqual(JSON.parse(polled.result), {
+    ok: true,
+    denied: false,
+    error: "",
+    decision: "once",
+  });
   await cleanup();
+});
+
+test("permissionAssert reports always and once from correlated events", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const eventMock = createEventMock();
+  ctx.event = eventMock.ctx.event;
+  const calls = [];
+  let reply = "always";
+  let hostCounter = 0;
+  ctx.permission = {
+    async assert(input) {
+      calls.push(input);
+      hostCounter += 1;
+      const hostId = `per_host_${hostCounter}`;
+      eventMock.emit({
+        type: "permission.asked",
+        data: {
+          id: hostId,
+          sessionID: "ses_1",
+          action: "remote_ops",
+          resources: ["c1"],
+          metadata: input.metadata,
+        },
+      });
+      eventMock.emit({
+        type: "permission.replied",
+        data: { sessionID: "ses_1", requestID: hostId, reply },
+      });
+    },
+    async hook() {
+      return { async dispose() {} };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx);
+  const base = {
+    sessionID: "ses_1",
+    action: "remote_ops",
+    resources: ["c1"],
+    metadata: {
+      tool: "ssh_exec",
+      connectionName: "prod-web",
+      remoteOpsRequestId: "stale-id",
+    },
+  };
+  const always = await rpc.handlers.permissionAssert(
+    { ...base, requestId: "req-always" },
+    {}
+  );
+  assert.deepEqual(always, { ok: true, denied: false, error: "", decision: "always" });
+  assert.equal(calls[0].metadata.remoteOpsRequestId, "req-always");
+  assert.equal(calls[0].metadata.tool, "ssh_exec");
+  assert.equal(calls[0].metadata.connectionName, "prod-web");
+  assert.equal(base.metadata.remoteOpsRequestId, "stale-id");
+
+  reply = "once";
+  const once = await rpc.handlers.permissionAssert({ ...base, requestId: "req-once" }, {});
+  assert.deepEqual(once, { ok: true, denied: false, error: "", decision: "once" });
+  assert.equal(calls[1].metadata.remoteOpsRequestId, "req-once");
+  assert.equal(calls[1].metadata.tool, "ssh_exec");
+  assert.equal(calls[1].metadata.connectionName, "prod-web");
+  await cleanup();
+});
+
+test("permissionAssert waits briefly for delayed reply events", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const eventMock = createEventMock();
+  ctx.event = eventMock.ctx.event;
+  let hostCounter = 0;
+  ctx.permission = {
+    async assert(input) {
+      hostCounter += 1;
+      const hostId = `per_delayed_${hostCounter}`;
+      eventMock.emit({
+        type: "permission.asked",
+        data: {
+          id: hostId,
+          sessionID: "ses_1",
+          action: "remote_ops",
+          resources: ["c1"],
+          metadata: input.metadata,
+        },
+      });
+      if (input.metadata.remoteOpsRequestId === "req-delayed") {
+        setTimeout(() => {
+          eventMock.emit({
+            type: "permission.replied",
+            data: { sessionID: "ses_1", requestID: hostId, reply: "always" },
+          });
+        }, 5);
+      }
+    },
+    async hook() {
+      return { async dispose() {} };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { permissionReplyWaitMs: 30 });
+  const delayed = await rpc.handlers.permissionAssert(
+    {
+      requestId: "req-delayed",
+      sessionID: "ses_1",
+      action: "remote_ops",
+      resources: ["c1"],
+    },
+    {}
+  );
+  assert.deepEqual(delayed, { ok: true, denied: false, error: "", decision: "always" });
+
+  const startedAt = Date.now();
+  const silent = await rpc.handlers.permissionAssert(
+    {
+      requestId: "req-silent",
+      sessionID: "ses_1",
+      action: "remote_ops",
+      resources: ["c1"],
+    },
+    {}
+  );
+  const elapsed = Date.now() - startedAt;
+  assert.deepEqual(silent, { ok: true, denied: false, error: "", decision: "once" });
+  assert.ok(elapsed >= 20, `expected to wait for reply window, elapsed=${elapsed}`);
+  await cleanup();
+});
+
+test("permissionAssert isolates concurrent requests and ignores unrelated events", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const eventMock = createEventMock();
+  ctx.event = eventMock.ctx.event;
+  const asked = [];
+  ctx.permission = {
+    async assert(input) {
+      const hostId = input.metadata.remoteOpsRequestId === "r-a" ? "per_a" : "per_b";
+      asked.push(hostId);
+      eventMock.emit({
+        type: "permission.asked",
+        data: {
+          id: hostId,
+          sessionID: "ses_1",
+          action: "remote_ops",
+          resources: ["c1"],
+          metadata: input.metadata,
+        },
+      });
+    },
+    async hook() {
+      return { async dispose() {} };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { permissionReplyWaitMs: 100 });
+  const request = (requestId) => ({
+    requestId,
+    sessionID: "ses_1",
+    action: "remote_ops",
+    resources: ["c1"],
+  });
+  const first = rpc.handlers.permissionAssert(request("r-a"), {});
+  const second = rpc.handlers.permissionAssert(request("r-b"), {});
+  assert.deepEqual(asked, ["per_a", "per_b"]);
+  eventMock.emit({
+    type: "permission.replied",
+    data: { sessionID: "ses_1", requestID: "per_a", reply: "always" },
+  });
+  eventMock.emit({
+    type: "permission.replied",
+    data: { sessionID: "ses_1", requestID: "unrelated", reply: "reject" },
+  });
+  eventMock.emit({
+    type: "permission.replied",
+    data: { sessionID: "ses_1", requestID: "per_b", reply: "once" },
+  });
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, { ok: true, denied: false, error: "", decision: "always" });
+  assert.deepEqual(b, { ok: true, denied: false, error: "", decision: "once" });
+  await cleanup();
+});
+
+test("permissionAssert degrades to once without usable event stream and cleanup aborts subscription", async () => {
+  const throwing = createMockCtx();
+  throwing.ctx.event = {
+    subscribe() {
+      throw new Error("event bus unavailable");
+    },
+  };
+  throwing.ctx.permission = {
+    async assert() {},
+    async hook() {
+      return { async dispose() {} };
+    },
+  };
+  const throwingCleanup = await createRemoteOps(throwing.ctx);
+  const degraded = await throwing.rpc.handlers.permissionAssert(
+    {
+      requestId: "r-degraded",
+      sessionID: "ses_1",
+      action: "remote_ops",
+      resources: ["c1"],
+    },
+    {}
+  );
+  assert.deepEqual(degraded, { ok: true, denied: false, error: "", decision: "once" });
+  await throwingCleanup();
+
+  const { ctx, rpc } = createMockCtx();
+  const eventMock = createEventMock();
+  ctx.event = eventMock.ctx.event;
+  ctx.permission = {
+    async assert() {},
+    async hook() {
+      return { async dispose() {} };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { permissionReplyWaitMs: 10 });
+  assert.equal(eventMock.subscribers.length, 1);
+  assert.deepEqual(eventMock.subscribers[0].options.types, [
+    "permission.asked",
+    "permission.replied",
+  ]);
+  assert.equal(eventMock.subscribers[0].options.signal.aborted, false);
+  const ok = await rpc.handlers.permissionAssert(
+    {
+      requestId: "r-clean",
+      sessionID: "ses_1",
+      action: "remote_ops",
+      resources: ["c1"],
+    },
+    {}
+  );
+  assert.deepEqual(ok, { ok: true, denied: false, error: "", decision: "once" });
+  await cleanup();
+  assert.equal(eventMock.subscribers[0].options.signal.aborted, true);
 });
 
 test("confirmed tool jobs include the host permission context from the tool call", async () => {

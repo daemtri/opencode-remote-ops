@@ -26,6 +26,7 @@ const ADD_CONNECTION_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ADD_CONNECTION_SECRET_CHARS = 64 * 1024;
 const ADD_CONNECTION_KINDS = new Set(["ssh", "mysql", "postgres", "redis", "s3"]);
 const ADD_CONNECTION_APPROVAL_SCOPES = new Set(["inherit", "writes", "all"]);
+const DEFAULT_PERMISSION_REPLY_WAIT_MS = 1000;
 const REMOTE_OPS_SKILL_ID = "remote-ops";
 const REMOTE_OPS_SKILL_NAME = "Remote Ops";
 const REMOTE_OPS_SKILL_DESCRIPTION =
@@ -240,6 +241,7 @@ export const rpcDefinition = {
           ok: { type: "boolean" },
           denied: { type: "boolean" },
           error: { type: "string" },
+          decision: { type: "string", enum: ["once", "always"] },
         },
         required: ["ok", "denied", "error"],
         additionalProperties: false,
@@ -2040,6 +2042,13 @@ export async function createRemoteOps(ctx, options = {}) {
     options.toolTimeoutMarginMs !== undefined ? options.toolTimeoutMarginMs : TOOL_TIMEOUT_MARGIN_MS;
   const unclaimedTimeoutMs =
     options.unclaimedTimeoutMs !== undefined ? options.unclaimedTimeoutMs : UNCONNECTED_GRACE_MS + 100;
+  const rawPermissionReplyWaitMs = options.permissionReplyWaitMs;
+  const permissionReplyWaitMs =
+    typeof rawPermissionReplyWaitMs === "number" &&
+    Number.isFinite(rawPermissionReplyWaitMs) &&
+    rawPermissionReplyWaitMs >= 0
+      ? rawPermissionReplyWaitMs
+      : DEFAULT_PERMISSION_REPLY_WAIT_MS;
 
   const store = createJobStore();
   const dbDriver = options.dbDriver || createDbDriver();
@@ -2054,7 +2063,115 @@ export async function createRemoteOps(ctx, options = {}) {
   let skillRegistration = null;
   let permissionHookRegistration = null;
   let permissionHookReady = false;
+  let permissionEventAbort = null;
+  let permissionEventReady = false;
+  const pendingHostPermissions = new Map();
   let cleanedUp = false;
+
+  function wakePendingHostPermissions() {
+    for (const entry of pendingHostPermissions.values()) {
+      if (entry && typeof entry.wake === "function") {
+        try {
+          entry.wake();
+        } catch {
+          // Waiter wake-ups are best-effort.
+        }
+      }
+    }
+  }
+
+  function waitForPermissionReply(entry, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (entry.wake === done) entry.wake = null;
+        resolve();
+      };
+      entry.wake = done;
+      const delay = Math.max(0, Number(timeoutMs) || 0);
+      timer = setTimeout(done, delay);
+    });
+  }
+
+  function startPermissionEvents() {
+    if (!ctx || !ctx.event || typeof ctx.event.subscribe !== "function") {
+      permissionEventReady = false;
+      return;
+    }
+    const controller = new AbortController();
+    permissionEventAbort = controller;
+    permissionEventReady = true;
+    let stream;
+    try {
+      stream = ctx.event.subscribe({
+        types: ["permission.asked", "permission.replied"],
+        signal: controller.signal,
+      });
+    } catch {
+      permissionEventAbort = null;
+      permissionEventReady = false;
+      wakePendingHostPermissions();
+      return;
+    }
+    const consume = async () => {
+      try {
+        if (!stream || typeof stream[Symbol.asyncIterator] !== "function") {
+          throw new Error("permission event stream unavailable");
+        }
+        for await (const event of stream) {
+          if (controller.signal.aborted) break;
+          if (!event || typeof event !== "object") continue;
+          const data = event.data && typeof event.data === "object" ? event.data : null;
+          if (!data) continue;
+          if (event.type === "permission.asked") {
+            if (data.action !== "remote_ops") continue;
+            const metadata =
+              data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
+                ? data.metadata
+                : null;
+            const token =
+              metadata && typeof metadata.remoteOpsRequestId === "string"
+                ? metadata.remoteOpsRequestId
+                : "";
+            if (!token) continue;
+            const entry = pendingHostPermissions.get(token);
+            if (!entry) continue;
+            if (typeof data.id === "string" && data.id.trim()) {
+              entry.hostRequestID = data.id;
+            }
+          } else if (event.type === "permission.replied") {
+            if (typeof data.requestID !== "string" || !data.requestID) continue;
+            for (const entry of pendingHostPermissions.values()) {
+              if (entry.hostRequestID && entry.hostRequestID === data.requestID) {
+                entry.reply = typeof data.reply === "string" ? data.reply : "";
+                if (typeof entry.wake === "function") {
+                  try {
+                    entry.wake();
+                  } catch {
+                    // Waiter wake-ups are best-effort.
+                  }
+                }
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        // Event correlation is best-effort; degrade to "once".
+      } finally {
+        if (permissionEventAbort === controller) {
+          permissionEventAbort = null;
+          permissionEventReady = false;
+        }
+        wakePendingHostPermissions();
+      }
+    };
+    consume().catch(() => {});
+  }
 
   function emitChanged(reason) {
     try {
@@ -2286,6 +2403,7 @@ export async function createRemoteOps(ctx, options = {}) {
       if (!permission || typeof permission.assert !== "function" || !permissionHookReady) {
         return { ok: false, denied: false, error: "宿主权限弹窗不可用" };
       }
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
       const sessionID = typeof data.sessionID === "string" ? data.sessionID.trim() : "";
       const action = typeof data.action === "string" ? data.action.trim() : "";
       const resources = Array.isArray(data.resources)
@@ -2305,9 +2423,13 @@ export async function createRemoteOps(ctx, options = {}) {
           .map((item) => item.trim());
         if (save.length) assertInput.save = save;
       }
-      if (data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)) {
-        assertInput.metadata = data.metadata;
-      }
+      const rawMetadata =
+        data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
+          ? data.metadata
+          : {};
+      const metadata = { ...rawMetadata };
+      if (requestId) metadata.remoteOpsRequestId = requestId;
+      assertInput.metadata = metadata;
       const source = data.source;
       if (
         source &&
@@ -2320,15 +2442,33 @@ export async function createRemoteOps(ctx, options = {}) {
       ) {
         assertInput.source = { type: "tool", messageID: source.messageID, id: source.id };
       }
+      let entry = null;
+      if (requestId && permissionEventReady) {
+        entry = { hostRequestID: "", reply: "", wake: null };
+        pendingHostPermissions.set(requestId, entry);
+      }
       try {
         await permission.assert(assertInput);
-        return { ok: true, denied: false, error: "" };
+        let decision = "once";
+        if (entry) {
+          if (entry.reply === "always") {
+            decision = "always";
+          } else if (!entry.reply && permissionEventReady) {
+            await waitForPermissionReply(entry, permissionReplyWaitMs);
+            if (entry.reply === "always") decision = "always";
+          }
+        }
+        return { ok: true, denied: false, error: "", decision };
       } catch (error) {
         const message =
           error && typeof error.message === "string" && error.message
             ? error.message
             : String(error ?? "");
         return { ok: false, denied: true, error: message || "用户拒绝执行" };
+      } finally {
+        if (entry && pendingHostPermissions.get(requestId) === entry) {
+          pendingHostPermissions.delete(requestId);
+        }
       }
     },
     async driverStatus() {
@@ -2695,6 +2835,8 @@ export async function createRemoteOps(ctx, options = {}) {
       permissionHookReady = false;
     }
   }
+
+  startPermissionEvents();
 
   if (ctx.skill && typeof ctx.skill.transform === "function") {
     try {
@@ -3468,6 +3610,15 @@ export async function createRemoteOps(ctx, options = {}) {
   return async function cleanup() {
     if (cleanedUp) return;
     cleanedUp = true;
+    try {
+      if (permissionEventAbort) permissionEventAbort.abort();
+    } catch {
+      // Best-effort abort of the permission event subscription.
+    }
+    permissionEventAbort = null;
+    permissionEventReady = false;
+    wakePendingHostPermissions();
+    pendingHostPermissions.clear();
     try {
       dbDriver.cancelAll();
     } catch {
