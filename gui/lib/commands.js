@@ -57,6 +57,7 @@ function validateName(value) {
 
 const MAX_CONNECTION_TAGS = 12;
 const MAX_CONNECTION_TAG_CHARS = 32;
+const MAX_APPROVAL_EXTRA_PROMPT_CHARS = 4000;
 const APPROVAL_APPROVERS = ["human", "auto"];
 const APPROVAL_SCOPES = ["writes", "all"];
 const CONNECTION_APPROVAL_SCOPES = ["inherit", "writes", "all"];
@@ -84,6 +85,11 @@ function normalizeApprovalModel(value) {
   if (!providerId || !modelId) return null;
   if (providerId.length > 256 || modelId.length > 256) return null;
   return { providerId, modelId };
+}
+
+function normalizeApprovalExtraPrompt(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, MAX_APPROVAL_EXTRA_PROMPT_CHARS);
 }
 
 function modelDisplayLabel(model) {
@@ -692,6 +698,7 @@ module.exports = {
   normalizeApprovalScope,
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
+  normalizeApprovalExtraPrompt,
   modelDisplayLabel,
   filterApprovalModels,
   stricterApprovalScope,

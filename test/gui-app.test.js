@@ -1955,12 +1955,14 @@ test("automatic approval reviews operations with the configured model and fails 
       approvalApprover: "auto",
       approvalScope: "writes",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+      approvalExtraPrompt: "  Always confirm DELETE on prod.  ",
     });
     await waitFor(
       () =>
         host.latest.settings.approvalApprover === "auto" &&
         host.latest.settings.approvalScope === "writes" &&
-        !!host.latest.settings.approvalModel
+        !!host.latest.settings.approvalModel &&
+        host.latest.settings.approvalExtraPrompt === "Always confirm DELETE on prod."
     );
 
     // Read-only job bypasses approval in the required scope.
@@ -2001,6 +2003,7 @@ test("automatic approval reviews operations with the configured model and fails 
     assert.equal(call.command, "touch /tmp/a");
     assert.match(call.summary, /ssh: touch/);
     assert.equal(call.locale, "zh");
+    assert.equal(call.extraPrompt, "Always confirm DELETE on prod.");
     assert.equal(Object.prototype.hasOwnProperty.call(call, "payload"), false);
     assert.equal(host.latest.pendingConfirms.some((p) => p.jobId === "job-ai-ok"), false);
     await waitFor(() => host.latest.operations.some((op) => op.id === "job-ai-ok" && op.status === "ok"));

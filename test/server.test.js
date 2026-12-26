@@ -107,7 +107,9 @@ test("setup registers thirteen tools and the remoteops RPC", async () => {
   assert.ok(rpc.definition.events.changed);
   const approvalSchema = rpc.definition.methods.approveOperation.input;
   assert.deepEqual(approvalSchema.properties.locale, { type: "string" });
+  assert.deepEqual(approvalSchema.properties.extraPrompt, { type: "string" });
   assert.equal(approvalSchema.required.includes("locale"), false);
+  assert.equal(approvalSchema.required.includes("extraPrompt"), false);
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
   await cleanup();
@@ -155,6 +157,18 @@ test("approveOperation calls the stateless approval model and parses the verdict
   });
   const escalated = await rpc.handlers.approveOperation(approvalInput(), {});
   assert.deepEqual(escalated, { ok: true, decision: "confirm", reason: "destructive" });
+
+  ctx.experimental.generate.text = async (input) => {
+    calls.push(input);
+    return { text: '{"decision":"approve","reason":"matches rules"}' };
+  };
+  const custom = await rpc.handlers.approveOperation(
+    approvalInput({ extraPrompt: "  只读查询自动批准；删除操作必须人工确认。  " }),
+    {}
+  );
+  assert.deepEqual(custom, { ok: true, decision: "approve", reason: "matches rules" });
+  assert.match(calls[calls.length - 1].prompt, /ADDITIONAL USER-DEFINED APPROVAL RULES:/);
+  assert.match(calls[calls.length - 1].prompt, /只读查询自动批准；删除操作必须人工确认。/);
 
   ctx.experimental.generate.text = async () => ({
     text: '{"decision":"deny","reason":"legacy output"}',

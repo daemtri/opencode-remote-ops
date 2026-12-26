@@ -264,6 +264,7 @@ module.exports = plugin.defineApp((ctx) => {
       approvalApprover: approval.approvalApprover,
       approvalScope: approval.approvalScope,
       approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
+      approvalExtraPrompt: commands.normalizeApprovalExtraPrompt(obj.approvalExtraPrompt),
     };
   }
 
@@ -2238,20 +2239,23 @@ module.exports = plugin.defineApp((ctx) => {
     let result = null;
     let rpcError = "";
     try {
+      const payload = {
+        model: { providerId: model.providerId, modelId: model.modelId },
+        action: job.action,
+        connectionKind: conn.kind,
+        connectionName: conn.name || "",
+        connectionReadOnly: conn.readOnly === true,
+        readOnly: job.readOnly === true,
+        write: job.write === true,
+        locale: currentLocaleTag(),
+        summary: String(job.summary || ""),
+        command: String(job.op.command || ""),
+      };
+      const extraPrompt = commands.normalizeApprovalExtraPrompt(settings.approvalExtraPrompt);
+      if (extraPrompt) payload.extraPrompt = extraPrompt;
       result = await rpcCall(
         "approveOperation",
-        {
-          model: { providerId: model.providerId, modelId: model.modelId },
-          action: job.action,
-          connectionKind: conn.kind,
-          connectionName: conn.name || "",
-          connectionReadOnly: conn.readOnly === true,
-          readOnly: job.readOnly === true,
-          write: job.write === true,
-          locale: currentLocaleTag(),
-          summary: String(job.summary || ""),
-          command: String(job.op.command || ""),
-        },
+        payload,
         job.dir || null,
         APPROVAL_RPC_TIMEOUT_SEC
       );
@@ -3524,6 +3528,9 @@ module.exports = plugin.defineApp((ctx) => {
     }
     if (Object.prototype.hasOwnProperty.call(p, "approvalModel")) {
       next.approvalModel = commands.normalizeApprovalModel(p.approvalModel);
+    }
+    if (Object.prototype.hasOwnProperty.call(p, "approvalExtraPrompt")) {
+      next.approvalExtraPrompt = commands.normalizeApprovalExtraPrompt(p.approvalExtraPrompt);
     }
     settingsStore.Set(next);
     bump(true);

@@ -702,6 +702,7 @@ test("system settings page lays out plugin settings above the connection list", 
     const approverSelect = findByKey(tree, "remote-ops-approval-approver");
     assert.equal(approverSelect.props.value, "human");
     assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
+    assert.equal(findByKey(tree, "remote-ops-approval-extra-prompt"), null);
     assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
     const pagePermissionDetailsSwitch = findByKey(tree, "remote-ops-permission-details-switch");
     assert.equal(pagePermissionDetailsSwitch.props.checked, true);
@@ -752,6 +753,7 @@ test("system settings page lays out plugin settings above the connection list", 
           approvalApprover: "auto",
           approvalScope: "writes",
           approvalModel: null,
+          approvalExtraPrompt: "Keep production writes manual.",
         },
       })
     );
@@ -760,6 +762,17 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.ok(modelSelect);
     assert.ok(findByKey(tree, "settings-page-model-warning"));
     assert.equal(findByKey(tree, "remote-ops-approval-scope").props.value, "writes");
+    const extraPromptField = findByKey(tree, "remote-ops-approval-extra-prompt");
+    assert.ok(extraPromptField);
+    assert.equal(extraPromptField.props.editor.Text(), "Keep production writes manual.");
+    extraPromptField.props.editor.SetText("  Require confirmation for DELETE.  ");
+    extraPromptField.props.onSubmit({});
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      {
+        kind: "updateSettings",
+        payload: { approvalExtraPrompt: "Require confirmation for DELETE." },
+      },
+    ]);
     findByKey(tree, "remote-ops-approval-scope").props.onChange({ value: "all" });
     findByKey(tree, "remote-ops-approval-model").props.onChange({
       value: JSON.stringify(["anthropic", "claude-haiku"]),
@@ -2246,6 +2259,7 @@ test("settings dialog configures global approver, scope and model", async () => 
     ]);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model"), null);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-extra-prompt"), null);
 
     // Switching approver/scope sends partial updates.
     approverSelect.props.onChange({ value: "auto" });
@@ -2264,6 +2278,7 @@ test("settings dialog configures global approver, scope and model", async () => 
           approvalApprover: "auto",
           approvalScope: "writes",
           approvalModel: null,
+          approvalExtraPrompt: "Dialog prompt rule.",
         },
       })
     );
@@ -2285,6 +2300,17 @@ test("settings dialog configures global approver, scope and model", async () => 
     assert.ok(findByText(settingsTree, "启用自动审批需要选择审批模型"));
     assert.ok(findByText(settingsTree, "自动审批会将操作内容发送给所选模型提供商"));
     assert.equal(findByKey(settingsTree, "remote-ops-approval-scope").props.value, "writes");
+    const dialogExtraPrompt = findByKey(settingsTree, "remote-ops-approval-extra-prompt");
+    assert.ok(dialogExtraPrompt);
+    assert.equal(dialogExtraPrompt.props.editor.Text(), "Dialog prompt rule.");
+    dialogExtraPrompt.props.editor.SetText("Dialog updated rule.");
+    dialogExtraPrompt.props.onSubmit({});
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      {
+        kind: "updateSettings",
+        payload: { approvalExtraPrompt: "Dialog updated rule." },
+      },
+    ]);
 
     // The dropdown lists all available models without a search filter.
     assert.deepEqual(

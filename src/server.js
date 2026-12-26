@@ -2,7 +2,11 @@
 // the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
 // be unit-tested with a mock context.
 
-import { buildApprovalPrompt, parseApprovalDecision } from "./lib/approval.js";
+import {
+  buildApprovalPrompt,
+  normalizeApprovalExtraPrompt,
+  parseApprovalDecision,
+} from "./lib/approval.js";
 import { classifyCommand, classifySql, classifyRedisCommand } from "./lib/classify.js";
 import { createDbDriver, redactError } from "./lib/db-driver.js";
 import { createJobStore, UNCONNECTED_GRACE_MS } from "./lib/jobs.js";
@@ -161,6 +165,7 @@ export const rpcDefinition = {
           locale: { type: "string" },
           summary: { type: "string" },
           command: { type: "string" },
+          extraPrompt: { type: "string" },
         },
         required: [
           "model",
@@ -711,6 +716,7 @@ function validateApprovalInput(input) {
       : "";
   const summary = typeof data.summary === "string" ? data.summary.slice(0, 2000) : "";
   const command = typeof data.command === "string" ? data.command.slice(0, 65536) : "";
+  const extraPrompt = normalizeApprovalExtraPrompt(data.extraPrompt);
   return {
     ok: true,
     value: {
@@ -724,6 +730,7 @@ function validateApprovalInput(input) {
       locale,
       summary,
       command,
+      extraPrompt,
     },
   };
 }

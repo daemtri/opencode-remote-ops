@@ -15,6 +15,7 @@ const {
   normalizeApprovalScope,
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
+  normalizeApprovalExtraPrompt,
   modelDisplayLabel,
   filterApprovalModels,
   stricterApprovalScope,
@@ -226,6 +227,9 @@ test("approval approver and scope helpers normalize values and pick the stricter
   });
   assert.equal(normalizeApprovalModel({ providerId: "", modelId: "x" }), null);
   assert.equal(normalizeApprovalModel(null), null);
+  assert.equal(normalizeApprovalExtraPrompt("  keep writes manual  "), "keep writes manual");
+  assert.equal(normalizeApprovalExtraPrompt("x".repeat(5000)).length, 4000);
+  assert.equal(normalizeApprovalExtraPrompt(null), "");
 
   // All operations is stricter than writes only; inherit follows the global scope.
   assert.equal(stricterApprovalScope("writes", "all"), "all");

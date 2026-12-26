@@ -128,6 +128,7 @@ module.exports = plugin.defineWindow((ctx) => {
     s3SessionToken: ctx.CreateEditor(""),
     tag: ctx.CreateEditor(""),
     connSearch: ctx.CreateEditor(""),
+    approvalExtraPrompt: ctx.CreateEditor(""),
   };
   const editorList = [
     ed.name,
@@ -150,15 +151,28 @@ module.exports = plugin.defineWindow((ctx) => {
     ed.s3SessionToken,
     ed.tag,
     ed.connSearch,
+    ed.approvalExtraPrompt,
   ];
+  let syncingApprovalPrompt = false;
+  let lastSyncedApprovalPrompt = null;
   for (const editor of editorList) {
     editor.Changed.Connect(() => {
+      if (editor === ed.approvalExtraPrompt && syncingApprovalPrompt) return;
       if (form.testId) form.testId = "";
       rev.Fire();
     });
   }
   if (ed.tag && ed.tag.Submitted && typeof ed.tag.Submitted.Connect === "function") {
     ed.tag.Submitted.Connect(() => addFormTag(ed.tag.Text()));
+  }
+  if (
+    ed.approvalExtraPrompt &&
+    ed.approvalExtraPrompt.FocusChanged &&
+    typeof ed.approvalExtraPrompt.FocusChanged.Connect === "function"
+  ) {
+    ed.approvalExtraPrompt.FocusChanged.Connect((focused) => {
+      if (!focused) saveApprovalExtraPromptFromEditor();
+    });
   }
 
   // Local UI state. The side panel only shows the operation stream; connection
@@ -1892,6 +1906,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildSettingsPageApprovalSection(view, settings) {
+    syncApprovalPromptEditor(settings);
     const approval = approvalSettingsState(settings);
     const rows = [
       ui.settingsRow(
@@ -1977,6 +1992,35 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
       ui.settingsList({ key: "settings-page-approval-list", w: "full" }, rows),
     ];
+    if (approval.isAuto) {
+      children.push(
+        ui.col({ key: "settings-page-approval-extra", w: "full", gap: 4, pt: 4 }, [
+          ui.text(t("settings.approvalExtraPromptTitle"), {
+            key: "settings-page-approval-extra-title",
+            size: 11,
+            color: "text-weak",
+          }),
+          ui.field({
+            key: "remote-ops-approval-extra-prompt",
+            editor: ed.approvalExtraPrompt,
+            placeholder: t("settings.approvalExtraPromptPlaceholder"),
+            multiline: true,
+            maxH: 140,
+            w: "full",
+            dir: "auto",
+            onSubmit: view.Handler(() => {
+              saveApprovalExtraPromptFromEditor();
+            }),
+          }),
+          ui.text(t("settings.approvalExtraPromptHint"), {
+            key: "settings-page-approval-extra-hint",
+            size: 10,
+            color: "text-weaker",
+            wrap: true,
+          }),
+        ])
+      );
+    }
     if (missingModel) {
       children.push(
         ui.text(t("settings.approvalModelRequired"), {
@@ -2195,6 +2239,55 @@ module.exports = plugin.defineWindow((ctx) => {
     if (parsed) send("updateSettings", { approvalModel: parsed });
   }
 
+  function approvalPromptEditorFocused() {
+    try {
+      return (
+        typeof ed.approvalExtraPrompt.Focused === "function" &&
+        ed.approvalExtraPrompt.Focused() === true
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function syncApprovalPromptEditor(settings) {
+    const value = commands.normalizeApprovalExtraPrompt(
+      settings && settings.approvalExtraPrompt
+    );
+    if (value === lastSyncedApprovalPrompt) return;
+    lastSyncedApprovalPrompt = value;
+    if (approvalPromptEditorFocused()) return;
+    if (ed.approvalExtraPrompt.Text() === value) return;
+    syncingApprovalPrompt = true;
+    try {
+      ed.approvalExtraPrompt.SetText(value);
+    } finally {
+      syncingApprovalPrompt = false;
+    }
+  }
+
+  function saveApprovalExtraPromptFromEditor() {
+    const value = commands.normalizeApprovalExtraPrompt(ed.approvalExtraPrompt.Text());
+    const snap = apiNow();
+    const current = commands.normalizeApprovalExtraPrompt(
+      snap && snap.settings ? snap.settings.approvalExtraPrompt : ""
+    );
+    if (value === current) {
+      lastSyncedApprovalPrompt = current;
+      return;
+    }
+    lastSyncedApprovalPrompt = value;
+    send("updateSettings", { approvalExtraPrompt: value });
+    if (ed.approvalExtraPrompt.Text() !== value) {
+      syncingApprovalPrompt = true;
+      try {
+        ed.approvalExtraPrompt.SetText(value);
+      } finally {
+        syncingApprovalPrompt = false;
+      }
+    }
+  }
+
   function auditSettingsState(snap) {
     const settings = snap && snap.settings && typeof snap.settings === "object" ? snap.settings : {};
     const auditCount = Number(snap && snap.auditCount) || 0;
@@ -2231,6 +2324,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function closeSettingsDialog() {
+    saveApprovalExtraPromptFromEditor();
     const backToManager = settingsOpenedFromManager;
     settingsOpenedFromManager = false;
     rev.Fire();
@@ -2243,6 +2337,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildApprovalSettingsSection(view, settings) {
+    syncApprovalPromptEditor(settings);
     const approval = approvalSettingsState(settings);
     const whoRows = [
       ui.col({ key: "settings-approval-approver-col", w: "full", gap: 4 }, [
@@ -2333,6 +2428,33 @@ module.exports = plugin.defineWindow((ctx) => {
           })
         );
       }
+      whoRows.push(
+        ui.col({ key: "settings-approval-extra-col", w: "full", gap: 4 }, [
+          ui.text(t("settings.approvalExtraPromptTitle"), {
+            key: "settings-approval-extra-label",
+            size: 11,
+            color: "text-weak",
+          }),
+          ui.field({
+            key: "remote-ops-approval-extra-prompt",
+            editor: ed.approvalExtraPrompt,
+            placeholder: t("settings.approvalExtraPromptPlaceholder"),
+            multiline: true,
+            maxH: 120,
+            w: "full",
+            dir: "auto",
+            onSubmit: view.Handler(() => {
+              saveApprovalExtraPromptFromEditor();
+            }),
+          }),
+          ui.text(t("settings.approvalExtraPromptHint"), {
+            key: "settings-approval-extra-hint",
+            size: 10,
+            color: "text-weaker",
+            wrap: true,
+          }),
+        ])
+      );
       whoRows.push(
         ui.text(t("settings.approvalPrivacyHint"), {
           key: "settings-approval-privacy-hint",
@@ -3547,6 +3669,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo("remote-ops-settings-dialog", version, () => buildSettingsDialog(view));
     },
     onDismiss: () => {
+      saveApprovalExtraPromptFromEditor();
       const backToManager = settingsOpenedFromManager;
       settingsOpenedFromManager = false;
       rev.Fire();
