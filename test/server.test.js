@@ -104,8 +104,8 @@ test("setup registers fourteen tools and the remoteops RPC", async () => {
     "db_query",
     "db_schema",
     "redis_command",
-    "remote_add_connection",
     "remote_list_connections",
+    "remote_save_connection",
     "s3_delete",
     "s3_list",
     "s3_presign",
@@ -321,16 +321,19 @@ test("setup registers the remote-ops skill and connection discovery guidance", a
   assert.match(listDesc, /局域网/);
   assert.match(listDesc, /不要先用本机/);
   assert.match(listDesc, /connectionId/);
-  const addDesc = tools.get("remote_add_connection").description;
-  assert.match(addDesc, /添加前先调用 remote_list_connections/);
-  assert.doesNotMatch(addDesc, /添加前可先调用 remote_list_connections/);
+  const saveDesc = tools.get("remote_save_connection").description;
+  assert.match(saveDesc, /新增/);
+  assert.match(saveDesc, /修改/);
+  assert.match(saveDesc, /connectionId/);
+  assert.match(saveDesc, /remote_list_connections/);
   const skill = skills.get("remote-ops");
   assert.ok(skill);
   assert.equal(skill.name, "Remote Ops");
   assert.match(skill.description, /remote_list_connections/);
   assert.match(skill.description, /局域网/);
   assert.match(skill.content, /remote_list_connections/);
-  assert.match(skill.content, /remote_add_connection/);
+  assert.match(skill.content, /remote_save_connection/);
+  assert.doesNotMatch(skill.content, /remote_add_connection/);
   assert.match(skill.content, /密钥|密码/);
   assert.match(skill.path, /remote-ops/);
   await cleanup();
@@ -349,28 +352,31 @@ function addConnectionInput(overrides = {}) {
   };
 }
 
-test("remote_add_connection registers a schema that accepts optional secrets", async () => {
+test("remote_save_connection registers a schema that accepts optional secrets", async () => {
   const { ctx, tools } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   assert.ok(tool);
   assert.match(tool.description, /密码/);
   assert.match(tool.description, /弹窗|输入框/);
   assert.match(tool.description, /测试/);
-  assert.deepEqual(tool.input.required, ["kind", "name"]);
+  assert.deepEqual(tool.input.required, ["kind"]);
   assert.equal(tool.input.additionalProperties, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(tool.input.properties, "connectionId"), true);
   assert.deepEqual(tool.input.properties.kind.enum, ["ssh", "mysql", "postgres", "redis", "s3"]);
   assert.equal(Object.prototype.hasOwnProperty.call(tool.input.properties, "password"), true);
   assert.equal(tool.input.required.includes("password"), false);
   assert.equal(tool.input.required.includes("privateKey"), false);
   assert.equal(tool.input.required.includes("secretAccessKey"), false);
+  assert.equal(tool.input.required.includes("connectionId"), false);
+  assert.equal(tool.input.required.includes("name"), false);
   await cleanup();
 });
 
-test("remote_add_connection queues an add_connection job with mapped payload and no secrets unless supplied", async () => {
+test("remote_save_connection queues an add_connection job with mapped payload and no secrets unless supplied", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   const { context, progressCalls } = makeToolContext();
   const pending = tool.execute(addConnectionInput(), context);
   assert.equal(rpc.events.length, 1);
@@ -417,10 +423,10 @@ test("remote_add_connection queues an add_connection job with mapped payload and
   await cleanup();
 });
 
-test("remote_add_connection maps only supplied secrets into form fields", async () => {
+test("remote_save_connection maps only supplied secrets into form fields", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   const { context } = makeToolContext();
   const finishStub = async (id) =>
     rpc.handlers.finish({ id, result: { ok: false, error: "stop" } }, {});
@@ -491,10 +497,10 @@ test("remote_add_connection maps only supplied secrets into form fields", async 
   await cleanup();
 });
 
-test("remote_add_connection rejects invalid input without queueing", async () => {
+test("remote_save_connection rejects invalid input without queueing", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   const { context } = makeToolContext();
   const bad = [
     { kind: "oracle", name: "x", host: "h", username: "u" },
@@ -517,10 +523,10 @@ test("remote_add_connection rejects invalid input without queueing", async () =>
   await cleanup();
 });
 
-test("remote_add_connection formats failure, cancellation and timeout results", async () => {
+test("remote_save_connection formats failure, cancellation and timeout results", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   const { context } = makeToolContext();
 
   const p1 = tool.execute(addConnectionInput(), context);
@@ -545,13 +551,120 @@ test("remote_add_connection formats failure, cancellation and timeout results", 
   await cleanup();
 });
 
-test("remote_add_connection times out and cancels the queued job", async () => {
+test("remote_save_connection times out and cancels the queued job", async () => {
   const { ctx, tools } = createMockCtx();
   const cleanup = await createRemoteOps(ctx, { addConnectionTimeoutMs: 20, toolTimeoutMarginMs: 5 });
-  const tool = tools.get("remote_add_connection");
+  const tool = tools.get("remote_save_connection");
   const { context } = makeToolContext();
   const result = await tool.execute(addConnectionInput(), context);
   assert.match(result.content, /timed out/);
+  await cleanup();
+});
+
+test("remote_save_connection updates an existing connection with a partial raw patch", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_save_connection");
+  const { context, progressCalls } = makeToolContext();
+  const pending = tool.execute(
+    {
+      connectionId: "c-1",
+      kind: "postgres",
+      dbHost: "new.db.local",
+      password: "newpw",
+    },
+    context
+  );
+  assert.deepEqual(progressCalls[0], { status: "queued", action: "update_connection" });
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.equal(polled.requests.length, 1);
+  const req = polled.requests[0];
+  assert.equal(req.action, "update_connection");
+  assert.equal(req.connectionId, "c-1");
+  assert.equal(req.needsConfirm, false);
+  assert.deepEqual(req.payload, {
+    connectionId: "c-1",
+    kind: "postgres",
+    dbHost: "new.db.local",
+    password: "newpw",
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "dbPort"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "dbName"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "dbUser"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(req.payload, "dbPassword"), false);
+
+  await rpc.handlers.finish(
+    {
+      id: req.id,
+      result: {
+        ok: true,
+        connection: { id: "c-1", name: "app-db", kind: "postgres", tags: [], readOnly: false },
+        target: "app@new.db.local:5432/app",
+      },
+    },
+    {}
+  );
+  const result = await pending;
+  assert.match(result.content, /^已更新连接「app-db」（postgres）/);
+  assert.match(result.content, /app@new\.db\.local:5432\/app/);
+  assert.match(result.content, /测试/);
+  assert.equal(result.content.includes("newpw"), false);
+  await cleanup();
+});
+
+test("remote_save_connection validates update input without queueing", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_save_connection");
+  const { context } = makeToolContext();
+  const bad = [
+    { connectionId: "c-1" },
+    { connectionId: "c-1", kind: "oracle" },
+    { connectionId: 123, kind: "ssh", host: "h", username: "u" },
+    { connectionId: "c-1", kind: "ssh", port: 70000, host: "h" },
+    { connectionId: "c-1", kind: "s3", s3Endpoint: "ftp://bad" },
+    { connectionId: "c-1", kind: "mysql", privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n" },
+    { connectionId: "c-1", kind: "s3", password: "pw" },
+    { connectionId: "c-1", kind: "ssh", secretAccessKey: "s" },
+    { connectionId: "c-1", kind: "ssh", password: "x".repeat(65537) },
+    { connectionId: "c-1", kind: "postgres", tags: ["a", "a"] },
+    { connectionId: "c-1", kind: "ssh", name: "" },
+  ];
+  for (const input of bad) {
+    const res = await tool.execute(input, context);
+    assert.match(res.content, /^error:/, JSON.stringify(input).slice(0, 80));
+  }
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  assert.deepEqual(polled.requests, []);
+  await cleanup();
+});
+
+test("remote_save_connection accepts allowed update clearing values", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const tool = tools.get("remote_save_connection");
+  const { context } = makeToolContext();
+  const pending = tool.execute(
+    {
+      connectionId: "c-2",
+      kind: "redis",
+      name: "cache-renamed",
+      tags: [],
+      sshTunnel: "",
+      dbName: "",
+      dbUser: "",
+    },
+    context
+  );
+  const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: [] }, {});
+  const req = polled.requests[0];
+  assert.equal(req.action, "update_connection");
+  assert.equal(req.payload.sshTunnel, "");
+  assert.equal(req.payload.dbName, "");
+  assert.equal(req.payload.dbUser, "");
+  assert.deepEqual(req.payload.tags, []);
+  await rpc.handlers.finish({ id: req.id, result: { ok: false, error: "stop" } }, {});
+  await pending;
   await cleanup();
 });
 

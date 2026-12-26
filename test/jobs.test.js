@@ -110,6 +110,21 @@ test("add_connection is a supported global action claimable without connections"
   }
 });
 
+test("update_connection is a supported global action claimable without connections", () => {
+  const store = createJobStore();
+  const job = store.add({ action: "update_connection", connectionId: "c-1", payload: { kind: "sql" }, needsConfirm: false });
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 5000;
+    const res = store.poll("win-a", [], []);
+    assert.deepEqual(res.requests.map((r) => r.id), [job.id]);
+    assert.equal(res.requests[0].action, "update_connection");
+    assert.equal(res.requests[0].connectionId, "c-1");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("a job for an unconnected connection fails after the grace period", async () => {
   const store = createJobStore();
   const job = store.add({ action: "ssh_exec", connectionId: "c1", payload: {}, needsConfirm: false });

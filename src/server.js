@@ -35,9 +35,9 @@ const REMOTE_OPS_SKILL_CONTENT = `# Remote Ops 连接优先
 
 当用户要求操作远程服务器、MySQL / PostgreSQL / Redis / S3，或启动、重启、排查远端服务时：
 
-1. 先调用 \`remote_list_connections\`，按名称、标签、目标或协议匹配已保存连接，获取 \`connectionId\`。不要把"局域网服务器"或数据库当作本机环境去翻本机 SSH 配置、shell 历史或猜测地址。
+1. 先调用 \`remote_list_connections\`，按名称、标签、目标或协议匹配已保存连接，获取 \`connectionId\` 与 \`kind\`。不要把"局域网服务器"或数据库当作本机环境去翻本机 SSH 配置、shell 历史或猜测地址。
 2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\`，Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
-3. 用户要求新增连接时调用 \`remote_add_connection\`：先调用 \`remote_list_connections\` 检查是否已有同名或可复用的连接；用户未直接给出的密码、私钥、口令或 S3 密钥等敏感字段必须省略，插件会弹出安全输入框（SSH 私钥会打开预填连接表单），不要在聊天里用 question 向用户索要密码；连接测试通过才会保存。
+3. 用户要求新增或修改连接时调用 \`remote_save_connection\`：先调用 \`remote_list_connections\` 检查同名或可复用连接。不传 \`connectionId\` 为新增；传 \`connectionId\` 为修改（必须同时传与已保存连接一致的 \`kind\`，类型不可更改，只传要改的字段，未传字段保持原值）。用户未直接给出的密码、私钥、口令或 S3 密钥等敏感字段必须省略：新增时插件会弹出安全输入框（SSH 私钥会打开预填连接表单）；修改时省略/留空敏感字段沿用钥匙串已存凭据，只有需要新凭据时才弹窗/打开预填编辑表单。不要在聊天里用 question 向用户索要密码；连接测试通过才会保存。
 4. 工具结果返回 \`connectionId\` 后可直接用于后续操作。
 `;
 const DEFAULT_SSH_TIMEOUT_SEC = 60;
@@ -1739,7 +1739,212 @@ function buildAddConnectionPayload(input) {
   return { ok: true, payload };
 }
 
-function formatAddConnectionOutcome(outcome) {
+function validateAddConnectionName(value) {
+  if (typeof value !== "string") return { ok: false, error: "name 必须是字符串" };
+  if (/[\x00-\x1f\x7f]/.test(value)) return { ok: false, error: "name 不能包含控制字符" };
+  const name = value.trim();
+  if (!name) return { ok: false, error: "name 必填" };
+  if (name.length > 100) return { ok: false, error: "name 不能超过 100 个字符" };
+  return { ok: true, value: name };
+}
+
+function validateAddConnectionTags(value) {
+  if (!Array.isArray(value)) return { ok: false, error: "tags 必须是字符串数组" };
+  if (value.length > 12) return { ok: false, error: "tags 不能超过 12 个" };
+  const seen = new Set();
+  const tags = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") return { ok: false, error: "tags 每一项都必须是字符串" };
+    const tag = raw.trim();
+    if (!tag) return { ok: false, error: "tags 不能包含空标签" };
+    if (tag.length > 32) return { ok: false, error: "单个标签不能超过 32 个字符" };
+    if (/[\x00-\x1f\x7f]/.test(tag)) return { ok: false, error: "标签不能包含控制字符" };
+    const key = tag.toLowerCase();
+    if (seen.has(key)) return { ok: false, error: "标签不能重复" };
+    seen.add(key);
+    tags.push(tag);
+  }
+  return { ok: true, value: tags };
+}
+
+function validateOptionalConnectionToken(value, field, maxLen, allowEmpty) {
+  if (typeof value !== "string") return { ok: false, error: `${field} 必须是字符串` };
+  if (/[\x00-\x1f\x7f]/.test(value)) return { ok: false, error: `${field} 不能包含控制字符` };
+  const text = value.trim();
+  if (!text) {
+    if (allowEmpty) return { ok: true, value: "" };
+    return { ok: false, error: `${field} 必填` };
+  }
+  if (text.length > maxLen) return { ok: false, error: `${field} 不能超过 ${maxLen} 个字符` };
+  if (/\s/.test(text)) return { ok: false, error: `${field} 不能包含空白` };
+  if (text.startsWith("-")) return { ok: false, error: `${field} 不能以 - 开头` };
+  return { ok: true, value: text };
+}
+
+function buildUpdateConnectionPayload(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const has = (field) => Object.prototype.hasOwnProperty.call(data, field);
+  if (typeof data.connectionId !== "string") return { ok: false, error: "connectionId 必须是字符串" };
+  const connectionId = data.connectionId.trim();
+  if (!connectionId) return { ok: false, error: "connectionId 不能为空" };
+  if (connectionId.length > 128) return { ok: false, error: "connectionId 不能超过 128 个字符" };
+  if (/[\s\x00-\x1f\x7f]/.test(connectionId)) {
+    return { ok: false, error: "connectionId 不能包含空白或控制字符" };
+  }
+  const kind = typeof data.kind === "string" ? data.kind.trim() : "";
+  if (!ADD_CONNECTION_KINDS.has(kind)) {
+    return { ok: false, error: "kind 必须是 ssh、mysql、postgres、redis 或 s3" };
+  }
+  const payload = { connectionId, kind };
+  if (has("name")) {
+    const name = validateAddConnectionName(data.name);
+    if (!name.ok) return name;
+    payload.name = name.value;
+  }
+  if (has("readOnly") && data.readOnly !== undefined && data.readOnly !== null) {
+    if (typeof data.readOnly !== "boolean") return { ok: false, error: "readOnly 必须是布尔值" };
+    payload.readOnly = data.readOnly;
+  }
+  if (has("approvalScope") && data.approvalScope !== undefined && data.approvalScope !== null) {
+    if (
+      typeof data.approvalScope !== "string" ||
+      !ADD_CONNECTION_APPROVAL_SCOPES.has(data.approvalScope)
+    ) {
+      return { ok: false, error: "approvalScope 必须是 inherit、writes 或 all" };
+    }
+    payload.approvalScope = data.approvalScope;
+  }
+  if (has("tags") && data.tags !== undefined && data.tags !== null) {
+    const tags = validateAddConnectionTags(data.tags);
+    if (!tags.ok) return tags;
+    payload.tags = tags.value;
+  }
+
+  const secretFields = ["password", "privateKey", "passphrase", "secretAccessKey", "sessionToken"];
+  const secrets = {};
+  for (const field of secretFields) {
+    const parsed = readAddConnectionSecret(data, field);
+    if (!parsed.ok) return parsed;
+    secrets[field] = parsed;
+    if (!parsed.present) continue;
+    if (field === "privateKey" || field === "passphrase") {
+      if (kind !== "ssh") return { ok: false, error: `${field} 仅适用于 SSH 连接` };
+    } else if (field === "secretAccessKey" || field === "sessionToken") {
+      if (kind !== "s3") return { ok: false, error: `${field} 仅适用于 S3 连接` };
+    } else if (field === "password" && kind === "s3") {
+      return { ok: false, error: "password 不适用于 S3 连接" };
+    }
+    payload[field] = parsed.value;
+  }
+
+  if (kind === "ssh") {
+    if (has("host")) {
+      const checked = validateAddConnectionString(data.host, "host", 255);
+      if (!checked.ok) return checked;
+      payload.host = checked.value;
+    }
+    if (has("port") && data.port !== undefined && data.port !== null) {
+      const checked = validateAddConnectionPort(data.port, undefined, "port");
+      if (!checked.ok) return checked;
+      payload.port = checked.value;
+    }
+    if (has("username")) {
+      const checked = validateAddConnectionString(data.username, "username", 128);
+      if (!checked.ok) return checked;
+      payload.username = checked.value;
+    }
+    if (has("auth") && data.auth !== undefined && data.auth !== null) {
+      if (data.auth !== "key" && data.auth !== "password") {
+        return { ok: false, error: "auth 必须是 key 或 password" };
+      }
+      payload.auth = data.auth;
+    }
+  } else if (kind === "mysql" || kind === "postgres" || kind === "redis") {
+    if (has("dbHost")) {
+      const checked = validateAddConnectionString(data.dbHost, "dbHost", 255);
+      if (!checked.ok) return checked;
+      payload.dbHost = checked.value;
+    }
+    if (has("dbPort") && data.dbPort !== undefined && data.dbPort !== null) {
+      const checked = validateAddConnectionPort(data.dbPort, undefined, "dbPort");
+      if (!checked.ok) return checked;
+      payload.dbPort = checked.value;
+    }
+    if (has("sshTunnel") && data.sshTunnel !== undefined && data.sshTunnel !== null) {
+      const checked = validateOptionalConnectionToken(data.sshTunnel, "sshTunnel", 128, true);
+      if (!checked.ok) return checked;
+      payload.sshTunnel = checked.value;
+    }
+    if (kind === "redis") {
+      if (has("dbName") && data.dbName !== undefined && data.dbName !== null) {
+        if (typeof data.dbName !== "string") return { ok: false, error: "dbName 必须是字符串" };
+        const raw = data.dbName.trim();
+        if (raw && (!/^\d+$/.test(raw) || Number(raw) > 65535)) {
+          return { ok: false, error: "dbName 必须是 0..65535 的十进制整数字符串" };
+        }
+        payload.dbName = raw;
+      }
+      if (has("dbUser") && data.dbUser !== undefined && data.dbUser !== null) {
+        const checked = validateOptionalConnectionToken(data.dbUser, "dbUser", 128, true);
+        if (!checked.ok) return checked;
+        payload.dbUser = checked.value;
+      }
+    } else {
+      if (has("dbName")) {
+        const checked = validateAddConnectionString(data.dbName, "dbName", 128);
+        if (!checked.ok) return checked;
+        payload.dbName = checked.value;
+      }
+      if (has("dbUser")) {
+        const checked = validateAddConnectionString(data.dbUser, "dbUser", 128);
+        if (!checked.ok) return checked;
+        payload.dbUser = checked.value;
+      }
+    }
+  } else {
+    if (has("s3Endpoint") && data.s3Endpoint !== undefined && data.s3Endpoint !== null) {
+      const checked = validateS3Endpoint(data.s3Endpoint);
+      if (!checked.ok) return checked;
+      payload.s3Endpoint = checked.value;
+    }
+    if (has("s3Region") && data.s3Region !== undefined && data.s3Region !== null) {
+      if (typeof data.s3Region !== "string") return { ok: false, error: "s3Region 必须是字符串" };
+      const region = data.s3Region.trim();
+      if (region) {
+        if (region.length > MAX_S3_REGION_CHARS) {
+          return { ok: false, error: "s3Region 不能超过 64 个字符" };
+        }
+        if (/[\s\x00-\x1f\x7f]/.test(region)) {
+          return { ok: false, error: "s3Region 不能包含空白或控制字符" };
+        }
+      }
+      payload.s3Region = region;
+    }
+    if (has("s3Bucket")) {
+      const checked = validateAddConnectionString(data.s3Bucket, "s3Bucket", 255);
+      if (!checked.ok) return checked;
+      payload.s3Bucket = checked.value;
+    }
+    if (has("s3AccessKeyId")) {
+      const checked = validateAddConnectionString(data.s3AccessKeyId, "s3AccessKeyId", 256);
+      if (!checked.ok) return checked;
+      payload.s3AccessKeyId = checked.value;
+    }
+    if (
+      has("s3VirtualHostedStyle") &&
+      data.s3VirtualHostedStyle !== undefined &&
+      data.s3VirtualHostedStyle !== null
+    ) {
+      if (typeof data.s3VirtualHostedStyle !== "boolean") {
+        return { ok: false, error: "s3VirtualHostedStyle 必须是布尔值" };
+      }
+      payload.s3VirtualHostedStyle = data.s3VirtualHostedStyle;
+    }
+  }
+  return { ok: true, payload };
+}
+
+function formatSaveConnectionOutcome(outcome, options = {}) {
   const o = outcome || {};
   if (o.error) return `error: ${String(o.error).slice(0, MAX_OUTPUT_CHARS)}`;
   if (o.cancelled) return "status: cancelled";
@@ -1763,8 +1968,9 @@ function formatAddConnectionOutcome(outcome) {
   const target = String(r.target ?? "");
   const tags = Array.isArray(c.tags) ? c.tags.map((t) => String(t)).filter(Boolean) : [];
   const tagNote = tags.length ? ` | tags=${tags.join(",")}` : "";
+  const prefix = options && options.update ? "已更新连接" : "已添加连接";
   return (
-    `已添加连接「${name}」（${kind}）：id=${id}${target ? ` | target=${target}` : ""}${tagNote}` +
+    `${prefix}「${name}」（${kind}）：id=${id}${target ? ` | target=${target}` : ""}${tagNote}` +
     "；连接测试已通过，凭据已保存到系统钥匙串，可继续用该 connectionId 操作。"
   );
 }
@@ -2534,22 +2740,30 @@ export async function createRemoteOps(ctx, options = {}) {
     });
 
     editor.add({
-      name: "remote_add_connection",
+      name: "remote_save_connection",
       description:
-        "添加一个已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（只新增，不修改或删除；保存前会先测试连接，测试通过才会保存）。" +
-        "添加前先调用 remote_list_connections 检查是否已有同名或可复用的连接。" +
+        "添加或修改一个已保存的 SSH / MySQL / PostgreSQL / Redis / S3 连接（不提供 connectionId 为新增；提供 connectionId 为修改；不提供删除连接工具；保存前会先测试连接，测试通过才会保存）。" +
+        "新增前或修改前先调用 remote_list_connections 获取 connectionId 与 kind，并检查是否已有同名或可复用的连接。" +
+        "修改时只传要改的字段，未传字段保持原值；kind 必填且必须与已保存连接一致（类型不可更改）。" +
         "密码、私钥、口令或 S3 密钥等敏感字段只有在用户已在本对话中直接给出时才填写（password、privateKey、passphrase、secretAccessKey、sessionToken）；" +
-        "如果用户没有直接给出，请省略这些字段，不要用 question 在聊天里向用户索要密码——插件会弹出安全输入框让用户填写（SSH 私钥会打开预填的连接表单）。" +
+        "如果用户没有直接给出，请省略这些字段，不要用 question 在聊天里向用户索要密码——新增时插件会弹出安全输入框（SSH 私钥会打开预填连接表单）；修改时省略或留空的敏感字段沿用钥匙串已存凭据，只有需要新凭据时插件才弹窗/打开预填编辑表单。" +
         "连接测试失败时不会保存连接，并返回脱敏错误；成功后返回 connectionId，可直接用于后续工具。",
       input: {
         type: "object",
         properties: {
+          connectionId: {
+            type: "string",
+            description: "可选：来自 remote_list_connections 的连接 ID；省略或留空为新增，传入为修改",
+          },
           kind: {
             type: "string",
             enum: ["ssh", "mysql", "postgres", "redis", "s3"],
-            description: "连接类型",
+            description: "连接类型；修改时必须与已保存连接一致（不可更改）",
           },
-          name: { type: "string", description: "连接名称（同类型下不能重名）" },
+          name: {
+            type: "string",
+            description: "连接名称（新增必填；同类型下不能重名；修改时可选）",
+          },
           tags: {
             type: "array",
             items: { type: "string" },
@@ -2620,11 +2834,31 @@ export async function createRemoteOps(ctx, options = {}) {
             description: "可选：仅在用户已直接给出时填写 S3 Session Token",
           },
         },
-        required: ["kind", "name"],
+        required: ["kind"],
         additionalProperties: false,
       },
       execute: async (input, context) => {
-        const built = buildAddConnectionPayload(input || {});
+        const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        if (data.connectionId !== undefined && data.connectionId !== null) {
+          if (typeof data.connectionId !== "string") {
+            return { content: "error: connectionId 必须是字符串" };
+          }
+          if (data.connectionId.trim()) {
+            const built = buildUpdateConnectionPayload(data);
+            if (!built.ok) return { content: `error: ${built.error}` };
+            return executeJob({
+              action: "update_connection",
+              connectionId: built.payload.connectionId,
+              payload: built.payload,
+              needsConfirm: false,
+              meta: { readOnly: false },
+              context,
+              timeoutMs: Number(addConnectionTimeoutMs),
+              format: (outcome) => formatSaveConnectionOutcome(outcome, { update: true }),
+            });
+          }
+        }
+        const built = buildAddConnectionPayload(data);
         if (!built.ok) return { content: `error: ${built.error}` };
         return executeJob({
           action: "add_connection",
@@ -2634,7 +2868,7 @@ export async function createRemoteOps(ctx, options = {}) {
           meta: { readOnly: false },
           context,
           timeoutMs: Number(addConnectionTimeoutMs),
-          format: (outcome) => formatAddConnectionOutcome(outcome),
+          format: (outcome) => formatSaveConnectionOutcome(outcome, { update: false }),
         });
       },
     });
