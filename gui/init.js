@@ -15,6 +15,7 @@ const commands = require("./lib/commands.js");
 const messages = require("./lib/messages.js");
 
 const PANEL_ID = "remote-ops";
+const SETTINGS_PAGE_ID = "remote-ops";
 const CONNECTIONS_DIALOG_ID = "remote-ops-connections-dialog";
 const CONNECTION_FORM_DIALOG_ID = "remote-ops-connection-form-dialog";
 const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
@@ -2649,7 +2650,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (fromManager === true) closeConnectionsDialog();
     try {
       if (Layout && typeof Layout.OpenSettings === "function") {
-        Layout.OpenSettings("remote-ops");
+        Layout.OpenSettings(SETTINGS_PAGE_ID);
       }
     } catch (e) {
       // ignore
@@ -3768,7 +3769,7 @@ module.exports = plugin.defineWindow((ctx) => {
   });
 
   ctx.AddSettingsPage({
-    id: "remote-ops",
+    id: SETTINGS_PAGE_ID,
     title: t("panel.title"),
     description: t("panel.description"),
     icon: "server",
