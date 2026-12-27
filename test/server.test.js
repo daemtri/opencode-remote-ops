@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createRemoteOps, rpcDefinition } from "../src/server.js";
+import {
+  MAX_VAULT_FILE_BYTES,
+  MAX_VAULT_PAYLOAD_BYTES,
+  openVaultText,
+  sealVaultPayload,
+} from "../src/lib/vault-crypto.js";
 
 function createMockCtx() {
   const tools = new Map();
@@ -206,8 +215,34 @@ test("setup registers fourteen tools and the remoteops RPC", async () => {
     "sshTunnelStart",
     "sshTunnelStatus",
     "sshTunnelStop",
+    "vaultOpen",
+    "vaultSeal",
   ]);
   assert.ok(rpc.definition.events.changed);
+  const sealSchema = rpc.definition.methods.vaultSeal;
+  assert.deepEqual(sealSchema.input.required, ["payload", "passphrase"]);
+  assert.equal(sealSchema.input.additionalProperties, false);
+  assert.deepEqual(Object.keys(sealSchema.input.properties).sort(), ["passphrase", "payload"]);
+  assert.deepEqual(sealSchema.output.required, ["ok"]);
+  assert.equal(sealSchema.output.additionalProperties, false);
+  assert.deepEqual(Object.keys(sealSchema.output.properties).sort(), [
+    "code",
+    "envelope",
+    "error",
+    "ok",
+  ]);
+  const openSchema = rpc.definition.methods.vaultOpen;
+  assert.deepEqual(openSchema.input.required, ["path", "passphrase"]);
+  assert.equal(openSchema.input.additionalProperties, false);
+  assert.deepEqual(Object.keys(openSchema.input.properties).sort(), ["passphrase", "path"]);
+  assert.deepEqual(openSchema.output.required, ["ok"]);
+  assert.equal(openSchema.output.additionalProperties, false);
+  assert.deepEqual(Object.keys(openSchema.output.properties).sort(), [
+    "code",
+    "error",
+    "ok",
+    "payload",
+  ]);
   const approvalSchema = rpc.definition.methods.approveOperation.input;
   assert.deepEqual(approvalSchema.properties.locale, { type: "string" });
   assert.deepEqual(approvalSchema.properties.extraPrompt, { type: "string" });
@@ -222,6 +257,112 @@ test("setup registers fourteen tools and the remoteops RPC", async () => {
   assert.equal(rpc.definition, rpcDefinition);
   assert.equal(typeof cleanup, "function");
   await cleanup();
+});
+
+test("vaultSeal seals a payload and validates input without echoing secrets", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  try {
+    const payload = '{"a":1,"secret":"not-echoed-value"}';
+    const passphrase = "secret-pass-1";
+    const sealed = await rpc.handlers.vaultSeal({ payload, passphrase }, {});
+    assert.equal(sealed.ok, true);
+    const envelope = JSON.parse(sealed.envelope);
+    assert.equal(envelope.format, "remote-ops.accounts.encrypted");
+    assert.equal(await openVaultText(sealed.envelope, passphrase), payload);
+
+    const short = await rpc.handlers.vaultSeal({ payload, passphrase: "short" }, {});
+    assert.equal(short.ok, false);
+    assert.equal(short.code, "BAD_INPUT");
+    assert.equal(short.envelope, undefined);
+
+    const missing = await rpc.handlers.vaultSeal({ payload }, {});
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, "BAD_INPUT");
+
+    const nonString = await rpc.handlers.vaultSeal({ payload: 123, passphrase }, {});
+    assert.equal(nonString.ok, false);
+    assert.equal(nonString.code, "BAD_INPUT");
+
+    const oversizedPayload = "a".repeat(MAX_VAULT_PAYLOAD_BYTES + 1);
+    const oversized = await rpc.handlers.vaultSeal(
+      { payload: oversizedPayload, passphrase },
+      {}
+    );
+    assert.equal(oversized.ok, false);
+    assert.equal(oversized.code, "TOO_LARGE");
+
+    for (const result of [short, missing, nonString, oversized]) {
+      const text = JSON.stringify(result);
+      assert.equal(text.includes(passphrase), false);
+      assert.equal(text.includes("not-echoed-value"), false);
+      assert.equal(text.includes("a".repeat(64)), false);
+    }
+  } finally {
+    await cleanup();
+  }
+});
+
+test("vaultOpen reads and decrypts a file and maps file errors", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const dir = await mkdtemp(join(tmpdir(), "remote-ops-vault-"));
+  try {
+    const payload = '{"connections":[{"name":"生产"}]}';
+    const passphrase = "file-pass-123";
+    const envelope = await sealVaultPayload(payload, passphrase);
+    const goodPath = join(dir, "accounts.json");
+    await writeFile(goodPath, envelope, "utf8");
+    const garbagePath = join(dir, "garbage.json");
+    await writeFile(garbagePath, "not an envelope", "utf8");
+    const hugePath = join(dir, "huge.json");
+    await writeFile(hugePath, Buffer.alloc(MAX_VAULT_FILE_BYTES + 1, 0x20));
+
+    const opened = await rpc.handlers.vaultOpen({ path: goodPath, passphrase }, {});
+    assert.deepEqual(opened, { ok: true, payload });
+
+    const wrong = await rpc.handlers.vaultOpen({ path: goodPath, passphrase: "wrong-pass-1" }, {});
+    assert.equal(wrong.ok, false);
+    assert.equal(wrong.code, "BAD_PASSPHRASE");
+
+    const garbage = await rpc.handlers.vaultOpen({ path: garbagePath, passphrase }, {});
+    assert.equal(garbage.ok, false);
+    assert.equal(garbage.code, "BAD_FORMAT");
+
+    const missing = await rpc.handlers.vaultOpen(
+      { path: join(dir, "missing.json"), passphrase },
+      {}
+    );
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, "READ_FAILED");
+
+    const directory = await rpc.handlers.vaultOpen({ path: dir, passphrase }, {});
+    assert.equal(directory.ok, false);
+    assert.equal(directory.code, "READ_FAILED");
+
+    const huge = await rpc.handlers.vaultOpen({ path: hugePath, passphrase }, {});
+    assert.equal(huge.ok, false);
+    assert.equal(huge.code, "FILE_TOO_LARGE");
+
+    for (const badPath of ["", "bad\npath", "a".repeat(4097), 42]) {
+      const invalid = await rpc.handlers.vaultOpen({ path: badPath, passphrase }, {});
+      assert.equal(invalid.ok, false);
+      assert.equal(invalid.code, "BAD_INPUT");
+    }
+    const invalidPassphrase = await rpc.handlers.vaultOpen({ path: goodPath, passphrase: "short" }, {});
+    assert.equal(invalidPassphrase.ok, false);
+    assert.equal(invalidPassphrase.code, "BAD_INPUT");
+
+    for (const result of [wrong, garbage, missing, directory, huge, invalidPassphrase]) {
+      const text = JSON.stringify(result);
+      assert.equal(text.includes(passphrase), false);
+      assert.equal(text.includes("wrong-pass-1"), false);
+      assert.equal(text.includes(payload), false);
+    }
+  } finally {
+    await cleanup();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 function approvalInput(overrides = {}) {
