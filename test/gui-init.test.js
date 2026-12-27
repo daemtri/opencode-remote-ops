@@ -3578,6 +3578,11 @@ test("vault export dialog locks SSH tunnel dependencies and blocks unresolvable 
     assert.equal(host.openDialogId, "remote-ops-vault-export-dialog");
     const dialog = host.dialogs["remote-ops-vault-export-dialog"];
     let tree = dialog.render(view, {});
+    assert.ok(findByKey(tree, "vault-export-dialog-close"));
+    const exportList = findByKey(tree, "remote-ops-vault-export-list");
+    assert.equal(exportList.props.maxH, 360);
+    assert.equal(exportList.props.scrollY, true);
+    assert.equal(exportList.children.length, 4);
 
     let c1Box = findByKey(tree, "remote-ops-vault-export-conn-c1");
     let c2Box = findByKey(tree, "remote-ops-vault-export-conn-c2");
@@ -3876,6 +3881,11 @@ test("vault import preview dialog opens only in the initiating window and render
     const dialog = host.dialogs["remote-ops-vault-import-dialog"];
     assert.ok(dialog);
     let tree = dialog.render(view, {});
+    assert.ok(findByKey(tree, "vault-import-dialog-close"));
+    const importList = findByKey(tree, "vault-import-list");
+    assert.equal(importList.props.maxH, 360);
+    assert.equal(importList.props.scrollY, true);
+    assert.equal(importList.children.length, 3);
     const text = treeTextOf(tree);
     for (const part of [
       "共 3 个连接",

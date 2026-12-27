@@ -2489,73 +2489,86 @@ module.exports = plugin.defineWindow((ctx) => {
         ])
       );
     });
-    return ui.col({ key: "remote-ops-vault-export-dialog-view", w: "full", gap: 10 }, [
-      ui.text(t("vault.exportHint"), {
-        key: "remote-ops-vault-export-hint",
-        size: 11,
-        color: "text-weak",
-        wrap: true,
+    return ui.col({ key: "remote-ops-vault-export-dialog-view", w: "full", gap: 0 }, [
+      buildDialogHeader(view, "vault-export-dialog", t("vault.exportTitle"), "", () => {
+        try {
+          Dialog.Close();
+        } catch (e) {
+          // ignore
+        }
       }),
-      ui.row({ key: "remote-ops-vault-export-top-actions", w: "full", gap: 6, align: "center" }, [
-        ui.button({
-          key: "remote-ops-vault-export-all",
-          text: t("vault.exportAll"),
-          variant: "ghost",
-          size: "small",
-          onPress: view.Handler(() => {
-            vaultExport.selected = vaultLib
-              .resolveExportSelection(conns, conns.map((conn) => String(conn.id)))
-              .selectedIds.slice();
-            rev.Fire();
-          }),
-        }),
-        ui.button({
-          key: "remote-ops-vault-export-none",
-          text: t("vault.exportNone"),
-          variant: "ghost",
-          size: "small",
-          onPress: view.Handler(() => {
-            vaultExport.selected = [];
-            rev.Fire();
-          }),
-        }),
-      ]),
       ui.col(
-        { key: "remote-ops-vault-export-list", w: "full", gap: 6, grow: 1, minH: 0, scrollY: true },
-        rows
+        { key: "remote-ops-vault-export-body", w: "full", gap: 10, px: 16, pt: 12, pb: 12 },
+        [
+          ui.text(t("vault.exportHint"), {
+            key: "remote-ops-vault-export-hint",
+            size: 11,
+            color: "text-weak",
+            wrap: true,
+          }),
+          ui.row({ key: "remote-ops-vault-export-top-actions", w: "full", gap: 6, align: "center" }, [
+            ui.button({
+              key: "remote-ops-vault-export-all",
+              text: t("vault.exportAll"),
+              variant: "ghost",
+              size: "small",
+              onPress: view.Handler(() => {
+                vaultExport.selected = vaultLib
+                  .resolveExportSelection(conns, conns.map((conn) => String(conn.id)))
+                  .selectedIds.slice();
+                rev.Fire();
+              }),
+            }),
+            ui.button({
+              key: "remote-ops-vault-export-none",
+              text: t("vault.exportNone"),
+              variant: "ghost",
+              size: "small",
+              onPress: view.Handler(() => {
+                vaultExport.selected = [];
+                rev.Fire();
+              }),
+            }),
+          ]),
+          ui.col(
+            { key: "remote-ops-vault-export-list", w: "full", gap: 6, maxH: 360, scrollY: true },
+            rows
+          ),
+          ui.row({ key: "remote-ops-vault-export-footer", w: "full", gap: 8, align: "center" }, [
+            ui.button({
+              key: "remote-ops-vault-export-cancel",
+              text: t("common.cancel"),
+              variant: "outline",
+              size: "small",
+              onPress: view.Handler(() => {
+                try {
+                  Dialog.Close();
+                } catch (e) {
+                  // ignore
+                }
+              }),
+            }),
+            ui.spacer(),
+            ui.button({
+              key: "remote-ops-vault-export-confirm",
+              text: t("vault.exportConfirm"),
+              icon: "download",
+              variant: "primary",
+              size: "small",
+              disabled: resolved.selectedIds.length === 0,
+              onPress: view.Handler(() => {
+                const ids = resolved.selectedIds.slice();
+                try {
+                  Dialog.Close();
+                } catch (e) {
+                  // ignore
+                }
+                task.spawn(() => startVaultExport(ids));
+              }),
+            }),
+          ]),
+        ]
       ),
-      ui.row({ key: "remote-ops-vault-export-footer", w: "full", gap: 8, align: "center" }, [
-        ui.button({
-          key: "remote-ops-vault-export-cancel",
-          text: t("common.cancel"),
-          variant: "outline",
-          size: "small",
-          onPress: view.Handler(() => {
-            try {
-              Dialog.Close();
-            } catch (e) {
-              // ignore
-            }
-          }),
-        }),
-        ui.button({
-          key: "remote-ops-vault-export-confirm",
-          text: t("vault.exportConfirm"),
-          icon: "download",
-          variant: "primary",
-          size: "small",
-          disabled: resolved.selectedIds.length === 0,
-          onPress: view.Handler(() => {
-            const ids = resolved.selectedIds.slice();
-            try {
-              Dialog.Close();
-            } catch (e) {
-              // ignore
-            }
-            task.spawn(() => startVaultExport(ids));
-          }),
-        }),
-      ]),
     ]);
   }
 
@@ -2846,7 +2859,7 @@ module.exports = plugin.defineWindow((ctx) => {
           )
         : null,
       ui.col(
-        { key: "vault-import-list", w: "full", gap: 6, grow: 1, minH: 0, scrollY: true },
+        { key: "vault-import-list", w: "full", gap: 6, maxH: 360, scrollY: true },
         rows
       ),
       ui.row({ key: "vault-import-footer", w: "full", gap: 8, align: "center" }, [
@@ -2864,6 +2877,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
           }),
         }),
+        ui.spacer(),
         ui.button({
           key: "remote-ops-vault-import-confirm",
           text: t("vault.importConfirm"),
@@ -2877,7 +2891,20 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ]),
     ];
-    return ui.col({ key: "remote-ops-vault-import-dialog-view", w: "full", gap: 10 }, kids(body));
+    return ui.col({ key: "remote-ops-vault-import-dialog-view", w: "full", gap: 0 }, [
+      buildDialogHeader(view, "vault-import-dialog", t("vault.importDialogTitle"), "", () => {
+        cancelVaultImport();
+        try {
+          Dialog.Close();
+        } catch (e) {
+          // ignore
+        }
+      }),
+      ui.col(
+        { key: "remote-ops-vault-import-body", w: "full", gap: 10, px: 16, pt: 12, pb: 12 },
+        kids(body)
+      ),
+    ]);
   }
 
   function buildSettingsPage(view, snap) {
