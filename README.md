@@ -199,7 +199,7 @@ gui/
   init.js               window half: panel, connection manager, settings page entry, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   unit tests and host simulation tests (384 tests, 22 files)
+test/                   unit tests and host simulation tests (385 tests, 22 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -212,7 +212,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `384/384` tests pass. Account import/export tests cover the vault crypto envelope, partial export selection, import preview validation, and host-simulated apply/rollback.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `385/385` tests pass. Account import/export tests cover the vault crypto envelope, partial export selection, import preview validation, and host-simulated apply/rollback.
 
 ```bash
 node --check src/server.js

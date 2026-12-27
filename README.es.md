@@ -199,7 +199,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, acceso a la página de configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   pruebas unitarias y pruebas de simulación de host (384 pruebas, 22 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (385 pruebas, 22 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -212,7 +212,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `384/384` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre cifrado, la selección de exportación parcial, la validación de la vista previa de importación y la aplicación/reversión simulada en host.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `385/385` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre cifrado, la selección de exportación parcial, la validación de la vista previa de importación y la aplicación/reversión simulada en host.
 
 ```bash
 node --check src/server.js
