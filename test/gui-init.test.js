@@ -383,6 +383,7 @@ function createInitHost(options = {}) {
   };
 
   host.layout = services.Layout;
+  host.workspace = services.Workspace;
   host.ctx = {
     GetService(name) {
       return services[name];
@@ -3795,6 +3796,21 @@ test("settings import flow picks a JSON file, prompts for the passphrase and sen
     await flush();
     assert.equal(host.promptCalls.length, promptsBefore + 1);
     assert.equal(host.requests.filter((r) => r.kind === "vaultImportDecrypt").length, 1);
+
+    const originalPick = host.workspace.PickFileAsync;
+    host.workspace.PickFileAsync = undefined;
+    const noWorkspaceToast = host.toasts.length;
+    findByKey(host.settingsPage.render(view, {}), "remote-ops-vault-import").props.onPress({
+      kind: "press",
+    });
+    await flush();
+    assert.ok(
+      host.toasts
+        .slice(noWorkspaceToast)
+        .some((toast) => toast[0] === "error" && toast[2].includes("当前环境无法选择文件"))
+    );
+    assert.equal(host.requests.filter((r) => r.kind === "vaultImportDecrypt").length, 1);
+    host.workspace.PickFileAsync = originalPick;
   } finally {
     cleanupWindow(host);
   }
@@ -3988,10 +4004,12 @@ test("vault import dialog cancel, dismiss, snapshot close and new preview id res
     assert.ok(treeTextOf(tree).includes("将覆盖"));
     findByKey(tree, "remote-ops-vault-import-cancel").props.onPress({ kind: "press" });
     assert.equal(host.openDialogId, "");
-    dialog.onDismiss();
     let cancels = host.requests.filter((r) => r.kind === "vaultImportCancel");
     assert.equal(cancels.length, 1);
     assert.deepEqual(cancels[0].payload, { id: "vi-1", windowId: wid });
+    dialog.onDismiss();
+    cancels = host.requests.filter((r) => r.kind === "vaultImportCancel");
+    assert.equal(cancels.length, 1);
 
     host.setSnapshot(
       makeSnapshot(host, {
@@ -4015,6 +4033,11 @@ test("vault import dialog cancel, dismiss, snapshot close and new preview id res
     assert.ok(host.dialogOpens.length > opensBefore);
     tree = dialog.render(view, {});
     assert.ok(treeTextOf(tree).includes("将跳过"));
+
+    dialog.onDismiss();
+    cancels = host.requests.filter((r) => r.kind === "vaultImportCancel");
+    assert.equal(cancels.length, 2);
+    assert.deepEqual(cancels[1].payload, { id: "vi-1", windowId: wid });
 
     const closesBefore = host.dialogCloses;
     host.setSnapshot(makeSnapshot(host, { vaultBusy: false, vaultImport: null }));

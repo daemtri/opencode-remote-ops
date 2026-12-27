@@ -235,7 +235,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let promptingSecrets = false;
   const promptedSecrets = {};
   const vaultExport = { selected: [] };
-  const vaultImportState = { openedId: "", policy: "skip" };
+  const vaultImportState = { openedId: "", policy: "skip", cancelSentId: "" };
 
   // ----------------------------------------------------------------- helpers
 
@@ -2659,6 +2659,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (vaultImportState.openedId !== mine.id) {
         vaultImportState.openedId = mine.id;
         vaultImportState.policy = "skip";
+        vaultImportState.cancelSentId = "";
         rev.Fire();
         try {
           Dialog.Open(VAULT_IMPORT_DIALOG_ID);
@@ -2672,6 +2673,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const wasOpen = isDialogOpen(VAULT_IMPORT_DIALOG_ID);
       vaultImportState.openedId = "";
       vaultImportState.policy = "skip";
+      vaultImportState.cancelSentId = "";
       rev.Fire();
       if (wasOpen) {
         try {
@@ -2690,6 +2692,19 @@ module.exports = plugin.defineWindow((ctx) => {
     if (snap.vaultBusy === true) return;
     const policy = vaultImportState.policy === "overwrite" ? "overwrite" : "skip";
     send("vaultImportApply", { id: pending.id, policy, windowId });
+  }
+
+  function cancelVaultImport() {
+    const snap = apiNow();
+    const pending = snap && snap.vaultImport;
+    if (!pending || pending.windowId !== windowId || pending.id !== vaultImportState.openedId) {
+      return;
+    }
+    if (snap.vaultBusy === true) return;
+    if (vaultImportState.cancelSentId === pending.id) return;
+    vaultImportState.cancelSentId = pending.id;
+    send("vaultImportCancel", { id: pending.id, windowId });
+    // Keep openedId until the snapshot clears/changes so the same preview cannot reopen.
   }
 
   function buildVaultImportDialog(view) {
@@ -2841,6 +2856,7 @@ module.exports = plugin.defineWindow((ctx) => {
           variant: "outline",
           size: "small",
           onPress: view.Handler(() => {
+            cancelVaultImport();
             try {
               Dialog.Close();
             } catch (e) {
@@ -4442,14 +4458,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     },
     onDismiss: () => {
-      const snap = apiNow();
-      const pending = snap && snap.vaultImport;
-      if (!pending || pending.windowId !== windowId || pending.id !== vaultImportState.openedId) {
-        return;
-      }
-      if (snap.vaultBusy === true) return;
-      send("vaultImportCancel", { id: pending.id, windowId });
-      // Keep openedId until the snapshot clears/changes so the same preview cannot reopen.
+      cancelVaultImport();
     },
   });
 

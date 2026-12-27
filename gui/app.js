@@ -990,7 +990,6 @@ module.exports = plugin.defineApp((ctx) => {
           if (replaceSecrets) {
             await deleteKeyChunks(id, prev);
             await deleteSecretQuietly(passphraseKey);
-            await deleteSecretQuietly(sshPasswordKey);
             await deleteSecretQuietly(dbPasswordKey);
             await deleteSecretQuietly(s3SecretKey);
             await deleteSecretQuietly(s3SessionKey);

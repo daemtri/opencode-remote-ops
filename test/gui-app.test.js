@@ -7671,6 +7671,91 @@ test("vaultImport fails dependent entries when the tunnel target fails to persis
   }
 });
 
+test("vaultImport overwrite replaces SSH password auth and switches SSH auth modes", async () => {
+  const host = start();
+  try {
+    const pwSsh = await saveVaultConnection(
+      host,
+      sshPayload(host, {
+        name: "pw-ssh",
+        auth: "password",
+        sshKey: "",
+        sshPassphrase: "",
+        sshPassword: "old-ssh-pass",
+      })
+    );
+    const keySsh = await saveVaultConnection(
+      host,
+      sshPayload(host, { name: "key-ssh", sshPassphrase: "old-key-pass" })
+    );
+    const toKey = await saveVaultConnection(
+      host,
+      sshPayload(host, {
+        name: "to-key",
+        auth: "password",
+        sshKey: "",
+        sshPassphrase: "",
+        sshPassword: "old-to-key",
+      })
+    );
+    assert.equal(host.secrets.get("conn." + pwSsh.id + ".sshPassword"), "old-ssh-pass");
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshPassphrase"), "old-key-pass");
+    assert.equal(host.secrets.get("conn." + toKey.id + ".sshPassword"), "old-to-key");
+
+    const preview = await decryptVaultForTest(
+      host,
+      vaultPayload([
+        vaultSshEntry(pwSsh.id, "pw-ssh", {
+          host: "10.0.0.7",
+          auth: "password",
+          secrets: { sshPassword: "new-ssh-pass" },
+        }),
+        vaultSshEntry(keySsh.id, "key-ssh", {
+          auth: "password",
+          secrets: { sshPassword: "converted-pass" },
+        }),
+        vaultSshEntry(toKey.id, "to-key", { secrets: { sshKey: SHORT_KEY } }),
+      ]),
+      { windowId: "w1" }
+    );
+    assert.deepEqual(preview.counts, { total: 3, addable: 0, conflict: 3, invalid: 0 });
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "overwrite",
+      windowId: "w1",
+    });
+    const summary = "新增 0，覆盖 3，跳过 0，失败 0";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "success" && toast.description === summary)
+    );
+    const after = host.stores.connections.Get();
+    assert.equal(after.length, 3);
+    const byName = new Map(after.map((c) => [c.name, c]));
+    assert.equal(byName.get("pw-ssh").id, pwSsh.id);
+    assert.equal(byName.get("pw-ssh").host, "10.0.0.7");
+    assert.equal(byName.get("pw-ssh").auth, "password");
+    assert.equal(host.secrets.get("conn." + pwSsh.id + ".sshPassword"), "new-ssh-pass");
+    assert.equal(host.secrets.has("conn." + pwSsh.id + ".sshKey"), false);
+    assert.equal(host.secrets.has("conn." + pwSsh.id + ".sshPassphrase"), false);
+    assert.equal(byName.get("key-ssh").id, keySsh.id);
+    assert.equal(byName.get("key-ssh").auth, "password");
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshPassword"), "converted-pass");
+    assert.equal(host.secrets.has("conn." + keySsh.id + ".sshKey"), false);
+    assert.equal(host.secrets.has("conn." + keySsh.id + ".sshPassphrase"), false);
+    assert.equal(byName.get("to-key").id, toKey.id);
+    assert.equal(byName.get("to-key").auth, "key");
+    assert.equal(host.secrets.get("conn." + toKey.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.has("conn." + toKey.id + ".sshPassword"), false);
+    assert.equal(host.latest.notice, null);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("vaultImport overwrite failure rolls back metadata and credentials and keeps approvals", async () => {
   const host = start();
   try {
