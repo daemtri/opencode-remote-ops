@@ -96,6 +96,101 @@ test("remembered approval settings labels are present in every locale catalog", 
   assert.equal(catalogs.en["settings.rememberedClear"], "Clear remembered approvals");
 });
 
+test("vault import/export labels are present in every locale catalog", () => {
+  const keys = [
+    "common.import",
+    "settings.vaultTitle",
+    "settings.vaultExportTitle",
+    "settings.vaultExportHint",
+    "settings.vaultImportTitle",
+    "settings.vaultImportHint",
+    "vault.exportTitle",
+    "vault.exportHint",
+    "vault.exportAll",
+    "vault.exportNone",
+    "vault.exportTunnelDependency",
+    "vault.exportConfirm",
+    "vault.exportPassphraseTitle",
+    "vault.exportPassphraseBody",
+    "vault.exportPassphraseConfirmLabel",
+    "vault.exportConfirmPassphraseTitle",
+    "vault.exportConfirmPassphraseBody",
+    "vault.exportConfirmPassphraseLabel",
+    "vault.importPickTitle",
+    "vault.importPassphraseTitle",
+    "vault.importPassphraseBody",
+    "vault.importDecrypt",
+    "vault.importDialogTitle",
+    "vault.importSummary",
+    "vault.importContainsCredentials",
+    "vault.importStatusNew",
+    "vault.importStatusConflict",
+    "vault.importStatusInvalid",
+    "vault.importWillSkip",
+    "vault.importWillOverwrite",
+    "vault.importPolicyLabel",
+    "vault.importPolicySkip",
+    "vault.importPolicyOverwrite",
+    "vault.importConfirm",
+    "vault.importResult",
+    "vault.importFailedItem",
+    "vault.importFailedNotice",
+    "vault.errorTooMany",
+    "vault.errorSecretTooLong",
+    "vault.errorPayloadTooLarge",
+    "vault.invalidEntry",
+    "vault.invalidId",
+    "vault.duplicateId",
+    "vault.duplicateName",
+    "vault.secretTooLong",
+    "vault.tunnelTargetFailed",
+    "vault.overwriteMissing",
+    "toast.vaultExported",
+    "errors.vaultBusy",
+    "errors.vaultPassphraseTooShort",
+    "errors.vaultPassphraseTooLong",
+    "errors.vaultPassphraseMismatch",
+    "errors.vaultSameMachineRequired",
+    "errors.vaultExportEmpty",
+    "errors.vaultExportSecrets",
+    "errors.vaultExportFailed",
+    "errors.vaultExportUnavailable",
+    "errors.vaultBadFormat",
+    "errors.vaultBadPassphrase",
+    "errors.vaultFileTooLarge",
+    "errors.vaultReadFailed",
+    "errors.vaultTooLarge",
+    "errors.vaultPayloadInvalid",
+    "errors.vaultFailed",
+    "errors.vaultImportFailed",
+    "errors.vaultFilePickerUnavailable",
+  ];
+  for (const locale of LOCALES) {
+    const catalog = catalogs[locale];
+    for (const key of keys) {
+      assert.equal(typeof catalog[key], "string", `${locale}:${key}`);
+      assert.ok(catalog[key].length > 0, `${locale}:${key} is empty`);
+      assert.deepEqual(
+        placeholders(catalog[key]),
+        placeholders(catalogs.en[key]),
+        `${locale}:${key} placeholders`
+      );
+    }
+  }
+  assert.equal(catalogs.zh["settings.vaultTitle"], "账号导入导出");
+  assert.equal(catalogs.zh["vault.exportTitle"], "导出账号");
+  assert.equal(catalogs.zh["vault.importPolicySkip"], "跳过同名（保留本机）");
+  assert.equal(catalogs.zh["errors.vaultBadPassphrase"], "口令错误或文件损坏");
+  assert.equal(catalogs.zh["vault.importResult"], "新增 {{added}}，覆盖 {{overwritten}}，跳过 {{skipped}}，失败 {{failed}}");
+  assert.equal(catalogs.zh["toast.vaultExported"], "已导出 {{count}} 个账号到 {{path}}");
+  assert.equal(catalogs.en["settings.vaultTitle"], "Account import/export");
+  assert.equal(catalogs.en["vault.exportTitle"], "Export accounts");
+  assert.equal(catalogs.en["vault.importPolicySkip"], "Skip existing (keep local)");
+  assert.equal(catalogs.en["errors.vaultBadPassphrase"], "Wrong passphrase or corrupted file");
+  assert.equal(catalogs.en["vault.importResult"], "Added {{added}}, overwritten {{overwritten}}, skipped {{skipped}}, failed {{failed}}");
+  assert.equal(catalogs.en["toast.vaultExported"], "Exported {{count}} accounts to {{path}}");
+});
+
 test("GUI locale catalogs have matching flat keys and placeholders", () => {
   const expectedKeys = Object.keys(catalogs.en).sort();
   assert.ok(expectedKeys.length > 100);

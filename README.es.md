@@ -8,6 +8,7 @@
 
 ## Funciones
 
+- **Importar/exportar cuentas**: desde la página de ajustes de Remote Ops se pueden exportar todas o las conexiones seleccionadas (SSH, MySQL, PostgreSQL, Redis, S3) junto con sus credenciales del llavero del SO (claves privadas/frases de contraseña/contraseñas SSH, contraseñas de BD/Redis, Secret Access Key/Session Token de S3) a un archivo JSON cifrado con frase de contraseña (scrypt + AES-256-GCM) en Descargas. Al seleccionar una conexión de BD/Redis con túnel SSH se incluye y bloquea automáticamente su conexión SSH; la importación muestra una vista previa sin credenciales y aplica omitir o sobrescribir en conflictos de mismo tipo y nombre (sobrescribir desconecta, sustituye las credenciales por completo y borra las aprobaciones recordadas); requiere un servidor OpenCode local (misma máquina).
 - **Gestión unificada de conexiones**: el panel lateral alterna entre **Operaciones** y **Conexiones**; la vista de conexiones permite buscar por nombre, host o etiqueta, filtrar por protocolo y etiquetas y gestionar conexiones SSH, MySQL, PostgreSQL, Redis y S3. Crear/editar se abre en un diálogo independiente; se admiten alcance de aprobación por conexión (seguir la configuración global, predeterminado / solo escrituras / todas las operaciones; si sigue la global usa el alcance global, si no el más estricto) y alcance global, tipo de aprobación global (humano / modelo automático), conexiones de solo lectura y conexión automática.
 - **Interfaz multilingüe**: los textos de la interfaz siguen la configuración de idioma de OpenCode e incluyen chino simplificado, chino tradicional, inglés, japonés, coreano, alemán, español y francés; otros idiomas usan el inglés como respaldo y los paneles y diálogos abiertos se actualizan en tiempo real al cambiar el idioma.
 - **Integración de herramientas de IA**: 14 herramientas para añadir o actualizar conexiones (las credenciales no proporcionadas se piden en un diálogo seguro y solo se guarda tras superar la prueba de conexión), ejecución SSH, carga/descarga de archivos SSH, consultas SQL, inspección de esquemas de tablas, comandos Redis y operaciones de objetos S3. También registra una breve skill `remote-ops` que indica a la IA que llame primero a `remote_list_connections` cuando se mencione un servidor LAN/remoto, una base de datos o una conexión guardada.
@@ -141,6 +142,12 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 - **Página de configuración de Remote Ops**: los botones Configuración de la parte inferior del panel principal y de la gestión de conexiones abren directamente la página de configuración oficial de OpenCode (`Layout.OpenSettings("remote-ops")`, sin diálogo de configuración independiente). Ofrece aprobación global por (humano / automático), alcance de aprobación (solo escrituras / todas las operaciones), modelo de aprobación (para aprobación automática), activar/desactivar «Guardar resumen de salida redactada en la auditoría» y borrar los registros de auditoría (con confirmación). También muestra las aprobaciones recordadas con **Revocar** por elemento y **Limpiar aprobaciones recordadas** (con confirmación); eliminar una conexión elimina sus aprobaciones recordadas.
 - **Limpiar** en el flujo de operaciones solo borra la visualización en memoria y los filtros de la sesión actual (incluidos sus subagentes), sin eliminar la auditoría; por defecto cada sesión conserva las últimas 200 operaciones (el máximo global sigue el ajuste por sesión) y la auditoría conserva como máximo 500 entradas; ambos se pueden cambiar en Configuración (operaciones por sesión: 100/200/500/1000; entradas de auditoría: 200/500/1000/2000), y reducir un límite recorta el historial existente al instante.
 
+### 4. Importar/exportar cuentas
+
+La página de ajustes de Remote Ops incluye la sección **Importar/exportar cuentas**. **Exportar** abre un diálogo de selección (de forma predeterminada se seleccionan todas las conexiones exportables; al seleccionar una conexión de BD/Redis con túnel SSH se selecciona y bloquea automáticamente su conexión SSH; las conexiones con túnel no resoluble quedan bloqueadas). Al confirmar se pide dos veces la frase de contraseña de cifrado (8–1024 caracteres) y el sobre cifrado se guarda en Descargas como `remote-ops-accounts-YYYYMMDD-HHMMSS.json`. El archivo contiene claves privadas y contraseñas; guarda el archivo y la frase de contraseña de forma segura.
+
+**Importar** elige un archivo JSON de exportación, pide su frase de contraseña y muestra una vista previa con el nombre, tipo, destino, si incluye credenciales y el estado (nueva, conflicto de nombre o no válida con motivo). Elige **Omitir las existentes (conservar las locales)** o **Sobrescribir las existentes**; sobrescribir conserva el ID y la posición local de la conexión, desconecta un entorno en ejecución, sustituye por completo los metadatos y las credenciales (se borran las credenciales opcionales ausentes o las antiguas) y borra las aprobaciones recordadas de esa conexión solo tras tener éxito. Las entradas no válidas se omiten y los fallos se muestran en el aviso de ajustes; la importación nunca prueba ni conecta automáticamente las conexiones.
+
 ## Modelo de seguridad
 
 - **Credenciales solo en el llavero del SO** (Windows Credential Manager / macOS Keychain / Linux Secret Service). El Store solo guarda metadatos no sensibles de conexión (id, nombre, tipo, etiquetas, indicador de solo lectura, destino, `sshTunnel`, campos no sensibles de Redis/S3, etc.), auditoría, configuración y metadatos del alcance de aprobaciones recordadas (solo conexión + herramienta + lectura/escritura; nunca comandos, SQL, credenciales ni salida).
@@ -155,6 +162,7 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 - **SSH**: los datos de conexión y las credenciales de cada operación se pasan temporalmente al controlador integrado `ssh2` del servidor mediante RPC local (solo servidor en la misma máquina); las claves de host se verifican contra `known_hosts` del directorio de datos del complemento, con accept-new para hosts desconocidos escrito de vuelta; sin archivos temporales de clave privada y sin OpenSSH del sistema.
 - **Transferencia de archivos SSH**: usa SFTP integrado de `ssh2` (sin `scp` local); las cargas escriben en remoto, requieren confirmación y se rechazan en conexiones de solo lectura; las descargas leen en remoto y escriben en local, requieren confirmación y se permiten en conexiones de solo lectura; las rutas locales relativas se resuelven bajo el espacio de trabajo actual y el diálogo de confirmación muestra las rutas locales/remotas completas; solo archivos individuales.
 - **Redacción de auditoría**: cubre credenciales comunes de contraseñas/tokens/URL, bloques de claves privadas, SQL `IDENTIFIED BY`, argumentos de autenticación de Redis, credenciales de AWS/S3 y firmas de consulta de URL prefirmadas.
+- **Importar/exportar cuentas**: los archivos de exportación se cifran con una frase de contraseña del usuario (scrypt N=32768/r=8/p=1 + AES-256-GCM con cabecera autenticada) y solo contienen texto cifrado y metadatos de formato/KDF. La frase de contraseña nunca se guarda, registra, audita ni se incluye en instantáneas o avisos; las credenciales en claro solo existen en el llavero del SO, en la memoria de la mitad app (se limpia al terminar/cancelar/fallar) y como argumentos RPC locales transitorios a `vaultSeal`/`vaultOpen` del servidor (`node:crypto`), que solo se llaman tras confirmar la GUI `Servers.Endpoint().sameMachine === true`. La mitad ventana nunca lee credenciales del llavero y la instantánea de vista previa de importación no contiene credenciales ni rutas de archivo. La importación/exportación no escribe entradas de auditoría ni expone herramientas de IA.
 
 ## Limitaciones conocidas
 
@@ -164,6 +172,7 @@ Según el aprobador y el alcance efectivos, las operaciones se ejecutan directam
 - **MySQL**: en conexiones directas a MySQL 8 remoto con `caching_sha2_password` sin TLS, la autenticación puede fallar porque `allowPublicKeyRetrieval` está deshabilitado deliberadamente para evitar la sustitución de la clave pública RSA; usa un túnel SSH o una cuenta `mysql_native_password`. Actualmente no hay interfaz para CA TLS.
 - **Clasificación de solo lectura**: se basa en una lista blanca heurística y solo decide si se pide confirmación; no es un sandbox. Las conexiones de solo lectura rechazan operaciones clasificadas como escritura, pero las operaciones de lectura aún pueden leer datos sensibles y mostrarlos a la IA. La aprobación automática de IA es una comprobación auxiliar, no una garantía, y envía detalles de la operación (sin credenciales) al proveedor del modelo seleccionado.
 - **Múltiples espacios de trabajo**: sin sondeo de ventana, las tareas fallan tras el tiempo de espera de tareas no reclamadas y piden abrir el panel.
+- **Importar/exportar cuentas**: requiere un servidor OpenCode local (misma máquina); las exportaciones siempre se guardan en Descargas (sin selector de ubicación) y usan el formato fijo de sobre cifrado `.json`; una frase de contraseña olvidada no se puede recuperar; no se ofrece exportación en claro; no se transfieren ajustes globales, aprobaciones recordadas, entradas de auditoría ni known_hosts; la importación nunca prueba conexiones (verifícalas aparte).
 - **Compatibilidad**: verificado en OpenCode Desktop 2.6.7 (Bun 1.4.4) en Windows; los permisos POSIX de claves privadas y los backends Keychain/Secret Service en macOS/Linux se implementan según el contrato de la interfaz, pero no se han verificado individualmente en esas máquinas.
 
 ## Estructura del proyecto
@@ -179,6 +188,7 @@ src/
     redis-driver.js     controlador integrado Bun.RedisClient
     s3-driver.js        controlador integrado Bun.S3Client
     ssh-driver.js       controlador integrado ssh2 (ejecución SSH/SFTP/túneles)
+    vault-crypto.js     sobre cifrado de exportación de cuentas (scrypt + AES-256-GCM)
     parse.js            formato y truncado de resultados
     jobs.js             cola de tareas
     schema-sql.js       generación de SQL de esquema de tablas
@@ -188,8 +198,8 @@ gui/
   app.js                mitad app: conexiones/túneles/credenciales/auditoría/sondeo RPC/controladores integrados
   init.js               mitad window: panel, gestión de conexiones, acceso a la página de configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
-  lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   pruebas unitarias y pruebas de simulación de host (352 pruebas, 20 archivos)
+  lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
+test/                   pruebas unitarias y pruebas de simulación de host (385 pruebas, 22 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -202,14 +212,16 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `352/352` pruebas.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Actualmente pasan `385/385` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre cifrado, la selección de exportación parcial, la validación de la vista previa de importación y la aplicación/reversión simulada en host.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
 node --check src/lib/ssh-driver.js
+node --check src/lib/vault-crypto.js
 node --check gui/app.js
 node --check gui/init.js
+node --check gui/lib/vault.js
 ```
 
 ### Interfaz RPC local (referencia para desarrolladores)
@@ -223,6 +235,7 @@ Las mitades GUI y servidor se comunican mediante el RPC `remoteops`:
 - `s3Run` / `s3Cancel`: operaciones de objetos S3
 - `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`: sondeo SSH, ejecución de comandos y transferencias SFTP
 - `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`: túneles SSH de reenvío de puertos locales
+- `vaultSeal` / `vaultOpen`: sellar la carga de exportación de cuentas / leer y descifrar un archivo de exportación de cuentas cifrado con frase de contraseña (`node:crypto` en servidor; solo misma máquina)
 
 ## Contribución
 

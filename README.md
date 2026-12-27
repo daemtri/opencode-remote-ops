@@ -8,6 +8,7 @@ English | [简体中文](README.zh.md) | [繁體中文](README.zht.md) | [日本
 
 ## Features
 
+- **Account import/export**: from the Remote Ops settings page, export all or selected connections (SSH, MySQL, PostgreSQL, Redis, S3) with their OS-keychain credentials (SSH private keys/passphrases/passwords, DB/Redis passwords, S3 Secret Access Key/Session Token) to a passphrase-encrypted JSON file (scrypt + AES-256-GCM) in Downloads. Selecting a tunneled DB/Redis connection automatically includes and locks its SSH connection; import shows a credential-free preview and applies new/conflicting entries with skip-or-overwrite (overwrite disconnects, fully replaces credentials, and clears remembered approvals); requires a local (same-machine) OpenCode server.
 - **Unified connection management**: switch the side panel between **Operations** and **Connections**; search by name, host, or tag, filter by protocol and tags, and manage SSH, MySQL, PostgreSQL, Redis, and S3 connections. New/edit opens in a separate dialog; per-connection approval scope (follow global setting by default / writes only / all operations), a global approval approver (human / automatic model) and scope (inherit uses global; otherwise the stricter scope applies), and read-only connections are supported.
 - **Localized UI**: interface text follows OpenCode's language setting with Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, and French catalogs; other languages fall back to English, and open panels and dialogs refresh when the language changes.
 - **AI tool integration**: 14 tools covering connection creation and update (secure credential prompt for missing secrets, saved only after a passing connection test), SSH commands, SSH file upload/download, SQL queries, schema inspection, Redis commands, and S3 object operations. Also registers a short `remote-ops` skill that tells AI to call `remote_list_connections` first when a LAN/remote server, database, or saved connection is mentioned.
@@ -141,6 +142,12 @@ Depending on the effective approver and scope, operations run directly, are revi
 - **Remote Ops settings page**: the Settings buttons in the main panel footer and connection manager footer open the plugin's official OpenCode settings page directly via `Layout.OpenSettings("remote-ops")` (no separate settings dialog). It provides global approver (human / automatic), approval scope (writes only / all operations), approval model (shown for automatic approval), toggle "Save redacted output summary in audit", and clear audit records (with confirmation). It lists remembered approvals with per-item **Revoke** and **Clear remembered approvals** (with confirmation); deleting a connection clears that connection's remembered approvals.
 - **Clear** in the operation stream only clears the current session's in-memory display (including its subagent sessions) and resets its filters; it does not delete audit entries. By default each session keeps the latest 200 operations (the global cap follows the per-session setting) and audit retains the latest 500 entries; both can be changed in Settings (operations per session: 100/200/500/1000; audit entries: 200/500/1000/2000), and lowering a limit trims existing history immediately.
 
+### 4. Account import/export
+
+The Remote Ops settings page includes an **Account import/export** section. **Export** opens a selection dialog (all exportable connections are selected by default; selecting a tunneled DB/Redis connection auto-selects and locks its SSH connection; connections with an unresolvable tunnel are blocked). Confirm to enter the encryption passphrase twice (8–1024 characters), then the envelope is saved to Downloads as `remote-ops-accounts-YYYYMMDD-HHMMSS.json`. The file contains private keys and passwords; keep it and its passphrase safe.
+
+**Import** picks an export JSON file, prompts for its passphrase, and shows a preview with each connection's name, type, target, whether credentials are included, and status (new, same-name conflict, or invalid with reason). Choose **Skip existing (keep local)** or **Overwrite existing**; overwriting keeps the local connection ID and position, disconnects an active runtime, fully replaces metadata and credentials (absent optional or old-auth secrets are cleared), and clears that connection's remembered approvals only after success. Invalid entries are skipped, failures are reported in the settings notice, and import never tests or auto-connects connections.
+
 ## Security model
 
 - **Credentials live only in the OS keychain** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Stores contain only non-sensitive connection metadata (id, name, type, tags, read-only flag, target, `sshTunnel`, non-sensitive Redis/S3 fields, etc.), audit entries, settings, and remembered approval scope metadata (connection + tool + read/write only; never commands, SQL, secrets, or output).
@@ -155,6 +162,7 @@ Depending on the effective approver and scope, operations run directly, are revi
 - **SSH**: connection details and per-operation credentials are passed transiently to the server-side built-in `ssh2` driver over local RPC (same-machine server only); host keys are verified against the plugin data directory's `known_hosts`, with accept-new for unknown hosts written back; no temporary private key files and no system OpenSSH.
 - **SSH file transfer**: uses built-in `ssh2` SFTP (no local `scp`); uploads write remotely, require confirmation, and are rejected on read-only connections; downloads read remotely and write locally, require confirmation, and are allowed on read-only connections; relative local paths resolve under the current workspace and the confirmation dialog shows the full local/remote paths; single files only.
 - **Audit redaction**: covers common password/token/URL credentials, PEM key blocks, SQL `IDENTIFIED BY`, Redis auth arguments, AWS/S3 credentials, and presigned URL query signatures.
+- **Account import/export**: export files are encrypted with a user passphrase (scrypt N=32768/r=8/p=1 + AES-256-GCM with an authenticated header) and contain only ciphertext plus format/KDF metadata. The passphrase is never stored, logged, audited, or placed in snapshots or notices; plaintext credentials exist only in the OS keychain, app-half memory (cleared after finish/cancel/failure), and transient local RPC arguments to server `vaultSeal`/`vaultOpen` (`node:crypto`), which are called only after the GUI confirms `Servers.Endpoint().sameMachine === true`. The window half never reads keychain plaintext, and the import preview snapshot contains no credentials or file paths. Export/import write no audit entries and expose no AI tools.
 
 ## Known limitations
 
@@ -164,6 +172,7 @@ Depending on the effective approver and scope, operations run directly, are revi
 - **MySQL**: direct remote MySQL 8 connections using `caching_sha2_password` without TLS may fail because `allowPublicKeyRetrieval` is deliberately disabled to avoid RSA public-key substitution; use an SSH tunnel or a `mysql_native_password` account. No TLS CA UI is provided.
 - **Read-only classification**: heuristic whitelist only; it decides whether confirmation is required, not a sandbox. Read-only connections reject write-classified operations, but read operations may still read sensitive data and show it to AI. AI auto-approval is an advisory check, not a guarantee, and sends operation details (not credentials) to the selected model provider.
 - **Multi-workspace**: without a window polling, jobs fail after the unclaimed timeout and ask the user to open the panel.
+- **Account import/export**: requires a local (same-machine) OpenCode server; exports always go to Downloads (no save-location picker) and use the fixed `.json` encrypted envelope format; a forgotten passphrase cannot be recovered; plaintext export is not offered; global settings, remembered approvals, audit entries, and known_hosts are not transferred; imports never test connections (verify them separately).
 - **Compatibility**: verified on OpenCode Desktop 2.6.7 (Bun 1.4.4) on Windows; POSIX private-key permissions and Keychain/Secret Service backends on macOS/Linux are implemented to the service contract but have not been individually verified on those platforms.
 
 ## Project structure
@@ -179,6 +188,7 @@ src/
     redis-driver.js     Bun.RedisClient built-in driver
     s3-driver.js        Bun.S3Client built-in driver
     ssh-driver.js       ssh2 built-in driver (SSH exec/SFTP/tunnels)
+    vault-crypto.js     scrypt + AES-256-GCM account export envelope
     parse.js            result formatting and truncation
     jobs.js             job queue
     schema-sql.js       schema SQL builder
@@ -188,8 +198,8 @@ gui/
   app.js                app half: connections/tunnels/credentials/audit/RPC polling/drivers
   init.js               window half: panel, connection manager, settings page entry, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
-  lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages)
-test/                   unit tests and host simulation tests (352 tests, 20 files)
+  lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages/vault)
+test/                   unit tests and host simulation tests (385 tests, 22 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -202,14 +212,16 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `352/352` tests pass.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. Currently `385/385` tests pass. Account import/export tests cover the vault crypto envelope, partial export selection, import preview validation, and host-simulated apply/rollback.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
 node --check src/lib/ssh-driver.js
+node --check src/lib/vault-crypto.js
 node --check gui/app.js
 node --check gui/init.js
+node --check gui/lib/vault.js
 ```
 
 ### Local RPC methods (developer reference)
@@ -223,6 +235,7 @@ The GUI and server halves communicate over the `remoteops` RPC:
 - `s3Run` / `s3Cancel`: S3 object operations
 - `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`: SSH probe, command execution and SFTP transfers
 - `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`: SSH local port forwarding tunnels
+- `vaultSeal` / `vaultOpen`: seal an account export payload / read and decrypt a passphrase-encrypted account export file (server `node:crypto`; same-machine only)
 
 ## Contributing
 

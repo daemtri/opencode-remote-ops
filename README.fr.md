@@ -8,6 +8,7 @@
 
 ## Fonctionnalités
 
+- **Import/export de comptes** : depuis la page de paramètres Remote Ops, exportez tout ou partie des connexions (SSH, MySQL, PostgreSQL, Redis, S3) avec leurs identifiants du trousseau de l'OS (clés privées/phrases de passe/mots de passe SSH, mots de passe BD/Redis, Secret Access Key/Session Token S3) vers un fichier JSON chiffré par phrase de passe (scrypt + AES-256-GCM) dans Téléchargements. Sélectionner une connexion BD/Redis avec tunnel SSH inclut et verrouille automatiquement sa connexion SSH ; l'import affiche un aperçu sans identifiants et applique ignorer ou remplacer pour les conflits de même type et même nom (remplacer déconnecte, remplace intégralement les identifiants et efface les approbations mémorisées) ; nécessite un serveur OpenCode local (même machine).
 - **Gestion unifiée des connexions** : le panneau latéral bascule entre **Opérations** et **Connexions** ; la vue Connexions permet de rechercher par nom, hôte ou étiquette, de filtrer par protocole et étiquettes et de gérer les connexions SSH, MySQL, PostgreSQL, Redis et S3. La création/modification s'effectue dans une boîte de dialogue séparée ; la portée d'approbation par connexion (suivre le paramètre global, par défaut / écritures uniquement / toutes les opérations ; si elle suit le global, la portée globale s'applique, sinon la plus stricte) et la portée globale, l'approbateur global (humain / modèle automatique), les connexions en lecture seule et la connexion automatique sont pris en charge.
 - **Interface multilingue** : les textes de l'interface suivent la langue d'OpenCode ; langues intégrées : chinois simplifié, chinois traditionnel, anglais, japonais, coréen, allemand, espagnol et français ; les autres langues basculent vers l'anglais, et les panneaux et boîtes de dialogue ouverts se mettent à jour en temps réel lors du changement de langue.
 - **Intégration des outils IA** : 14 outils couvrant l'ajout/la mise à jour de connexions (les identifiants manquants sont demandés dans une boîte de dialogue sécurisée, l'enregistrement n'a lieu qu'après réussite du test de connexion), l'exécution SSH, l'envoi/téléchargement de fichiers SSH, les requêtes SQL, l'inspection de schéma de tables, les commandes Redis et les opérations sur les objets S3. Enregistre aussi une courte compétence `remote-ops` qui demande à l'IA d'appeler d'abord `remote_list_connections` lorsqu'un serveur LAN/distant, une base de données ou une connexion enregistrée est mentionné.
@@ -141,6 +142,12 @@ Selon l'approbateur et la portée effectifs, les opérations s'exécutent direct
 - **Page de paramètres Remote Ops** : les boutons Paramètres en bas du panneau principal et de la vue Connexions ouvrent directement la page de paramètres officielle d'OpenCode (`Layout.OpenSettings("remote-ops")`, sans boîte de dialogue de paramètres séparée) ; elle propose l'approbation globale par (humain / automatique), la portée d'approbation (écritures uniquement / toutes les opérations), le modèle d'approbation (pour l'approbation automatique), l'option « Enregistrer le résumé de sortie masqué dans l'audit » et l'effacement des enregistrements d'audit (avec confirmation). Elle liste aussi les approbations mémorisées avec **Révoquer** par élément et **Effacer les approbations mémorisées** (avec confirmation) ; supprimer une connexion efface ses approbations mémorisées.
 - **Effacer** dans le flux d'opérations ne vide que l'affichage en mémoire et les filtres de la session en cours (sous-agents inclus), sans supprimer l'audit ; par défaut chaque session conserve les 200 dernières opérations (la limite globale suit le réglage par session) et l'audit conserve au maximum 500 entrées ; les deux se règlent dans les paramètres (opérations par session : 100/200/500/1000 ; entrées d'audit : 200/500/1000/2000), et baisser une limite tronque immédiatement l'historique existant.
 
+### 4. Import/export de comptes
+
+La page de paramètres Remote Ops comporte une section **Import/export de comptes**. **Exporter** ouvre une boîte de sélection (toutes les connexions exportables sont sélectionnées par défaut ; sélectionner une connexion BD/Redis avec tunnel SSH sélectionne et verrouille automatiquement sa connexion SSH ; les connexions dont la cible de tunnel est introuvable sont bloquées). Après confirmation, la phrase de passe de chiffrement est demandée deux fois (8 à 1024 caractères), puis l'enveloppe chiffrée est enregistrée dans Téléchargements sous `remote-ops-accounts-YYYYMMDD-HHMMSS.json`. Le fichier contient des clés privées et des mots de passe : conservez le fichier et la phrase de passe en lieu sûr.
+
+**Importer** choisit un fichier JSON d'export, demande sa phrase de passe et affiche un aperçu indiquant nom, type, cible, présence d'identifiants et statut (nouvelle, conflit de nom ou invalide avec motif). Choisissez **Ignorer les existantes (conserver les locales)** ou **Remplacer les existantes** ; remplacer conserve l'ID et la position locale de la connexion, déconnecte une instance active, remplace intégralement les métadonnées et identifiants (les identifiants optionnels absents ou d'ancienne authentification sont effacés) et efface les approbations mémorisées de cette connexion uniquement après succès. Les entrées invalides sont ignorées, les échecs sont signalés dans l'avis des paramètres ; l'import ne teste ni ne connecte jamais les connexions.
+
 ## Modèle de sécurité
 
 - **Identifiants stockés uniquement dans le keychain de l'OS** (Windows Credential Manager / macOS Keychain / Linux Secret Service). Le Store ne contient que les métadonnées non sensibles des connexions (id, nom, type, étiquettes, indicateur lecture seule, cible, `sshTunnel`, champs non sensibles Redis/S3, etc.), l'audit, les paramètres et les métadonnées de portée des approbations mémorisées (connexion + outil + lecture/écriture uniquement ; jamais de commandes, SQL, identifiants ni sortie).
@@ -155,6 +162,7 @@ Selon l'approbateur et la portée effectifs, les opérations s'exécutent direct
 - **SSH** : les détails de connexion et les identifiants de chaque opération sont transmis temporairement au pilote intégré `ssh2` côté serveur via le RPC local (serveur sur la même machine uniquement) ; les clés d'hôte sont vérifiées par rapport au fichier `known_hosts` du répertoire de données du plugin, avec accept-new pour les hôtes inconnus réécrit ; aucun fichier temporaire de clé privée et aucun OpenSSH système.
 - **Transfert de fichiers SSH** : utilise le SFTP intégré de `ssh2` (sans `scp` local) ; les envois écrivent à distance, demandent une confirmation et sont refusés sur les connexions en lecture seule ; les téléchargements lisent à distance et écrivent localement, demandent une confirmation et sont autorisés sur les connexions en lecture seule ; les chemins locaux relatifs sont résolus dans l'espace de travail courant et la boîte de confirmation affiche les chemins locaux/distants complets ; fichiers uniques uniquement.
 - **Masquage d'audit** : couvre les identifiants courants de type mot de passe/token/URL, les blocs de clés privées, SQL `IDENTIFIED BY`, les arguments d'authentification Redis, les identifiants AWS/S3 et les signatures de requête des URL pré-signées.
+- **Import/export de comptes** : les fichiers d'export sont chiffrés avec une phrase de passe utilisateur (scrypt N=32768/r=8/p=1 + AES-256-GCM avec en-tête authentifié) et ne contiennent que le texte chiffré et les métadonnées de format/KDF. La phrase de passe n'est jamais enregistrée, journalisée, auditée ni placée dans les instantanés ou avis ; les identifiants en clair n'existent que dans le trousseau de l'OS, la mémoire de la moitié app (libérée après fin/annulation/échec) et comme arguments RPC locaux transitoires vers `vaultSeal`/`vaultOpen` du serveur (`node:crypto`), appelés uniquement après confirmation par la GUI que `Servers.Endpoint().sameMachine === true`. La moitié fenêtre ne lit jamais les identifiants en clair du trousseau, et l'instantané d'aperçu d'import ne contient ni identifiants ni chemins de fichiers. L'import/export n'écrit pas d'entrées d'audit et n'expose aucun outil IA.
 
 ## Limitations connues
 
@@ -164,6 +172,7 @@ Selon l'approbateur et la portée effectifs, les opérations s'exécutent direct
 - **MySQL** : pour les connexions directes à un MySQL 8 distant utilisant `caching_sha2_password` sans TLS, l'authentification peut échouer car `allowPublicKeyRetrieval` est volontairement désactivé afin d'éviter la substitution de clé publique RSA ; utilisez un tunnel SSH ou un compte `mysql_native_password`. Aucune interface de CA TLS n'est proposée actuellement.
 - **Classification lecture seule** : liste blanche heuristique servant uniquement à décider si une confirmation est nécessaire ; ce n'est pas un sandbox. Les connexions en lecture seule refusent les opérations classées en écriture, mais les lectures peuvent tout de même lire des données sensibles et les montrer à l'IA. L'approbation automatique par IA est un contrôle indicatif, pas une garantie, et envoie les détails de l'opération (sans identifiants) au fournisseur du modèle sélectionné.
 - **Multi-espaces de travail** : sans sondage de fenêtre, les tâches échouent après le délai d'attente des tâches non réclamées et invitent à ouvrir le panneau.
+- **Import/export de comptes** : nécessite un serveur OpenCode local (même machine) ; les exports vont toujours dans Téléchargements (aucun choix d'emplacement) et utilisent le format d'enveloppe chiffrée `.json` fixe ; une phrase de passe oubliée est irrécupérable ; l'export en clair n'est pas proposé ; les paramètres globaux, approbations mémorisées, entrées d'audit et known_hosts ne sont pas transférés ; l'import ne teste jamais les connexions (vérifiez-les séparément).
 - **Compatibilité** : vérifié sur OpenCode Desktop 2.6.7 (Bun 1.4.4) sous Windows ; les permissions POSIX des clés privées et les backends Keychain/Secret Service sous macOS/Linux sont implémentés selon le contrat d'interface, mais n'ont pas été vérifiés individuellement sur ces plateformes.
 
 ## Structure du projet
@@ -179,6 +188,7 @@ src/
     redis-driver.js     pilote intégré Bun.RedisClient
     s3-driver.js        pilote intégré Bun.S3Client
     ssh-driver.js       pilote intégré ssh2 (exécution SSH/SFTP/tunnels)
+    vault-crypto.js     enveloppe chiffrée d'export de comptes (scrypt + AES-256-GCM)
     parse.js            formatage et troncature des résultats
     jobs.js             file de tâches
     schema-sql.js       construction du SQL de schéma de tables
@@ -188,8 +198,8 @@ gui/
   app.js                moitié app : connexions/tunnels/identifiants/audit/sondage RPC/pilotes intégrés
   init.js               moitié window : panneau, gestion des connexions, accès à la page de paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
-  lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages)
-test/                   tests unitaires et tests de simulation d'hôte (352 tests, 20 fichiers)
+  lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
+test/                   tests unitaires et tests de simulation d'hôte (385 tests, 22 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -202,14 +212,16 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `352/352` tests passent.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Actuellement, `385/385` tests passent. Les tests d'import/export de comptes couvrent l'enveloppe chiffrée, la sélection d'export partiel, la validation de l'aperçu d'import et l'application/annulation simulée côté hôte.
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
 node --check src/lib/ssh-driver.js
+node --check src/lib/vault-crypto.js
 node --check gui/app.js
 node --check gui/init.js
+node --check gui/lib/vault.js
 ```
 
 ### Interface RPC locale (référence développeur)
@@ -223,6 +235,7 @@ La GUI et la moitié serveur communiquent via le RPC `remoteops` :
 - `s3Run` / `s3Cancel` : opérations sur les objets S3
 - `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` : sonde SSH, exécution de commandes et transferts SFTP
 - `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus` : tunnels SSH de redirection de ports locaux
+- `vaultSeal` / `vaultOpen` : sceller la charge d'export des comptes / lire et déchiffrer un fichier d'export de comptes chiffré par phrase de passe (`node:crypto` côté serveur ; même machine uniquement)
 
 ## Contribution
 

@@ -8,6 +8,7 @@
 
 ## 功能特性
 
+- **帳號匯入匯出**：在 Remote Ops 設定頁可將全部或勾選的部分連線（SSH / MySQL / PostgreSQL / Redis / S3）連同系統鑰匙圈憑證（SSH 私密金鑰/金鑰口令/SSH 密碼、DB/Redis 密碼、S3 Secret Access Key/Session Token）匯出為口令加密的 JSON 檔案（scrypt + AES-256-GCM）並儲存到下載目錄；勾選使用 SSH 通道的 DB/Redis 連線會自動包含並鎖定其 SSH 連線。匯入顯示不含憑證的預覽，並對同類型同名連線選擇略過或覆寫（覆寫會中斷連線、完整替換憑證並清除已記住的授權）；需要本機 OpenCode server。
 - **統一的連線管理**：側邊面板可在「操作串流 / 連線管理」間切換；連線管理支援依名稱/主機/標籤搜尋、依協定與標籤篩選，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新增/編輯使用獨立彈窗；支援連線審批範圍（跟隨全域設定，預設 / 僅寫入操作 / 所有操作；跟隨全域時使用全域範圍，否則取較嚴格的一項）、全域審批方式（人工 / 自動審批模型）、唯讀連線與自動連線。
 - **多語言介面**：介面文字跟隨 OpenCode 的語言設定，內建簡體中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他語言回退英文，切換語言時面板與彈窗即時重新整理。
 - **AI 工具整合**：提供新增/修改連線（缺少憑證時以安全彈窗收集、儲存前必須測試通過）、SSH 執行、SSH 檔案上傳/下載、SQL 查詢、資料表結構檢視、Redis 命令與 S3 物件操作共 14 個工具；並註冊簡短的 `remote-ops` skill，提示 AI 在使用者提到區域網路/遠端伺服器、資料庫或已儲存連線時先呼叫 `remote_list_connections`。
@@ -141,6 +142,12 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **Remote Ops 設定頁**：主面板底部與連線管理底部的設定按鈕透過 OpenCode 官方設定頁（`Layout.OpenSettings("remote-ops")`）直接開啟（不再使用獨立設定彈窗）；提供全域審批方式（人工 / 自動）、審批範圍（僅寫入操作 / 所有操作）、審批模型（自動審批時顯示）；開關「稽核時儲存遮蔽後的輸出摘要」，清除稽核記錄（需確認）；同時列出已記住的授權，可逐條 **撤銷** 或 **清除已記住的授權**（需確認）；刪除連線會清理該連線的已記住授權。
 - 操作串流「清除」只清除目前工作階段（含其子代理工作階段）記憶體中的顯示並重設其篩選，不刪除稽核；預設每個工作階段保留最近 200 筆操作（全域上限隨各工作階段設定聯動），稽核保留最近 500 筆；可在設定中調整檔位（每工作階段操作數 100/200/500/1000，稽核筆數 200/500/1000/2000），調低會立即裁剪既有歷史。
 
+### 4. 帳號匯入匯出
+
+Remote Ops 設定頁提供「帳號匯入匯出」區段。點擊**匯出**會開啟連線選擇視窗（預設全選可匯出連線；勾選使用 SSH 通道的 DB/Redis 連線會自動選取並鎖定其 SSH 連線；通道目標無法解析的連線會被阻擋）。確認後兩次輸入加密口令（8–1024 個字元），隨後加密信封儲存到下載目錄，檔名為 `remote-ops-accounts-YYYYMMDD-HHMMSS.json`。檔案包含私密金鑰與密碼，請妥善保管檔案與口令。
+
+**匯入**會先選擇匯出 JSON 檔案、輸入解密口令，再顯示預覽（每個連線的名稱、類型、目標、是否含憑證，以及狀態：新增、同名衝突或無效及原因）。可選擇**略過同名（保留本機）**或**覆寫同名**；覆寫會保留本機連線 ID 與位置、中斷作用中的執行階段、完整替換中繼資料與憑證（檔案中沒有的選用憑證或舊認證方式殘留會清除），且僅在成功後清除該連線已記住的授權。無效項目會被略過，失敗原因顯示在設定頁通知中；匯入從不測試或自動連線。
+
 ## 安全模型
 
 - **憑證只存於 OS 鑰匙圈**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只儲存非敏感連線中繼資料（id、名稱、類型、標籤、唯讀標記、目標、`sshTunnel`、Redis/S3 非敏感欄位等）、稽核、設定與已記住的授權範圍中繼資料（僅連線 + 工具 + 讀/寫，絕不儲存命令、SQL、憑證或輸出）。
@@ -155,6 +162,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **SSH**：連線位址與本次憑證透過本機 RPC 暫時傳給 server 端內建 `ssh2` 驅動程式（僅同機 server）；主機金鑰依外掛資料目錄 `known_hosts` 驗證，未知主機按 accept-new 寫回；不產生暫存私鑰檔案、不呼叫系統 OpenSSH。
 - **SSH 檔案傳輸**：使用內建 `ssh2` SFTP（不呼叫本機 `scp`）；上傳會寫入遠端，需確認且唯讀連線拒絕；下載會讀取遠端並寫入本機，需確認但唯讀連線允許；本機相對路徑基於目前工作區解析，確認視窗顯示完整本機/遠端路徑；僅支援單一檔案。
 - **稽核遮蔽**：涵蓋常見密碼/Token/URL 憑證、私鑰區塊、SQL `IDENTIFIED BY`、Redis 驗證參數、AWS/S3 憑證與預先簽署查詢簽章。
+- **帳號匯入匯出**：匯出檔案使用使用者口令加密（scrypt N=32768/r=8/p=1 + AES-256-GCM，檔案標頭參與認證），只含密文與格式/KDF 中繼資料。口令不會儲存、寫入日誌/稽核，也不會進入快照或通知；明文憑證只存在於系統鑰匙圈、app 半邊記憶體（完成/取消/失敗後清除）以及 server `vaultSeal`/`vaultOpen` 的瞬時本機 RPC 參數（`node:crypto`），並且只有在 GUI 確認 `Servers.Endpoint().sameMachine === true` 後才會呼叫。視窗半邊從不讀取鑰匙圈明文，匯入預覽快照不含憑證或檔案路徑。匯入匯出不寫稽核項目，也不提供 AI 工具。
 
 ## 已知限制
 
@@ -164,6 +172,7 @@ AI 會先呼叫 `remote_list_connections` 取得 `connectionId`，再呼叫對�
 - **MySQL**：直連遠端 MySQL 8 預設使用 `caching_sha2_password` 且未啟用 TLS 時，為避免 RSA 公鑰替換而不啟用 `allowPublicKeyRetrieval`，可能驗證失敗；請使用 SSH 通道或 `mysql_native_password` 帳號。目前不提供 TLS CA UI。
 - **唯讀分類**：基於啟發式白名單，僅用於決定是否彈出確認；並非沙箱。唯讀連線拒絕寫入分類操作，但唯讀操作仍可能讀取敏感資料並展示給 AI。AI 自動審批僅為輔助判斷，不保證絕對安全，並會將操作內容（不含憑證）傳送給所選模型供應商。
 - **多工作區**：無視窗輪詢時，工作會在未認領逾時後失敗並提示開啟面板。
+- **帳號匯入匯出**：需要本機（同機）OpenCode server；匯出始終儲存到下載目錄（無位置選擇器），使用固定 `.json` 加密信封格式；忘記口令無法復原；不提供明文匯出；不傳遞全域設定、已記住的授權、稽核記錄與 known_hosts；匯入從不測試連線（請自行驗證）。
 - **相容性**：已於 OpenCode Desktop 2.6.7（Bun 1.4.4）與 Windows 環境驗證；macOS/Linux 的 POSIX 私鑰權限、Keychain/Secret Service 後端依介面契約實作，尚未逐一於實機驗證。
 
 ## 專案結構
@@ -179,6 +188,7 @@ src/
     redis-driver.js     Bun.RedisClient 內建驅動程式
     s3-driver.js        Bun.S3Client 內建驅動程式
     ssh-driver.js       ssh2 內建驅動程式（SSH 執行/SFTP/通道）
+    vault-crypto.js     帳號匯出口令加密信封（scrypt + AES-256-GCM）
     parse.js            結果格式化與截斷
     jobs.js             工作佇列
     schema-sql.js       資料表結構 SQL 建構
@@ -188,8 +198,8 @@ gui/
   app.js                app 半邊：連線/通道/憑證/稽核/RPC 輪詢/內建驅動程式
   init.js               window 半邊：面板、連線管理、設定頁入口、確認彈窗
   locales/              zh / zht / en / ja / ko / de / es / fr 介面文字（跟隨 OpenCode 語言設定）
-  lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages）
-test/                   單元測試與宿主模擬測試（352 個測試，20 個檔案）
+  lib/                  GUI CJS 純邏輯（secrets/redact/audit/commands/schema/parse/messages/vault）
+test/                   單元測試與宿主模擬測試（385 個測試，22 個檔案）
 test-support/           測試輔助（I18n 模擬）
 docs/                   設計規格與實作計畫
 ```
@@ -202,14 +212,16 @@ npm test
 node --test
 ```
 
-測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `352/352` 測試通過。
+測試涵蓋讀寫分類、內建驅動程式（含真實 Bun S3 環境隔離回歸與 ssh2 主機金鑰/執行/SFTP/通道驅動）、RPC 驗證/遮蔽、GUI 連線模型與表單、審批方式/範圍與模型結果處理、多語言介面與文案、宿主模擬執行/確認/取消/稽核等。目前 `385/385` 測試通過。 帳號匯入匯出測試涵蓋加密信封、部分匯出選擇、匯入預覽驗證以及宿主模擬的套用/回復。
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
 node --check src/lib/ssh-driver.js
+node --check src/lib/vault-crypto.js
 node --check gui/app.js
 node --check gui/init.js
+node --check gui/lib/vault.js
 ```
 
 ### 本機 RPC 介面（開發者參考）
@@ -223,6 +235,7 @@ GUI 與 server 半邊透過 `remoteops` RPC 通訊：
 - `s3Run` / `s3Cancel`：S3 物件操作
 - `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`：SSH 探測、命令執行與 SFTP 傳輸
 - `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`：SSH 本機連接埠轉送通道
+- `vaultSeal` / `vaultOpen`：封裝帳號匯出裝載 / 讀取並解密口令加密的帳號匯出檔案（server `node:crypto`；僅同機可用）
 
 ## 貢獻
 

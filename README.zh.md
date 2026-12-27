@@ -8,6 +8,7 @@
 
 ## 功能特性
 
+- **账号导入导出**：在 Remote Ops 设置页可将全部或勾选的部分连接（SSH / MySQL / PostgreSQL / Redis / S3）连同系统钥匙串凭据（SSH 私钥/私钥口令/SSH 密码、DB/Redis 密码、S3 Secret Access Key/Session Token）导出为口令加密的 JSON 文件（scrypt + AES-256-GCM）并保存到下载目录；勾选使用 SSH 隧道的 DB/Redis 连接会自动包含并锁定其 SSH 连接。导入显示不含凭据的预览，并对同类型同名连接选择跳过或覆盖（覆盖会断开连接、完整替换凭据并清除已记住的授权）；需要本机 OpenCode server。
 - **统一连接管理**：侧边面板可在「操作流 / 连接管理」间切换；连接管理支持按名称/主机/标签搜索、按协议与标签筛选，SSH、MySQL、PostgreSQL、Redis、S3 集中管理，新建/编辑使用独立弹窗；支持连接级审批范围（跟随全局设置，默认 / 仅写操作 / 所有操作；跟随全局时使用全局范围，否则取更严格的一项）、全局审批方式（人工 / 自动审批模型）、只读连接和自动连接。
 - **多语言界面**：界面文案跟随 OpenCode 的语言设置，内置简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français；其他语言回退英文，语言切换时面板与弹窗实时刷新。
 - **AI 工具集成**：提供添加/修改连接（缺失凭据时安全弹窗收集、保存前必须测试通过）、SSH 执行、SSH 文件上传/下载、SQL 查询、表结构查看、Redis 命令和 S3 对象操作共 14 个工具；并注册简短的 `remote-ops` skill，提示 AI 在用户提到局域网/远程服务器、数据库或已保存连接时先调用 `remote_list_connections`。
@@ -141,6 +142,12 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **Remote Ops 设置页**：主面板底部与连接管理底部的「设置」按钮通过 OpenCode 官方设置页（`Layout.OpenSettings("remote-ops")`）直接打开（不再使用独立设置弹窗）；提供全局审批方式（人工 / 自动）、审批范围（仅写操作 / 所有操作）、审批模型（自动审批时显示）；开关「审计保存脱敏输出摘要」，清空审计记录（需确认）；同时列出已记住的授权，可逐条 **撤销** 或 **清空已记住的授权**（需确认）；删除连接会清理该连接的已记住授权。
 - 操作流「清空」只清除当前会话（含其子代理会话）内存中的显示并复位其筛选，不删除审计；默认每个会话保留最近 200 条操作（全局上限随每会话设置联动），审计保留最近 500 条；可在设置中调整档位（每会话操作数 100/200/500/1000，审计条数 200/500/1000/2000），调低会立即裁剪已有历史。
 
+### 4. 账号导入导出
+
+Remote Ops 设置页提供「账号导入导出」分区。点击**导出**会打开连接选择弹窗（默认全选可导出连接；勾选使用 SSH 隧道的 DB/Redis 连接会自动选中并锁定其 SSH 连接；隧道目标无法解析的连接会被阻止）。确认后两次输入加密口令（8–1024 个字符），随后加密信封保存到下载目录，文件名为 `remote-ops-accounts-YYYYMMDD-HHMMSS.json`。文件包含私钥与密码，请妥善保管文件与口令。
+
+**导入**会先选择导出 JSON 文件、输入解密口令，再显示预览（每个连接的名称、类型、目标、是否含凭据，以及状态：新增、同名冲突或无效及原因）。可选择**跳过同名（保留本机）**或**覆盖同名**；覆盖会保留本机连接 ID 与位置、断开活动运行时、完整替换元数据与凭据（文件中没有的可选凭据或旧认证方式残留会清除），且仅在成功后清除该连接已记住的授权。无效条目会被跳过，失败原因显示在设置页通知中；导入从不测试或自动连接连接。
+
 ## 安全模型
 
 - **凭据只存 OS keychain**（Windows Credential Manager / macOS Keychain / Linux Secret Service）。Store 只保存非敏感连接元数据（id、名称、类型、标签、只读标记、目标、`sshTunnel`、Redis/S3 非敏感字段等）、审计、设置和已记住的授权范围元数据（仅连接 + 工具 + 读/写，绝不保存命令、SQL、凭据或输出）。
@@ -155,6 +162,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **SSH**：连接地址与本次凭据通过本地 RPC 临时传给 server 端内置 `ssh2` 驱动（仅同机 server）；主机密钥按插件数据目录 `known_hosts` 校验，未知主机按 accept-new 写回；不生成临时私钥文件、不调用系统 OpenSSH。
 - **SSH 文件传输**：使用内置 `ssh2` SFTP（不调用本机 `scp`）；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
 - **审计脱敏**：覆盖常见密码/Token/URL 凭据、私钥块、SQL `IDENTIFIED BY`、Redis 认证参数、AWS/S3 凭据与预签名查询签名。
+- **账号导入导出**：导出文件使用用户口令加密（scrypt N=32768/r=8/p=1 + AES-256-GCM，文件头参与认证），只含密文与格式/KDF 元数据。口令不会保存、记录到日志/审计，也不会进入快照或通知；明文凭据只存在于系统钥匙串、app 半边内存（完成/取消/失败后清除）以及 server `vaultSeal`/`vaultOpen` 的瞬时本地 RPC 参数（`node:crypto`），并且只有在 GUI 确认 `Servers.Endpoint().sameMachine === true` 后才会调用。窗口半边从不读取钥匙串明文，导入预览快照不含凭据或文件路径。导入导出不写审计条目，也不提供 AI 工具。
 
 ## 已知限制
 
@@ -164,6 +172,7 @@ AI 会先调用 `remote_list_connections` 获取 `connectionId`，再调用对�
 - **MySQL**：直连远程 MySQL 8 默认 `caching_sha2_password` 且未启用 TLS 时，为避免 RSA 公钥替换不启用 `allowPublicKeyRetrieval`，可能认证失败；请使用 SSH 隧道或 `mysql_native_password` 账号。当前不提供 TLS CA UI。
 - **只读分类**：基于启发式白名单，仅用于决定是否弹确认；不是沙箱。只读连接拒绝写分类操作，但只读操作仍可能读取敏感数据并展示给 AI。AI 自动审批只是辅助判断，不保证绝对安全，并会将操作内容（不含凭据）发送给所选模型提供商。
 - **多工作区**：无窗口轮询时任务会在未认领超时后失败并提示打开面板。
+- **账号导入导出**：需要本机（同机）OpenCode server；导出始终保存到下载目录（无位置选择器），使用固定 `.json` 加密信封格式；忘记口令无法恢复；不提供明文导出；不传递全局设置、已记住的授权、审计记录与 known_hosts；导入从不测试连接（请自行验证）。
 - **兼容性**：在 OpenCode Desktop 2.6.7（Bun 1.4.4）和 Windows 环境验证；macOS/Linux 的 POSIX 私钥权限、Keychain/Secret Service 后端按接口契约实现，尚未逐一真机验证。
 
 ## 项目结构
@@ -179,6 +188,7 @@ src/
     redis-driver.js     Bun.RedisClient 内置驱动
     s3-driver.js        Bun.S3Client 内置驱动
     ssh-driver.js       ssh2 内置驱动（SSH 执行/SFTP/隧道）
+    vault-crypto.js     账号导出口令加密信封（scrypt + AES-256-GCM）
     parse.js            结果格式化与截断
     jobs.js             任务队列
     schema-sql.js       表结构 SQL 构造
@@ -188,8 +198,8 @@ gui/
   app.js                app 半边：连接/隧道/凭据/审计/RPC 轮询/内置驱动
   init.js               window 半边：面板、连接管理、设置页入口、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
-  lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages）
-test/                   单元测试与宿主模拟测试（352 个测试，20 个文件）
+  lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages/vault）
+test/                   单元测试与宿主模拟测试（385 个测试，22 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -202,14 +212,16 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `352/352` 测试通过。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。当前 `385/385` 测试通过。 账号导入导出测试覆盖加密信封、部分导出选择、导入预览校验以及宿主模拟的应用/回滚。
 
 ```bash
 node --check src/server.js
 node --check src/lib/s3-driver.js
 node --check src/lib/ssh-driver.js
+node --check src/lib/vault-crypto.js
 node --check gui/app.js
 node --check gui/init.js
+node --check gui/lib/vault.js
 ```
 
 ### 本地 RPC 接口（开发者参考）
@@ -223,6 +235,7 @@ GUI 与 server 半边通过 `remoteops` RPC 通信：
 - `s3Run` / `s3Cancel`：S3 对象操作
 - `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel`：SSH 探测、命令执行与 SFTP 传输
 - `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`：SSH 本地端口转发隧道
+- `vaultSeal` / `vaultOpen`：封装账号导出载荷 / 读取并解密口令加密的账号导出文件（server `node:crypto`；仅同机可用）
 
 ## 贡献
 

@@ -15,6 +15,7 @@ const {
 const { formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
 const messages = require("./lib/messages.js");
+const vaultLib = require("./lib/vault.js");
 
 const CONTRACT_ID = "remote-ops";
 const RPC_ID = "remoteops";
@@ -167,6 +168,10 @@ module.exports = plugin.defineApp((ctx) => {
   let knownHostsError = "";
   let knownHostsReady = null;
   let reportedLocale = "";
+  let vaultBusy = false;
+  let vaultImport = null;
+  let vaultImportCandidate = null;
+  let vaultImportSeq = 0;
 
   // ------------------------------------------------------------------ utils
 
@@ -479,13 +484,18 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  function generateConnectionId() {
-    const existing = new Set(readConnections().map((c) => c.id));
+  function generateConnectionId(usedIds) {
+    const existing =
+      usedIds instanceof Set ? usedIds : new Set(readConnections().map((c) => c.id));
     for (let i = 0; i < 5; i++) {
       const id = "c-" + safeRandomId().slice(0, 12);
       if (id.length > 3 && !existing.has(id)) return id;
     }
-    return "c-" + Date.now().toString(36) + "-" + ++idCounter;
+    let id = "c-" + Date.now().toString(36) + "-" + ++idCounter;
+    while (existing.has(id)) {
+      id = "c-" + Date.now().toString(36) + "-" + ++idCounter;
+    }
+    return id;
   }
 
   // ------------------------------------------------------------- snapshots
@@ -566,6 +576,15 @@ module.exports = plugin.defineApp((ctx) => {
       rememberedApprovals: snapshotRememberedApprovals(),
       settings: readSettings(),
       secretsAvailable: secretsAvailable(),
+      vaultBusy: vaultBusy === true,
+      vaultImport: vaultImport
+        ? {
+            id: vaultImport.id,
+            windowId: vaultImport.windowId,
+            entries: (vaultImport.entries || []).map((entry) => ({ ...entry })),
+            counts: { ...(vaultImport.counts || {}) },
+          }
+        : null,
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
       connectionTest: connectionTest ? { ...connectionTest } : null,
       auditCount: readAudit().length,
@@ -894,8 +913,10 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
-  async function persistConnection(payload, prev) {
-    const id = prev ? prev.id : generateConnectionId();
+  async function persistConnection(payload, prev, options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const id = prev ? prev.id : String(opts.id || generateConnectionId());
+    const replaceSecrets = opts.replaceSecrets === true;
     const kind = payload.kind;
     const auth = kind === "ssh" ? (payload.auth === "password" ? "password" : "key") : "";
     const keyBase = secretKey(id, "sshKey");
@@ -944,6 +965,14 @@ module.exports = plugin.defineApp((ctx) => {
           }
           if (payload.sshPassphrase) {
             await setSecretChecked(passphraseKey, String(payload.sshPassphrase));
+          } else if (replaceSecrets) {
+            await deleteSecretQuietly(passphraseKey);
+          }
+          if (replaceSecrets) {
+            await deleteSecretQuietly(sshPasswordKey);
+            await deleteSecretQuietly(dbPasswordKey);
+            await deleteSecretQuietly(s3SecretKey);
+            await deleteSecretQuietly(s3SessionKey);
           }
         } else {
           if (payload.sshPassword) {
@@ -958,6 +987,13 @@ module.exports = plugin.defineApp((ctx) => {
             await deleteSecretQuietly(s3SecretKey);
             await deleteSecretQuietly(s3SessionKey);
           }
+          if (replaceSecrets) {
+            await deleteKeyChunks(id, prev);
+            await deleteSecretQuietly(passphraseKey);
+            await deleteSecretQuietly(dbPasswordKey);
+            await deleteSecretQuietly(s3SecretKey);
+            await deleteSecretQuietly(s3SessionKey);
+          }
           chunkCount = 0;
         }
       } else if (kind === "s3") {
@@ -968,6 +1004,8 @@ module.exports = plugin.defineApp((ctx) => {
         const newS3Session = String(payload.s3SessionToken ?? "");
         if (newS3Session.trim()) {
           await setSecretChecked(s3SessionKey, newS3Session);
+        } else if (replaceSecrets) {
+          await deleteSecretQuietly(s3SessionKey);
         }
         if (prev && prev.kind === "ssh") {
           await deleteKeyChunks(id, prev);
@@ -977,9 +1015,17 @@ module.exports = plugin.defineApp((ctx) => {
         if (prev && prev.kind !== "s3") {
           await deleteSecretQuietly(dbPasswordKey);
         }
+        if (replaceSecrets) {
+          await deleteKeyChunks(id, prev);
+          await deleteSecretQuietly(passphraseKey);
+          await deleteSecretQuietly(sshPasswordKey);
+          await deleteSecretQuietly(dbPasswordKey);
+        }
       } else {
         if (payload.dbPassword) {
           await setSecretChecked(dbPasswordKey, String(payload.dbPassword));
+        } else if (replaceSecrets) {
+          await deleteSecretQuietly(dbPasswordKey);
         }
         if (prev && prev.kind === "ssh") {
           await deleteKeyChunks(id, prev);
@@ -987,6 +1033,13 @@ module.exports = plugin.defineApp((ctx) => {
           await deleteSecretQuietly(sshPasswordKey);
         }
         if (prev && prev.kind === "s3") {
+          await deleteSecretQuietly(s3SecretKey);
+          await deleteSecretQuietly(s3SessionKey);
+        }
+        if (replaceSecrets) {
+          await deleteKeyChunks(id, prev);
+          await deleteSecretQuietly(passphraseKey);
+          await deleteSecretQuietly(sshPasswordKey);
           await deleteSecretQuietly(s3SecretKey);
           await deleteSecretQuietly(s3SessionKey);
         }
@@ -4812,6 +4865,411 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
+  function vaultErrorText(code) {
+    if (code === "BAD_FORMAT") return t("errors.vaultBadFormat");
+    if (code === "BAD_PASSPHRASE") return t("errors.vaultBadPassphrase");
+    if (code === "FILE_TOO_LARGE") return t("errors.vaultFileTooLarge");
+    if (code === "READ_FAILED") return t("errors.vaultReadFailed");
+    if (code === "TOO_LARGE") return t("errors.vaultTooLarge");
+    return t("errors.vaultFailed");
+  }
+
+  function vaultBuildErrorText(built) {
+    if (built && built.code === "TOO_MANY") {
+      return t("vault.errorTooMany", {
+        max: built.limit || vaultLib.MAX_VAULT_CONNECTIONS,
+      });
+    }
+    if (built && built.code === "SECRET_TOO_LONG") {
+      const names = Array.isArray(built.names)
+        ? built.names.join(t("common.listSeparator"))
+        : "";
+      return t("vault.errorSecretTooLong", {
+        max: built.limit || vaultLib.MAX_VAULT_SECRET_CHARS,
+        names,
+      });
+    }
+    if (built && built.code === "TOO_LARGE") return t("vault.errorPayloadTooLarge");
+    return t("errors.vaultFailed");
+  }
+
+  function handleVaultExport(payload) {
+    const p =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    if (vaultBusy) {
+      showToast("error", t("errors.vaultBusy"));
+      return;
+    }
+    const passphrase = typeof p.passphrase === "string" ? p.passphrase : "";
+    if (passphrase.length < vaultLib.MIN_VAULT_PASSPHRASE_CHARS) {
+      showToast("error", t("errors.vaultPassphraseTooShort", { min: vaultLib.MIN_VAULT_PASSPHRASE_CHARS }));
+      return;
+    }
+    if (passphrase.length > vaultLib.MAX_VAULT_PASSPHRASE_CHARS) {
+      showToast("error", t("errors.vaultPassphraseTooLong", { max: vaultLib.MAX_VAULT_PASSPHRASE_CHARS }));
+      return;
+    }
+    if (!isSameMachineServer()) {
+      showToast("error", t("errors.vaultSameMachineRequired"));
+      return;
+    }
+    if (!secretsAvailable()) {
+      showToast("error", t("errors.secretsUnavailable"));
+      return;
+    }
+    const conns = readConnections();
+    const selectedIdsInput = Array.isArray(p.selectedIds)
+      ? p.selectedIds.filter((id) => typeof id === "string")
+      : [];
+    const selection = vaultLib.resolveExportSelection(conns, selectedIdsInput);
+    if (!selection.selectedIds.length) {
+      showToast("error", t("errors.vaultExportEmpty"));
+      return;
+    }
+    if (!Workspace || typeof Workspace.SaveDownloadAsync !== "function") {
+      showToast("error", t("errors.vaultExportUnavailable"));
+      return;
+    }
+    const byId = new Map(conns.map((conn) => [String(conn.id), conn]));
+    const selected = selection.selectedIds
+      .map((id) => byId.get(id))
+      .filter(Boolean);
+    if (!selected.length) {
+      showToast("error", t("errors.vaultExportEmpty"));
+      return;
+    }
+    vaultBusy = true;
+    bump(true);
+    task.spawn(async () => {
+      try {
+        const secretsById = {};
+        const failures = [];
+        for (const conn of selected) {
+          try {
+            secretsById[conn.id] = await loadSecrets(conn);
+          } catch (e) {
+            failures.push(
+              t("vault.importFailedItem", {
+                name: conn.name || conn.id,
+                reason: errorText(e),
+              })
+            );
+          }
+        }
+        if (failures.length) {
+          showToast(
+            "error",
+            t("errors.vaultExportSecrets", {
+              detail: redactSecrets(failures.join(t("common.listSeparator"))),
+            })
+          );
+          return;
+        }
+        const built = vaultLib.buildExportPayload(selected, secretsById, System.Now());
+        if (!built || built.ok !== true) {
+          showToast("error", vaultBuildErrorText(built));
+          return;
+        }
+        let out;
+        try {
+          out = await rpcCall(
+            "vaultSeal",
+            { payload: built.payloadJson, passphrase },
+            null,
+            30
+          );
+        } catch (e) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+          );
+          return;
+        }
+        if (!out || out.ok !== true) {
+          showToast("error", vaultErrorText(out && out.code));
+          return;
+        }
+        const fileName = vaultLib.vaultExportFileName(System.Now());
+        let res;
+        try {
+          res = await Workspace.SaveDownloadAsync(fileName, String(out.envelope || ""));
+        } catch (e) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+          );
+          return;
+        }
+        if (res && res.error) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(String(res.error)) })
+          );
+          return;
+        }
+        const path = res && res.path ? String(res.path) : fileName;
+        showToast("success", t("toast.vaultExported", { count: selected.length, path }));
+      } catch (e) {
+        showToast(
+          "error",
+          t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+        );
+      } finally {
+        if (!disposed) {
+          vaultBusy = false;
+          bump(true);
+        }
+      }
+    });
+  }
+
+  function handleVaultImportDecrypt(payload) {
+    const p =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    if (vaultBusy) {
+      showToast("error", t("errors.vaultBusy"));
+      return;
+    }
+    const path = typeof p.path === "string" ? p.path : "";
+    const passphrase = typeof p.passphrase === "string" ? p.passphrase : "";
+    const windowId = typeof p.windowId === "string" ? p.windowId.slice(0, 128) : "";
+    if (!vaultLib.isValidVaultPassphrase(passphrase)) {
+      showToast("error", t("errors.vaultBadPassphrase"));
+      return;
+    }
+    if (!path) {
+      showToast("error", t("errors.vaultReadFailed"));
+      return;
+    }
+    if (!isSameMachineServer()) {
+      showToast("error", t("errors.vaultSameMachineRequired"));
+      return;
+    }
+    if (!secretsAvailable()) {
+      showToast("error", t("errors.secretsUnavailable"));
+      return;
+    }
+    vaultImportCandidate = null;
+    vaultImport = null;
+    vaultBusy = true;
+    bump(true);
+    task.spawn(async () => {
+      try {
+        let out;
+        try {
+          out = await rpcCall("vaultOpen", { path, passphrase }, null, 30);
+        } catch (e) {
+          showToast(
+            "error",
+            t("errors.vaultImportFailed", { detail: redactSecrets(errorText(e)) })
+          );
+          return;
+        }
+        if (!out || out.ok !== true) {
+          showToast("error", vaultErrorText(out && out.code));
+          return;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(String(out.payload || ""));
+        } catch (e) {
+          showToast("error", t("errors.vaultPayloadInvalid"));
+          return;
+        }
+        const preview = vaultLib.buildImportPreview(parsed, readConnections(), t);
+        if (!preview || preview.ok !== true) {
+          showToast("error", t("errors.vaultPayloadInvalid"));
+          return;
+        }
+        const id = "vault-import-" + ++vaultImportSeq;
+        vaultImportCandidate = { id, payload: parsed };
+        vaultImport = {
+          id,
+          windowId,
+          entries: preview.entries,
+          counts: preview.counts,
+        };
+      } catch (e) {
+        showToast(
+          "error",
+          t("errors.vaultImportFailed", { detail: redactSecrets(errorText(e)) })
+        );
+      } finally {
+        if (!disposed) {
+          vaultBusy = false;
+          bump(true);
+        }
+      }
+    });
+  }
+
+  function handleVaultImportApply(payload) {
+    const p =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    const id = typeof p.id === "string" ? p.id : "";
+    const windowId = typeof p.windowId === "string" ? p.windowId.slice(0, 128) : "";
+    const policy = p.policy === "overwrite" ? "overwrite" : "skip";
+    if (
+      !vaultImport ||
+      !vaultImportCandidate ||
+      vaultImport.id !== id ||
+      vaultImportCandidate.id !== id ||
+      vaultImport.windowId !== windowId
+    ) {
+      return;
+    }
+    if (vaultBusy) {
+      showToast("error", t("errors.vaultBusy"));
+      return;
+    }
+    vaultBusy = true;
+    bump(true);
+    task.spawn(async () => {
+      const candidate = vaultImportCandidate;
+      const counts = { added: 0, overwritten: 0, skipped: 0, failed: 0 };
+      const failures = [];
+      let fatal = "";
+      try {
+        const conns = readConnections();
+        const preview = vaultLib.buildImportPreview(candidate.payload, conns, t);
+        if (!preview || preview.ok !== true) {
+          fatal = t("errors.vaultPayloadInvalid");
+          return;
+        }
+        const plan = vaultLib.planImportApply(preview, conns, policy, (used) =>
+          generateConnectionId(used)
+        );
+        if (!plan || plan.ok !== true) {
+          fatal = t("errors.vaultPayloadInvalid");
+          return;
+        }
+        const failedExportedIds = new Set();
+        for (const failure of plan.failures) {
+          counts.failed += 1;
+          failures.push({
+            name: failure.name || "",
+            kind: failure.kind || "",
+            reason: failure.reason || "",
+          });
+          const failedCandidate =
+            preview.candidates && preview.candidates[failure.index];
+          if (failedCandidate && failedCandidate.exportedId) {
+            failedExportedIds.add(failedCandidate.exportedId);
+          }
+        }
+        for (const action of plan.actions) {
+          if (action.action === "skip") {
+            counts.skipped += 1;
+            continue;
+          }
+          if (action.action === "fail") {
+            counts.failed += 1;
+            failures.push({
+              name: action.name || "",
+              kind: action.kind || "",
+              reason:
+                action.reasonCode === "tunnelMissing"
+                  ? t("errors.tunnelMissing")
+                  : t("errors.vaultFailed"),
+            });
+            if (action.exportedId) failedExportedIds.add(action.exportedId);
+            continue;
+          }
+          if (
+            action.tunnelTargetExportId &&
+            failedExportedIds.has(action.tunnelTargetExportId)
+          ) {
+            counts.failed += 1;
+            failures.push({
+              name: action.name || "",
+              kind: action.kind || "",
+              reason: t("vault.tunnelTargetFailed"),
+            });
+            if (action.exportedId) failedExportedIds.add(action.exportedId);
+            continue;
+          }
+          try {
+            if (action.action === "overwrite") {
+              const prev = readConnections().find((c) => c.id === action.targetId) || null;
+              if (!prev) throw new Error(t("vault.overwriteMissing"));
+              const rt = runtime.get(prev.id);
+              if (rt && (rt.status === "connected" || rt.status === "connecting")) {
+                disconnectConnection(prev.id, "disconnected", "");
+              }
+              await persistConnection(action.payload, prev, { replaceSecrets: true });
+              forgetApprovalsForConnection(prev.id);
+              counts.overwritten += 1;
+            } else {
+              await persistConnection(action.payload, null, { id: action.targetId });
+              counts.added += 1;
+            }
+          } catch (e) {
+            counts.failed += 1;
+            failures.push({
+              name: action.name || "",
+              kind: action.kind || "",
+              reason: redactSecrets(errorText(e)).slice(0, 200),
+            });
+            if (action.exportedId) failedExportedIds.add(action.exportedId);
+          }
+        }
+      } catch (e) {
+        counts.failed += 1;
+        failures.push({
+          name: "",
+          kind: "",
+          reason: redactSecrets(errorText(e)).slice(0, 200),
+        });
+      } finally {
+        if (vaultImport && vaultImport.id === id) vaultImport = null;
+        if (vaultImportCandidate && vaultImportCandidate.id === id) {
+          vaultImportCandidate = null;
+        }
+        vaultBusy = false;
+        if (fatal) {
+          setNotice("error", fatal);
+          showToast("error", fatal);
+        } else {
+          const summary = t("vault.importResult", counts);
+          if (counts.failed > 0) {
+            const detail = failures
+              .map((failure) =>
+                t("vault.importFailedItem", {
+                  name: failure.name || t("common.unnamed"),
+                  reason: failure.reason || t("errors.vaultFailed"),
+                })
+              )
+              .join(t("common.listSeparator"));
+            setNotice("error", t("vault.importFailedNotice", { summary, detail }));
+            showToast("error", summary);
+          } else {
+            showToast("success", summary);
+          }
+        }
+        if (!disposed) bump(true);
+      }
+    });
+  }
+
+  function handleVaultImportCancel(payload) {
+    const p =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    const id = typeof p.id === "string" ? p.id : "";
+    const windowId = typeof p.windowId === "string" ? p.windowId.slice(0, 128) : "";
+    if (!vaultImport || !vaultImportCandidate) return;
+    if (vaultBusy) return;
+    if (
+      vaultImport.id !== id ||
+      vaultImportCandidate.id !== id ||
+      vaultImport.windowId !== windowId
+    ) {
+      return;
+    }
+    vaultImport = null;
+    vaultImportCandidate = null;
+    bump(true);
+  }
+
   function request(kind, payload) {
     const id = ++requestSeq;
     try {
@@ -4855,6 +5313,14 @@ module.exports = plugin.defineApp((ctx) => {
         task.spawn(async () => {
           await handleExportAudit();
         });
+      } else if (kind === "vaultExport") {
+        handleVaultExport(p);
+      } else if (kind === "vaultImportDecrypt") {
+        handleVaultImportDecrypt(p);
+      } else if (kind === "vaultImportApply") {
+        handleVaultImportApply(p);
+      } else if (kind === "vaultImportCancel") {
+        handleVaultImportCancel(p);
       } else if (kind === "watchDirectory") {
         const dir = String(p.directory || "").trim();
         if (dir) {
@@ -5104,6 +5570,9 @@ module.exports = plugin.defineApp((ctx) => {
     }
     pendingConfirms.clear();
     pendingSecrets.clear();
+    vaultBusy = false;
+    vaultImport = null;
+    vaultImportCandidate = null;
   }
 
   // ------------------------------------------------------------------ boot

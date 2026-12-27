@@ -2,6 +2,7 @@
 // the desktop GUI half polls. Kept free of "@opencode/plugin" imports so it can
 // be unit-tested with a mock context.
 
+import { readFile, stat } from "node:fs/promises";
 import {
   buildApprovalPrompt,
   normalizeApprovalExtraPrompt,
@@ -21,6 +22,13 @@ import {
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
 import { createSshDriver, redactSshError } from "./lib/ssh-driver.js";
+import {
+  MAX_VAULT_FILE_BYTES,
+  VaultError,
+  isValidVaultPassphrase,
+  openVaultText,
+  sealVaultPayload,
+} from "./lib/vault-crypto.js";
 
 const ADD_CONNECTION_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ADD_CONNECTION_SECRET_CHARS = 64 * 1024;
@@ -652,6 +660,50 @@ export const rpcDefinition = {
         additionalProperties: false,
       },
     },
+    vaultSeal: {
+      input: {
+        type: "object",
+        properties: {
+          payload: { type: "string" },
+          passphrase: { type: "string" },
+        },
+        required: ["payload", "passphrase"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          envelope: { type: "string" },
+          code: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    vaultOpen: {
+      input: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          passphrase: { type: "string" },
+        },
+        required: ["path", "passphrase"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          payload: { type: "string" },
+          code: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {
     changed: {
@@ -666,6 +718,24 @@ export const rpcDefinition = {
     },
   },
 };
+
+const MAX_VAULT_PATH_CHARS = 4096;
+const VAULT_ERROR_MESSAGES = {
+  BAD_INPUT: "vault input invalid",
+  BAD_FORMAT: "vault format invalid",
+  BAD_PASSPHRASE: "vault passphrase or data invalid",
+  FILE_TOO_LARGE: "vault file too large",
+  READ_FAILED: "vault file read failed",
+  TOO_LARGE: "vault payload too large",
+  INTERNAL: "vault internal error",
+};
+
+function vaultErrorResult(code) {
+  const safeCode = Object.prototype.hasOwnProperty.call(VAULT_ERROR_MESSAGES, code)
+    ? code
+    : "INTERNAL";
+  return { ok: false, code: safeCode, error: VAULT_ERROR_MESSAGES[safeCode] };
+}
 
 function invalidDbResult(detail) {
   return {
@@ -2812,6 +2882,60 @@ export async function createRemoteOps(ctx, options = {}) {
         };
       } catch {
         return { status: "closed", error: "" };
+      }
+    },
+    async vaultSeal(input) {
+      const data =
+        input && typeof input === "object" && !Array.isArray(input) ? input : {};
+      if (
+        typeof data.payload !== "string" ||
+        typeof data.passphrase !== "string" ||
+        !isValidVaultPassphrase(data.passphrase)
+      ) {
+        return vaultErrorResult("BAD_INPUT");
+      }
+      try {
+        const envelope = await sealVaultPayload(data.payload, data.passphrase);
+        return { ok: true, envelope };
+      } catch (error) {
+        return vaultErrorResult(error instanceof VaultError ? error.code : "INTERNAL");
+      }
+    },
+    async vaultOpen(input) {
+      const data =
+        input && typeof input === "object" && !Array.isArray(input) ? input : {};
+      const path = data.path;
+      const passphrase = data.passphrase;
+      if (
+        typeof path !== "string" ||
+        !path ||
+        path.length > MAX_VAULT_PATH_CHARS ||
+        /[\x00-\x1f\x7f]/.test(path) ||
+        typeof passphrase !== "string" ||
+        !isValidVaultPassphrase(passphrase)
+      ) {
+        return vaultErrorResult("BAD_INPUT");
+      }
+      let info;
+      try {
+        info = await stat(path);
+      } catch {
+        return vaultErrorResult("READ_FAILED");
+      }
+      if (!info.isFile()) return vaultErrorResult("READ_FAILED");
+      if (info.size > MAX_VAULT_FILE_BYTES) return vaultErrorResult("FILE_TOO_LARGE");
+      let buffer;
+      try {
+        buffer = await readFile(path);
+      } catch {
+        return vaultErrorResult("READ_FAILED");
+      }
+      if (buffer.length > MAX_VAULT_FILE_BYTES) return vaultErrorResult("FILE_TOO_LARGE");
+      try {
+        const payload = await openVaultText(buffer.toString("utf8"), passphrase);
+        return { ok: true, payload };
+      } catch (error) {
+        return vaultErrorResult(error instanceof VaultError ? error.code : "INTERNAL");
       }
     },
   };

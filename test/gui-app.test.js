@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import { catalogs, createI18nMock } from "../test-support/i18n.js";
+import { openVaultText, sealVaultPayload } from "../src/lib/vault-crypto.js";
 
 const require = createRequire(import.meta.url);
 
@@ -71,6 +72,7 @@ function createHost(options = {}) {
     secrets: new Map(),
     secretsAvailable: options.secretsAvailable !== false,
     secretsSetFail: false,
+    beforeSecretSet: null,
     dataFiles: new Map(),
     dataWrites: [],
     dataDeletes: [],
@@ -107,6 +109,8 @@ function createHost(options = {}) {
       approveHandler: null,
       permissionHandler: null,
       permissionCalls: [],
+      vaultSealHandler: null,
+      vaultOpenHandler: null,
     },
     tunnelSeq: 0,
     driverStatusResponse: options.driverStatusResponse
@@ -275,6 +279,9 @@ function createHost(options = {}) {
     },
     async SetAsync(key, value) {
       host.secretCalls.push(["set", key, value]);
+      if (typeof host.beforeSecretSet === "function") {
+        await host.beforeSecretSet(key, value, host);
+      }
       if (!host.secretsAvailable || host.secretsSetFail) return false;
       if (host.secretsShouldFail && host.secretsShouldFail(key)) return false;
       if (Buffer.byteLength(String(value), "utf8") > 2560) return false;
@@ -609,6 +616,14 @@ function createHost(options = {}) {
         host.rpc.finishCalls.push({ input: clone(input), options: clone(opts) || null });
         return { ok: true, status: 200, json: { output: { ok: true } }, text: "{}" };
       }
+      if (method === "vaultSeal" || method === "vaultOpen") {
+        const handler = method === "vaultSeal" ? host.rpc.vaultSealHandler : host.rpc.vaultOpenHandler;
+        const output =
+          typeof handler === "function"
+            ? await handler(input, opts, host)
+            : { ok: false, code: "INTERNAL", error: "vault rpc not mocked" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       throw new Error("unexpected rpc method " + method);
     },
   };
@@ -638,6 +653,7 @@ function createHost(options = {}) {
       return { path: "/downloads/" + name };
     },
   };
+  host.workspace = services.Workspace;
   services.Toast = {
     Info(title, description) {
       host.toasts.push({ kind: "info", title, description });
@@ -6979,6 +6995,1047 @@ test("update_connection disconnects a connected runtime so later operations use 
       const c = host.latest.connections.find((x) => x.id === existing.id);
       return c && c.connected === true;
     });
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+function vaultMysqlPayload(extra = {}) {
+  return {
+    name: "app-db",
+    kind: "mysql",
+    readOnly: false,
+    dbHost: "db.local",
+    dbPort: "3306",
+    dbName: "app",
+    dbUser: "app",
+    dbPassword: "db-pass",
+    sshTunnel: "",
+    ...extra,
+  };
+}
+
+async function saveVaultConnection(host, payload) {
+  const before = host.latest.connections.length;
+  host.latest.request("saveConnection", payload);
+  await waitFor(() => host.latest.connections.length === before + 1);
+  return host.latest.connections[host.latest.connections.length - 1];
+}
+
+function vaultSealHandler() {
+  return async (input) => ({
+    ok: true,
+    envelope: await sealVaultPayload(input.payload, input.passphrase),
+  });
+}
+
+function vaultSealCalls(host) {
+  return host.rpc.calls.filter((call) => call.method === "vaultSeal");
+}
+
+test("vaultExport encrypts selected connections with credentials into Downloads", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    await saveVaultConnection(host, sshPayload(host, { name: "prod", sshPassphrase: "old-pass" }));
+    await saveVaultConnection(host, vaultMysqlPayload({ name: "app-db", dbPassword: "db-pass" }));
+    const s3 = await saveVaultConnection(
+      host,
+      s3Payload({ name: "objects", s3SecretAccessKey: "s3-secret", s3SessionToken: "s3-session" })
+    );
+    await saveVaultConnection(host, redisPayload({ name: "cache", dbPassword: "" }));
+
+    host.latest.request("vaultExport", {
+      selectedIds: [s3.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const write = host.downloadsWrites[0];
+    assert.match(write.name, /^remote-ops-accounts-\d{8}-\d{6}\.json$/);
+    assert.equal(write.content.includes("s3-secret"), false);
+    assert.equal(write.content.includes("s3-session"), false);
+    assert.equal(write.content.includes("backup-pass-1"), false);
+    const envelope = JSON.parse(write.content);
+    assert.equal(envelope.format, "remote-ops.accounts.encrypted");
+    const plaintext = await openVaultText(write.content, "backup-pass-1");
+    const payload = JSON.parse(plaintext);
+    assert.equal(payload.format, "remote-ops.accounts");
+    assert.equal(payload.version, 1);
+    assert.equal(Number.isNaN(Date.parse(payload.exportedAt)), false);
+    assert.equal(payload.connections.length, 1);
+    assert.equal(payload.connections[0].id, s3.id);
+    assert.equal("sshKeyChunks" in payload.connections[0], false);
+    assert.deepEqual(payload.connections[0].secrets, {
+      s3SecretAccessKey: "s3-secret",
+      s3SessionToken: "s3-session",
+    });
+
+    await waitFor(() =>
+      host.toasts.some((toast) => toast.kind === "success" && toast.description.includes("/downloads/"))
+    );
+    const success = host.toasts.find((toast) => toast.kind === "success");
+    assert.ok(success.description.includes("1"));
+    assert.ok(success.description.includes("/downloads/" + write.name));
+    assert.equal(host.latest.vaultBusy, false);
+    const snapshotText = JSON.stringify(host.latest);
+    for (const secret of ["old-pass", "db-pass", "s3-secret", "s3-session", "backup-pass-1"]) {
+      assert.equal(snapshotText.includes(secret), false);
+    }
+    assert.deepEqual(host.storeValues.audit, []);
+    const sealCalls = vaultSealCalls(host);
+    assert.equal(sealCalls.length, 1);
+    assert.equal(sealCalls[0].input.passphrase, "backup-pass-1");
+    assert.equal(JSON.parse(sealCalls[0].input.payload).connections[0].id, s3.id);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport auto-includes SSH tunnel dependencies and ignores unselected or blocked connections", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const bastion = await saveVaultConnection(host, sshPayload(host, { name: "bastion" }));
+    const appDb = await saveVaultConnection(
+      host,
+      vaultMysqlPayload({ name: "app-db", sshTunnel: bastion.id })
+    );
+    const broken = await saveVaultConnection(host, vaultMysqlPayload({ name: "broken" }));
+    host.secrets.delete("conn." + broken.id + ".dbPassword");
+    const list = host.stores.connections.Get();
+    host.stores.connections.Set(
+      list.concat([
+        {
+          id: "c-dangling",
+          name: "dangling",
+          kind: "mysql",
+          sshTunnel: "missing-ssh",
+          dbHost: "10.0.0.9",
+          dbPort: 3306,
+          dbName: "app",
+          dbUser: "app",
+          dbPassword: "",
+          tags: [],
+          approvalScope: "inherit",
+          readOnly: false,
+        },
+      ])
+    );
+
+    host.latest.request("vaultExport", {
+      selectedIds: [appDb.id, "missing-id", "c-dangling"],
+      passphrase: "partial-pass",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const firstPayload = JSON.parse(
+      await openVaultText(host.downloadsWrites[0].content, "partial-pass")
+    );
+    assert.deepEqual(
+      firstPayload.connections.map((entry) => entry.id),
+      [bastion.id, appDb.id]
+    );
+    assert.equal(
+      firstPayload.connections.find((entry) => entry.id === appDb.id).sshTunnel,
+      bastion.id
+    );
+    assert.equal(host.toasts.find((toast) => toast.kind === "success").description.includes("2"), true);
+    await waitFor(() => host.latest.vaultBusy === false);
+
+    host.downloadsWrites.length = 0;
+    host.latest.request("vaultExport", {
+      selectedIds: [bastion.id],
+      passphrase: "partial-pass",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const secondPayload = JSON.parse(
+      await openVaultText(host.downloadsWrites[0].content, "partial-pass")
+    );
+    assert.deepEqual(secondPayload.connections.map((entry) => entry.id), [bastion.id]);
+    assert.equal(host.toasts.filter((toast) => toast.kind === "success").length, 2);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport aborts without writing when any selected connection lacks keychain credentials", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    const broken = await saveVaultConnection(host, vaultMysqlPayload({ name: "broken" }));
+    host.secrets.delete("conn." + broken.id + ".dbPassword");
+
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id, broken.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.toasts.some((toast) => toast.kind === "error"));
+    const errorToast = host.toasts.find((toast) => toast.kind === "error");
+    assert.ok(errorToast.description.includes("broken"));
+    assert.ok(errorToast.description.includes(catalogs.zh["errors.keychainDbPassword"]));
+    assert.equal(host.downloadsWrites.length, 0);
+    assert.equal(vaultSealCalls(host).length, 0);
+    await waitFor(() => host.latest.vaultBusy === false);
+    assert.equal(host.latest.vaultBusy, false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport maps input, same-machine, keychain, workspace and RPC errors", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    const expectErrorToast = async (pattern) => {
+      await waitFor(() =>
+        host.toasts.some((toast) => toast.kind === "error" && pattern.test(toast.description))
+      );
+      return host.toasts.find((toast) => toast.kind === "error" && pattern.test(toast.description));
+    };
+
+    host.latest.request("vaultExport", { selectedIds: [], passphrase: "short" });
+    await expectErrorToast(/口令至少需要 8/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "x".repeat(1025),
+    });
+    await expectErrorToast(/口令不能超过 1024/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    host.serverEndpoint = { sameMachine: false };
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/需要本机 OpenCode server/);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.serverEndpoint = { sameMachine: true };
+
+    host.secretsAvailable = false;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    const secretToast = await expectErrorToast(
+      new RegExp(catalogs.zh["errors.secretsUnavailable"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    );
+    assert.equal(secretToast.description, catalogs.zh["errors.secretsUnavailable"]);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.secretsAvailable = true;
+
+    host.latest.request("vaultExport", { selectedIds: [], passphrase: "backup-pass-1" });
+    await expectErrorToast(/没有可导出的连接/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    const originalSaveDownload = host.workspace.SaveDownloadAsync;
+    host.workspace.SaveDownloadAsync = undefined;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/不支持保存导出文件/);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.workspace.SaveDownloadAsync = originalSaveDownload;
+
+    host.rpc.vaultSealHandler = async () => ({ ok: false, code: "TOO_LARGE" });
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/导出内容过大/);
+    assert.equal(host.downloadsWrites.length, 0);
+    await waitFor(() => host.latest.vaultBusy === false);
+
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    host.saveDownloadHandler = () => ({ error: "disk full" });
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/disk full/);
+    assert.equal(host.downloadsWrites.length, 1);
+    await waitFor(() => host.latest.vaultBusy === false);
+    host.saveDownloadHandler = null;
+
+    const list = host.stores.connections.Get();
+    host.stores.connections.Set(
+      list.concat([
+        {
+          id: "c-huge",
+          name: "huge",
+          kind: "ssh",
+          host: "10.0.0.5",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+          sshKeyChunks: 33,
+          tags: [],
+          approvalScope: "inherit",
+          readOnly: false,
+        },
+      ])
+    );
+    host.secrets.set("conn.c-huge.sshKey", "A".repeat(2000));
+    for (let i = 1; i < 33; i++) {
+      host.secrets.set("conn.c-huge.sshKey." + i, "A".repeat(2000));
+    }
+    host.latest.request("vaultExport", {
+      selectedIds: ["c-huge"],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/huge/);
+    const lastError = host.toasts.filter((toast) => toast.kind === "error").pop();
+    assert.ok(lastError.description.includes("65536"));
+    assert.equal(host.downloadsWrites.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport rejects overlapping requests while busy", async () => {
+  const host = start();
+  try {
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    let resolveSeal;
+    let sealCalls = 0;
+    host.rpc.vaultSealHandler = (input) => {
+      sealCalls += 1;
+      return new Promise((resolve) => {
+        resolveSeal = resolve;
+      });
+    };
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.latest.vaultBusy === true);
+    await waitFor(() => sealCalls === 1);
+    const mark = host.toasts.length;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() =>
+      host.toasts.slice(mark).some((toast) => toast.kind === "error" && /已有账号导入导出任务正在进行/.test(toast.description))
+    );
+    assert.equal(sealCalls, 1);
+    resolveSeal({ ok: true, envelope: "enc" });
+    await waitFor(() => host.latest.vaultBusy === false);
+    await waitFor(() => host.toasts.some((toast) => toast.kind === "success"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+function vaultSshEntry(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    kind: "ssh",
+    host: "10.0.0.5",
+    port: 22,
+    username: "deploy",
+    auth: "key",
+    tags: [],
+    approvalScope: "inherit",
+    readOnly: false,
+    secrets: { sshKey: SHORT_KEY },
+    ...extra,
+  };
+}
+
+function vaultMysqlEntry(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    kind: "mysql",
+    dbHost: "db.local",
+    dbPort: 3306,
+    dbName: "app",
+    dbUser: "app",
+    sshTunnel: "",
+    tags: [],
+    approvalScope: "inherit",
+    readOnly: false,
+    secrets: { dbPassword: "pw" },
+    ...extra,
+  };
+}
+
+function vaultRedisEntry(id, name, extra = {}) {
+  return {
+    ...vaultMysqlEntry(id, name, extra),
+    kind: "redis",
+    dbHost: "redis.local",
+    dbPort: 6379,
+    dbName: "0",
+    dbUser: "",
+    secrets: { dbPassword: "" },
+    ...extra,
+  };
+}
+
+function vaultS3Entry(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    kind: "s3",
+    s3Endpoint: "",
+    s3Region: "us-east-1",
+    s3Bucket: "bucket",
+    s3AccessKeyId: "AKIA123",
+    s3VirtualHostedStyle: false,
+    tags: [],
+    approvalScope: "inherit",
+    readOnly: false,
+    secrets: { s3SecretAccessKey: "s3-secret" },
+    ...extra,
+  };
+}
+
+function vaultPayload(connections, exportedAt = "2026-12-27T00:00:00.000Z") {
+  return { format: "remote-ops.accounts", version: 1, exportedAt, connections };
+}
+
+function vaultOpenHandlerFor(files) {
+  return async (input) => {
+    try {
+      return { ok: true, payload: await openVaultText(files.get(input.path), input.passphrase) };
+    } catch (e) {
+      return { ok: false, code: e && e.code ? e.code : "BAD_FORMAT" };
+    }
+  };
+}
+
+async function decryptVaultForTest(host, payload, options = {}) {
+  const passphrase = options.passphrase || "import-pass-1";
+  const windowId = options.windowId || "w1";
+  const path = options.path || "/tmp/accounts.json";
+  const files = options.files || new Map();
+  files.set(path, await sealVaultPayload(JSON.stringify(payload), passphrase));
+  host.rpc.vaultOpenHandler = vaultOpenHandlerFor(files);
+  host.latest.request("vaultImportDecrypt", { path, passphrase, windowId });
+  await waitFor(() => Boolean(host.latest.vaultImport) && host.latest.vaultBusy === false);
+  return host.latest.vaultImport;
+}
+
+test("vaultImport decrypts to a safe preview and applies overwrite with full credential replacement", async () => {
+  const host = start();
+  try {
+    host.rpc.sshProbeHandler = async () => ({
+      ok: true,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+      hostKeyLine: "",
+    });
+    const bastion = await saveVaultConnection(
+      host,
+      sshPayload(host, { name: "bastion", sshPassphrase: "old-pass" })
+    );
+    const bucket = await saveVaultConnection(
+      host,
+      s3Payload({ name: "bucket", s3SecretAccessKey: "old-s3", s3SessionToken: "old-session" })
+    );
+    const cache = await saveVaultConnection(
+      host,
+      redisPayload({ name: "cache", dbPassword: "old-redis" })
+    );
+    const keep = await saveVaultConnection(host, sshPayload(host, { name: "keep" }));
+
+    host.latest.request("connect", { id: bastion.id });
+    await waitFor(() => {
+      const current = host.latest.connections.find((c) => c.id === bastion.id);
+      return current && current.status === "connected";
+    });
+    const originalOrder = host.latest.connections.map((c) => c.id);
+    host.stores.approvals.Set(
+      [bastion, bucket, cache, keep].map((conn) => ({
+        key: conn.id + "|ssh_exec|write",
+        connectionId: conn.id,
+        tool: "ssh_exec",
+        write: true,
+        createdAt: 1,
+      }))
+    );
+
+    const payload = vaultPayload([
+      vaultSshEntry(bastion.id, "bastion", {
+        host: "10.0.0.9",
+        secrets: { sshKey: SHORT_KEY },
+      }),
+      vaultS3Entry(bucket.id, "bucket", {
+        s3Endpoint: "https://s3.new.example.com",
+        secrets: { s3SecretAccessKey: "new-s3" },
+      }),
+      vaultRedisEntry(cache.id, "cache", { dbName: "2", secrets: {} }),
+      vaultSshEntry("exp-new-ssh", "new-bastion"),
+      vaultMysqlEntry("exp-new-db", "new-db", {
+        sshTunnel: "exp-new-ssh",
+        secrets: { dbPassword: "new-db-pass" },
+      }),
+      vaultRedisEntry("exp-new-cache", "new-cache", {
+        sshTunnel: bastion.id,
+        secrets: { dbPassword: "new-cache-pass" },
+      }),
+    ]);
+    const preview = await decryptVaultForTest(host, payload, {
+      windowId: "w1",
+      path: "/tmp/accounts.json",
+    });
+    assert.equal(preview.windowId, "w1");
+    assert.deepEqual(preview.counts, { total: 6, addable: 3, conflict: 3, invalid: 0 });
+    assert.equal(preview.entries.length, 6);
+    for (const entry of preview.entries) {
+      assert.ok(
+        Object.keys(entry).every((key) =>
+          ["index", "name", "kind", "target", "hasSecrets", "conflict", "existingName", "invalidReason"].includes(key)
+        )
+      );
+    }
+    assert.equal(host.latest.vaultBusy, false);
+    assert.equal("vaultImportCandidate" in host.latest, false);
+    const previewSnapshot = JSON.stringify(host.latest);
+    for (const secret of [
+      "old-pass",
+      "old-s3",
+      "old-session",
+      "old-redis",
+      "new-s3",
+      "new-db-pass",
+      "new-cache-pass",
+      "import-pass-1",
+      "/tmp/accounts.json",
+    ]) {
+      assert.equal(previewSnapshot.includes(secret), false, secret);
+    }
+
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "overwrite",
+      windowId: "w1",
+    });
+    const summary = "新增 3，覆盖 3，跳过 0，失败 0";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "success" && toast.description === summary)
+    );
+    assert.equal(host.latest.notice, null);
+    assert.equal(host.storeValues.audit.length, 0);
+
+    const after = host.stores.connections.Get();
+    assert.equal(after.length, 7);
+    assert.deepEqual(after.slice(0, 4).map((c) => c.id), originalOrder);
+    const byName = new Map(after.map((c) => [c.name, c]));
+    const newBastion = byName.get("new-bastion");
+    const newDb = byName.get("new-db");
+    const newCache = byName.get("new-cache");
+    assert.ok(newBastion && newDb && newCache);
+    assert.equal(new Set([...originalOrder, newBastion.id, newDb.id, newCache.id]).size, 7);
+    for (const id of [newBastion.id, newDb.id, newCache.id]) assert.match(id, /^c-/);
+    assert.equal(byName.get("bastion").id, bastion.id);
+    assert.equal(byName.get("bastion").host, "10.0.0.9");
+    assert.equal(
+      host.latest.connections.find((c) => c.id === bastion.id).status,
+      "disconnected"
+    );
+    assert.equal(byName.get("bucket").s3Endpoint, "https://s3.new.example.com");
+    assert.equal(byName.get("cache").dbName, "2");
+    assert.equal(newDb.sshTunnel, newBastion.id);
+    assert.equal(newCache.sshTunnel, bastion.id);
+
+    assert.equal(host.secrets.has("conn." + bastion.id + ".sshPassphrase"), false);
+    assert.equal(host.secrets.get("conn." + bastion.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + bucket.id + ".s3SecretAccessKey"), "new-s3");
+    assert.equal(host.secrets.has("conn." + bucket.id + ".s3SessionToken"), false);
+    assert.equal(host.secrets.has("conn." + cache.id + ".dbPassword"), false);
+    assert.equal(host.secrets.get("conn." + newBastion.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + newDb.id + ".dbPassword"), "new-db-pass");
+    assert.equal(host.secrets.get("conn." + newCache.id + ".dbPassword"), "new-cache-pass");
+    assert.deepEqual(
+      host.latest.rememberedApprovals.map((entry) => entry.connectionId),
+      [keep.id]
+    );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultImport apply skip imports only new entries and reports invalid failures", async () => {
+  const host = start();
+  try {
+    const existing = await saveVaultConnection(
+      host,
+      vaultMysqlPayload({ name: "app-db", dbPassword: "local-pass" })
+    );
+    const payload = vaultPayload([
+      vaultMysqlEntry("exp-app-db", "app-db", {
+        dbHost: "new.db.local",
+        dbName: "newapp",
+        secrets: { dbPassword: "remote-new-pass" },
+      }),
+      vaultSshEntry("exp-edge", "edge"),
+      vaultMysqlEntry("exp-edge-db", "edge-db", {
+        sshTunnel: "exp-edge",
+        secrets: { dbPassword: "edge-pass" },
+      }),
+      vaultS3Entry("exp-s3-bad", "bad-bucket", { secrets: {} }),
+    ]);
+    const preview = await decryptVaultForTest(host, payload, { windowId: "w2" });
+    assert.deepEqual(preview.counts, { total: 4, addable: 2, conflict: 1, invalid: 1 });
+
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "skip",
+      windowId: "w2",
+    });
+    const summary = "新增 2，覆盖 0，跳过 1，失败 1";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "error" && toast.description === summary)
+    );
+    const after = host.stores.connections.Get();
+    assert.equal(after.length, 3);
+    const byName = new Map(after.map((c) => [c.name, c]));
+    assert.equal(byName.get("app-db").id, existing.id);
+    assert.equal(byName.get("app-db").dbHost, "db.local");
+    assert.equal(byName.get("app-db").dbName, "app");
+    assert.equal(host.secrets.get("conn." + existing.id + ".dbPassword"), "local-pass");
+    const edge = byName.get("edge");
+    const edgeDb = byName.get("edge-db");
+    assert.ok(edge && edgeDb);
+    assert.equal(edgeDb.sshTunnel, edge.id);
+    assert.equal(host.secrets.get("conn." + edge.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + edgeDb.id + ".dbPassword"), "edge-pass");
+    assert.equal(after.some((c) => c.name === "bad-bucket"), false);
+    assert.equal(
+      [...host.secrets.values()].includes("remote-new-pass"),
+      false
+    );
+
+    assert.ok(host.latest.notice);
+    assert.equal(host.latest.notice.level, "error");
+    assert.ok(host.latest.notice.text.includes("bad-bucket"));
+    assert.ok(host.latest.notice.text.includes(catalogs.zh["validation.secret.required"]));
+    const noticeText = JSON.stringify(host.latest.notice);
+    for (const secret of ["remote-new-pass", "edge-pass", "import-pass-1", "/tmp/accounts.json"]) {
+      assert.equal(noticeText.includes(secret), false, secret);
+    }
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultImport fails dependent entries when the tunnel target fails to persist", async () => {
+  const host = start();
+  try {
+    const payload = vaultPayload([
+      vaultSshEntry("exp-target", "target"),
+      vaultMysqlEntry("exp-dep", "dep", {
+        sshTunnel: "exp-target",
+        secrets: { dbPassword: "dep-pass" },
+      }),
+    ]);
+    const preview = await decryptVaultForTest(host, payload, { windowId: "w1" });
+    host.secretsSetFail = true;
+    const secretMark = host.secretCalls.length;
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "skip",
+      windowId: "w1",
+    });
+    const summary = "新增 0，覆盖 0，跳过 0，失败 2";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "error" && toast.description === summary)
+    );
+    assert.equal(host.stores.connections.Get().length, 0);
+    assert.ok(host.latest.notice);
+    assert.ok(host.latest.notice.text.includes("target"));
+    assert.ok(host.latest.notice.text.includes("dep"));
+    assert.ok(host.latest.notice.text.includes(catalogs.zh["vault.tunnelTargetFailed"]));
+    const setCalls = host.secretCalls.slice(secretMark).filter((call) => call[0] === "set");
+    assert.equal(setCalls.some((call) => String(call[1]).endsWith(".dbPassword")), false);
+    host.secretsSetFail = false;
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultImport overwrite replaces SSH password auth and switches SSH auth modes", async () => {
+  const host = start();
+  try {
+    const pwSsh = await saveVaultConnection(
+      host,
+      sshPayload(host, {
+        name: "pw-ssh",
+        auth: "password",
+        sshKey: "",
+        sshPassphrase: "",
+        sshPassword: "old-ssh-pass",
+      })
+    );
+    const keySsh = await saveVaultConnection(
+      host,
+      sshPayload(host, { name: "key-ssh", sshPassphrase: "old-key-pass" })
+    );
+    const toKey = await saveVaultConnection(
+      host,
+      sshPayload(host, {
+        name: "to-key",
+        auth: "password",
+        sshKey: "",
+        sshPassphrase: "",
+        sshPassword: "old-to-key",
+      })
+    );
+    assert.equal(host.secrets.get("conn." + pwSsh.id + ".sshPassword"), "old-ssh-pass");
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshPassphrase"), "old-key-pass");
+    assert.equal(host.secrets.get("conn." + toKey.id + ".sshPassword"), "old-to-key");
+
+    const preview = await decryptVaultForTest(
+      host,
+      vaultPayload([
+        vaultSshEntry(pwSsh.id, "pw-ssh", {
+          host: "10.0.0.7",
+          auth: "password",
+          secrets: { sshPassword: "new-ssh-pass" },
+        }),
+        vaultSshEntry(keySsh.id, "key-ssh", {
+          auth: "password",
+          secrets: { sshPassword: "converted-pass" },
+        }),
+        vaultSshEntry(toKey.id, "to-key", { secrets: { sshKey: SHORT_KEY } }),
+      ]),
+      { windowId: "w1" }
+    );
+    assert.deepEqual(preview.counts, { total: 3, addable: 0, conflict: 3, invalid: 0 });
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "overwrite",
+      windowId: "w1",
+    });
+    const summary = "新增 0，覆盖 3，跳过 0，失败 0";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "success" && toast.description === summary)
+    );
+    const after = host.stores.connections.Get();
+    assert.equal(after.length, 3);
+    const byName = new Map(after.map((c) => [c.name, c]));
+    assert.equal(byName.get("pw-ssh").id, pwSsh.id);
+    assert.equal(byName.get("pw-ssh").host, "10.0.0.7");
+    assert.equal(byName.get("pw-ssh").auth, "password");
+    assert.equal(host.secrets.get("conn." + pwSsh.id + ".sshPassword"), "new-ssh-pass");
+    assert.equal(host.secrets.has("conn." + pwSsh.id + ".sshKey"), false);
+    assert.equal(host.secrets.has("conn." + pwSsh.id + ".sshPassphrase"), false);
+    assert.equal(byName.get("key-ssh").id, keySsh.id);
+    assert.equal(byName.get("key-ssh").auth, "password");
+    assert.equal(host.secrets.get("conn." + keySsh.id + ".sshPassword"), "converted-pass");
+    assert.equal(host.secrets.has("conn." + keySsh.id + ".sshKey"), false);
+    assert.equal(host.secrets.has("conn." + keySsh.id + ".sshPassphrase"), false);
+    assert.equal(byName.get("to-key").id, toKey.id);
+    assert.equal(byName.get("to-key").auth, "key");
+    assert.equal(host.secrets.get("conn." + toKey.id + ".sshKey"), SHORT_KEY);
+    assert.equal(host.secrets.has("conn." + toKey.id + ".sshPassword"), false);
+    assert.equal(host.latest.notice, null);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultImport overwrite failure rolls back metadata and credentials and keeps approvals", async () => {
+  const host = start();
+  try {
+    const bucket = await saveVaultConnection(
+      host,
+      s3Payload({ name: "bucket", s3SecretAccessKey: "old-s3", s3SessionToken: "old-session" })
+    );
+    host.stores.approvals.Set([
+      {
+        key: bucket.id + "|s3_list|read",
+        connectionId: bucket.id,
+        tool: "s3_list",
+        write: false,
+        createdAt: 1,
+      },
+    ]);
+    const preview = await decryptVaultForTest(
+      host,
+      vaultPayload([
+        vaultS3Entry(bucket.id, "bucket", {
+          s3Endpoint: "https://s3.new.example.com",
+          secrets: { s3SecretAccessKey: "new-s3", s3SessionToken: "new-session" },
+        }),
+      ]),
+      { windowId: "w1" }
+    );
+    host.secretsShouldFail = (key) => key === "conn." + bucket.id + ".s3SessionToken";
+    host.latest.request("vaultImportApply", {
+      id: preview.id,
+      policy: "overwrite",
+      windowId: "w1",
+    });
+    const summary = "新增 0，覆盖 0，跳过 0，失败 1";
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some((toast) => toast.kind === "error" && toast.description === summary)
+    );
+    const after = host.stores.connections.Get();
+    assert.equal(after.length, 1);
+    assert.equal(after[0].id, bucket.id);
+    assert.equal(after[0].s3Endpoint, "");
+    assert.equal(host.secrets.get("conn." + bucket.id + ".s3SecretAccessKey"), "old-s3");
+    assert.equal(host.secrets.get("conn." + bucket.id + ".s3SessionToken"), "old-session");
+    assert.equal(host.stores.approvals.Get().length, 1);
+    assert.ok(host.latest.notice);
+    assert.ok(host.latest.notice.text.includes("bucket"));
+    assert.equal(JSON.stringify(host.latest.notice).includes("new-s3"), false);
+    assert.equal(JSON.stringify(host.latest.notice).includes("new-session"), false);
+    host.secretsShouldFail = null;
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultImport errors, stale requests, cancel, busy and apply-time cancel guards", async () => {
+  const host = start();
+  try {
+    const base = await saveVaultConnection(host, sshPayload(host, { name: "base" }));
+    const waitNewError = async (mark, pattern) => {
+      await waitFor(() =>
+        host.toasts
+          .slice(mark)
+          .some((toast) => toast.kind === "error" && pattern.test(toast.description))
+      );
+      return host.toasts
+        .slice(mark)
+        .find((toast) => toast.kind === "error" && pattern.test(toast.description));
+    };
+    const vaultOpenCount = () => host.rpc.calls.filter((call) => call.method === "vaultOpen").length;
+    const vaultSealCount = () => host.rpc.calls.filter((call) => call.method === "vaultSeal").length;
+
+    const files = new Map();
+    files.set(
+      "/tmp/accounts-wrong.json",
+      await sealVaultPayload(JSON.stringify(vaultPayload([vaultSshEntry("exp-w", "edge")])), "correct-pass-1")
+    );
+    host.rpc.vaultOpenHandler = vaultOpenHandlerFor(files);
+    let mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/accounts-wrong.json",
+      passphrase: "wrong-pass-1",
+      windowId: "w1",
+    });
+    await waitNewError(mark, /口令错误或文件损坏/);
+    assert.equal(host.latest.vaultImport, null);
+    assert.equal(host.latest.vaultBusy, false);
+    assert.equal(JSON.stringify(host.latest).includes("/tmp/accounts-wrong.json"), false);
+
+    host.rpc.vaultOpenHandler = async () => ({ ok: true, payload: "not json" });
+    mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/not-json.json",
+      passphrase: "import-pass-1",
+      windowId: "w1",
+    });
+    await waitNewError(mark, /导出文件内容无效/);
+
+    host.rpc.vaultOpenHandler = async () => ({
+      ok: true,
+      payload: JSON.stringify({ format: "x", version: 1, connections: [] }),
+    });
+    mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/bad-shape.json",
+      passphrase: "import-pass-1",
+      windowId: "w1",
+    });
+    await waitNewError(mark, /导出文件内容无效/);
+    assert.equal(host.latest.vaultImport, null);
+    assert.equal(host.latest.vaultBusy, false);
+
+    host.serverEndpoint = { sameMachine: false };
+    const openBeforeSameMachine = vaultOpenCount();
+    mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/accounts.json",
+      passphrase: "import-pass-1",
+      windowId: "w1",
+    });
+    await waitNewError(mark, /需要本机 OpenCode server/);
+    assert.equal(vaultOpenCount(), openBeforeSameMachine);
+    host.serverEndpoint = { sameMachine: true };
+
+    const openBeforeShort = vaultOpenCount();
+    mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/accounts.json",
+      passphrase: "short",
+      windowId: "w1",
+    });
+    const shortToast = await waitNewError(mark, new RegExp("口令错误或文件损坏"));
+    assert.equal(shortToast.description, catalogs.zh["errors.vaultBadPassphrase"]);
+    assert.equal(vaultOpenCount(), openBeforeShort);
+
+    for (const [code, description] of [
+      ["BAD_FORMAT", catalogs.zh["errors.vaultBadFormat"]],
+      ["BAD_PASSPHRASE", catalogs.zh["errors.vaultBadPassphrase"]],
+      ["FILE_TOO_LARGE", catalogs.zh["errors.vaultFileTooLarge"]],
+      ["READ_FAILED", catalogs.zh["errors.vaultReadFailed"]],
+      ["TOO_LARGE", catalogs.zh["errors.vaultTooLarge"]],
+      ["INTERNAL", catalogs.zh["errors.vaultFailed"]],
+    ]) {
+      host.rpc.vaultOpenHandler = async () => ({ ok: false, code });
+      mark = host.toasts.length;
+      host.latest.request("vaultImportDecrypt", {
+        path: "/tmp/code-" + code + ".json",
+        passphrase: "import-pass-1",
+        windowId: "w1",
+      });
+      await waitFor(() => host.toasts.length > mark);
+      const toast = host.toasts[host.toasts.length - 1];
+      assert.equal(toast.kind, "error");
+      assert.equal(toast.description, description);
+      assert.equal(host.latest.vaultImport, null);
+      assert.equal(host.latest.vaultBusy, false);
+    }
+
+    const cancelFiles = new Map();
+    const previewA = await decryptVaultForTest(
+      host,
+      vaultPayload([vaultSshEntry("exp-a", "edge-a")]),
+      { files: cancelFiles, path: "/tmp/a.json", windowId: "w1" }
+    );
+    host.latest.request("vaultImportCancel", { id: "bad", windowId: "w1" });
+    host.latest.request("vaultImportCancel", { id: previewA.id, windowId: "w2" });
+    host.latest.request("vaultImportApply", { id: "bad", policy: "skip", windowId: "w1" });
+    host.latest.request("vaultImportApply", { id: previewA.id, policy: "skip", windowId: "w2" });
+    assert.equal(host.latest.vaultImport.id, previewA.id);
+    assert.equal(host.stores.connections.Get().length, 1);
+    host.latest.request("vaultImportCancel", { id: previewA.id, windowId: "w1" });
+    assert.equal(host.latest.vaultImport, null);
+    assert.equal(host.latest.vaultBusy, false);
+    const toastMarkAfterCancel = host.toasts.length;
+    host.latest.request("vaultImportApply", {
+      id: previewA.id,
+      policy: "skip",
+      windowId: "w1",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.stores.connections.Get().length, 1);
+    assert.equal(host.toasts.length, toastMarkAfterCancel);
+    assert.equal("vaultImportCandidate" in host.latest, false);
+
+    const previewB1 = await decryptVaultForTest(
+      host,
+      vaultPayload([vaultSshEntry("exp-b1", "edge-b1")]),
+      { files: cancelFiles, path: "/tmp/b1.json", windowId: "w1" }
+    );
+    const previewB2 = await decryptVaultForTest(
+      host,
+      vaultPayload([vaultSshEntry("exp-b2", "edge-b2")]),
+      { files: cancelFiles, path: "/tmp/b2.json", windowId: "w1" }
+    );
+    assert.notEqual(previewB2.id, previewB1.id);
+    assert.equal(host.latest.vaultImport.id, previewB2.id);
+    host.latest.request("vaultImportCancel", { id: previewB1.id, windowId: "w1" });
+    host.latest.request("vaultImportApply", { id: previewB1.id, policy: "skip", windowId: "w1" });
+    assert.equal(host.latest.vaultImport.id, previewB2.id);
+    assert.equal(host.stores.connections.Get().length, 1);
+    host.latest.request("vaultImportCancel", { id: previewB2.id, windowId: "w1" });
+    assert.equal(host.latest.vaultImport, null);
+
+    let resolveOpen;
+    const openBeforeBusy = vaultOpenCount();
+    const sealBeforeBusy = vaultSealCount();
+    host.rpc.vaultOpenHandler = () =>
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      });
+    mark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/slow.json",
+      passphrase: "import-pass-1",
+      windowId: "w1",
+    });
+    await waitFor(() => host.latest.vaultBusy === true);
+    const exportMark = host.toasts.length;
+    host.latest.request("vaultExport", {
+      selectedIds: [base.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitNewError(exportMark, /已有账号导入导出任务正在进行/);
+    const decryptMark = host.toasts.length;
+    host.latest.request("vaultImportDecrypt", {
+      path: "/tmp/other.json",
+      passphrase: "import-pass-1",
+      windowId: "w1",
+    });
+    await waitNewError(decryptMark, /已有账号导入导出任务正在进行/);
+    assert.equal(vaultOpenCount(), openBeforeBusy + 1);
+    assert.equal(vaultSealCount(), sealBeforeBusy);
+    resolveOpen({
+      ok: true,
+      payload: JSON.stringify(vaultPayload([vaultSshEntry("exp-busy", "busy-edge")])),
+    });
+    await waitFor(() => Boolean(host.latest.vaultImport) && host.latest.vaultBusy === false);
+    const busyPreview = host.latest.vaultImport;
+    host.latest.request("vaultImportCancel", { id: busyPreview.id, windowId: "w1" });
+    assert.equal(host.latest.vaultImport, null);
+
+    const previewC = await decryptVaultForTest(
+      host,
+      vaultPayload([vaultSshEntry("exp-apply", "apply-edge")]),
+      { files: cancelFiles, path: "/tmp/c.json", windowId: "w1" }
+    );
+    let releaseSet;
+    const gate = new Promise((resolve) => {
+      releaseSet = resolve;
+    });
+    let gateUsed = false;
+    host.beforeSecretSet = async () => {
+      if (!gateUsed) {
+        gateUsed = true;
+        await gate;
+      }
+    };
+    host.latest.request("vaultImportApply", {
+      id: previewC.id,
+      policy: "skip",
+      windowId: "w1",
+    });
+    await waitFor(() => host.latest.vaultBusy === true);
+    assert.equal(host.latest.vaultImport.id, previewC.id);
+    host.latest.request("vaultImportCancel", { id: previewC.id, windowId: "w1" });
+    host.latest.request("vaultImportCancel", { id: "other", windowId: "w1" });
+    assert.equal(host.latest.vaultImport.id, previewC.id);
+    assert.ok(host.stores.connections.Get().some((c) => c.name === "apply-edge") === false);
+    releaseSet();
+    await waitFor(
+      () =>
+        host.latest.vaultImport === null &&
+        host.latest.vaultBusy === false &&
+        host.toasts.some(
+          (toast) => toast.kind === "success" && toast.description === "新增 1，覆盖 0，跳过 0，失败 0"
+        )
+    );
+    assert.ok(host.stores.connections.Get().some((c) => c.name === "apply-edge"));
+    host.beforeSecretSet = null;
   } finally {
     cleanupHost(host);
   }
