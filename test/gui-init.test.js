@@ -155,6 +155,9 @@ function createInitHost(options = {}) {
     settingsOpens: [],
     layout: null,
     settingsOpenThrows: false,
+    pickCalls: [],
+    pickQueue: [],
+    pickFileError: false,
     timers: new Set(),
     dialogs: {},
     commands: {},
@@ -367,6 +370,14 @@ function createInitHost(options = {}) {
     System: {
       CopyText(text) {
         host.copied.push(String(text));
+      },
+    },
+    Workspace: {
+      async PickFileAsync(opts) {
+        host.pickCalls.push(opts);
+        if (host.pickFileError) throw new Error("picker failed");
+        const next = host.pickQueue.shift();
+        return next === undefined ? null : next;
       },
     },
   };
@@ -3687,6 +3698,336 @@ test("vault export confirmation validates passphrases and sends the selected ids
     assert.ok(
       host.toasts.some((toast) => toast[0] === "error" && toast[2].includes("口令至少需要 8"))
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+function treeTextOf(root) {
+  return allNodes(root)
+    .map((node) => {
+      const propText = node.props && typeof node.props.text === "string" ? node.props.text : "";
+      const content = typeof node.content === "string" ? node.content : "";
+      return propText + " " + content;
+    })
+    .join(" ");
+}
+
+async function captureVaultWindowId(host) {
+  host.pickQueue.push(["/tmp/accounts.json"]);
+  host.promptQueue.push("import-pass-1");
+  const tree = host.settingsPage.render(view, {});
+  const button = findByKey(tree, "remote-ops-vault-import");
+  assert.ok(button);
+  button.props.onPress({ kind: "press" });
+  await flush();
+  const request = host.requests.filter((r) => r.kind === "vaultImportDecrypt").pop();
+  assert.ok(request);
+  return request.payload.windowId;
+}
+
+test("settings import flow picks a JSON file, prompts for the passphrase and sends a decrypt request", async () => {
+  const host = startWindow({ connections: [sshConnection], vaultBusy: false });
+  try {
+    let tree = host.settingsPage.render(view, {});
+    const importButton = findByKey(tree, "remote-ops-vault-import");
+    assert.ok(importButton);
+    assert.equal(importButton.props.disabled, false);
+
+    host.setSnapshot(makeSnapshot(host, { connections: [sshConnection], vaultBusy: true }));
+    tree = host.settingsPage.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-import").props.disabled, true);
+    host.setSnapshot(makeSnapshot(host, { connections: [sshConnection], vaultBusy: false }));
+
+    host.pickQueue.push(["/tmp/accounts.json"]);
+    host.promptQueue.push("import-pass-1");
+    findByKey(host.settingsPage.render(view, {}), "remote-ops-vault-import").props.onPress({
+      kind: "press",
+    });
+    await flush();
+    assert.equal(host.pickCalls.length, 1);
+    assert.deepEqual(host.pickCalls[0].extensions, ["json"]);
+    assert.equal(host.pickCalls[0].title, "选择账号导出文件");
+    assert.equal(host.promptCalls.length, 1);
+    assert.equal(host.promptCalls[0].secret, true);
+    assert.equal(host.promptCalls[0].title, "输入解密口令");
+    assert.equal(host.promptCalls[0].confirmLabel, "解密");
+    assert.equal(host.promptCalls[0].cancelLabel, "取消");
+    const decrypts = host.requests.filter((r) => r.kind === "vaultImportDecrypt");
+    assert.equal(decrypts.length, 1);
+    assert.equal(decrypts[0].payload.path, "/tmp/accounts.json");
+    assert.equal(decrypts[0].payload.passphrase, "import-pass-1");
+    assert.equal(typeof decrypts[0].payload.windowId, "string");
+    assert.ok(decrypts[0].payload.windowId.length > 0);
+    assert.equal(JSON.stringify(host.snapshot).includes("import-pass-1"), false);
+
+    const picksBefore = host.pickCalls.length;
+    const promptsBefore = host.promptCalls.length;
+    host.pickQueue.push(null);
+    findByKey(host.settingsPage.render(view, {}), "remote-ops-vault-import").props.onPress({
+      kind: "press",
+    });
+    await flush();
+    assert.equal(host.pickCalls.length, picksBefore + 1);
+    assert.equal(host.promptCalls.length, promptsBefore);
+    assert.equal(host.requests.filter((r) => r.kind === "vaultImportDecrypt").length, 1);
+
+    host.pickFileError = true;
+    const toastMark = host.toasts.length;
+    findByKey(host.settingsPage.render(view, {}), "remote-ops-vault-import").props.onPress({
+      kind: "press",
+    });
+    await flush();
+    assert.equal(host.promptCalls.length, promptsBefore);
+    assert.equal(host.requests.filter((r) => r.kind === "vaultImportDecrypt").length, 1);
+    assert.ok(
+      host.toasts
+        .slice(toastMark)
+        .some((toast) => toast[0] === "error" && toast[2].includes("当前环境无法选择文件"))
+    );
+    host.pickFileError = false;
+
+    host.pickQueue.push(["/tmp/a.json"]);
+    host.promptQueue.push(null);
+    findByKey(host.settingsPage.render(view, {}), "remote-ops-vault-import").props.onPress({
+      kind: "press",
+    });
+    await flush();
+    assert.equal(host.promptCalls.length, promptsBefore + 1);
+    assert.equal(host.requests.filter((r) => r.kind === "vaultImportDecrypt").length, 1);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("vault import preview dialog opens only in the initiating window and renders statuses and policy", async () => {
+  const host = startWindow({ connections: [] });
+  try {
+    const wid = await captureVaultWindowId(host);
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: false,
+        vaultImport: {
+          id: "vi-other",
+          windowId: "other-window",
+          entries: [],
+          counts: { total: 0, addable: 0, conflict: 0, invalid: 0 },
+        },
+      })
+    );
+    assert.equal(host.openDialogId, "");
+
+    const entries = [
+      {
+        index: 0,
+        name: "edge",
+        kind: "ssh",
+        target: "deploy@10.0.0.5:22",
+        hasSecrets: true,
+        conflict: false,
+      },
+      {
+        index: 1,
+        name: "app-db",
+        kind: "mysql",
+        target: "app@db.local:3306/app",
+        hasSecrets: true,
+        conflict: true,
+        existingName: "app-db",
+      },
+      {
+        index: 2,
+        name: "bad",
+        kind: "s3",
+        target: "bucket @ us-east-1",
+        hasSecrets: false,
+        conflict: false,
+        invalidReason: "缺少密码",
+      },
+    ];
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: false,
+        vaultImport: {
+          id: "vi-1",
+          windowId: wid,
+          entries,
+          counts: { total: 3, addable: 1, conflict: 1, invalid: 1 },
+        },
+      })
+    );
+    assert.equal(host.openDialogId, "remote-ops-vault-import-dialog");
+    const dialog = host.dialogs["remote-ops-vault-import-dialog"];
+    assert.ok(dialog);
+    let tree = dialog.render(view, {});
+    const text = treeTextOf(tree);
+    for (const part of [
+      "共 3 个连接",
+      "新增",
+      "含凭据",
+      "同名冲突",
+      "将跳过",
+      "无效",
+      "缺少密码",
+      "同名连接",
+    ]) {
+      assert.ok(text.includes(part), part);
+    }
+    let select = findByKey(tree, "remote-ops-vault-import-policy");
+    assert.ok(select);
+    assert.equal(select.props.value, "skip");
+    assert.deepEqual(
+      select.props.options.map((option) => option.value),
+      ["skip", "overwrite"]
+    );
+    assert.equal(findByKey(tree, "remote-ops-vault-import-confirm").props.disabled, false);
+
+    const conflictEntry = {
+      index: 0,
+      name: "app-db",
+      kind: "mysql",
+      target: "app@db.local:3306/app",
+      hasSecrets: true,
+      conflict: true,
+      existingName: "app-db",
+    };
+    const conflictCounts = { total: 1, addable: 0, conflict: 1, invalid: 0 };
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: false,
+        vaultImport: {
+          id: "vi-2",
+          windowId: wid,
+          entries: [conflictEntry],
+          counts: conflictCounts,
+        },
+      })
+    );
+    tree = dialog.render(view, {});
+    assert.ok(treeTextOf(tree).includes("将跳过"));
+    assert.equal(findByKey(tree, "remote-ops-vault-import-confirm").props.disabled, true);
+    select = findByKey(tree, "remote-ops-vault-import-policy");
+    select.props.onChange({ value: "overwrite" });
+    tree = dialog.render(view, {});
+    assert.ok(treeTextOf(tree).includes("将覆盖"));
+    assert.equal(findByKey(tree, "remote-ops-vault-import-confirm").props.disabled, false);
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: true,
+        vaultImport: {
+          id: "vi-2",
+          windowId: wid,
+          entries: [conflictEntry],
+          counts: conflictCounts,
+        },
+      })
+    );
+    tree = dialog.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-import-confirm").props.disabled, true);
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: false,
+        vaultImport: {
+          id: "vi-2",
+          windowId: wid,
+          entries: [conflictEntry],
+          counts: conflictCounts,
+        },
+      })
+    );
+    tree = dialog.render(view, {});
+    assert.ok(treeTextOf(tree).includes("将覆盖"));
+    findByKey(tree, "remote-ops-vault-import-confirm").props.onPress({ kind: "press" });
+    const applies = host.requests.filter((r) => r.kind === "vaultImportApply");
+    assert.equal(applies.length, 1);
+    assert.deepEqual(applies[0].payload, {
+      id: "vi-2",
+      policy: "overwrite",
+      windowId: wid,
+    });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("vault import dialog cancel, dismiss, snapshot close and new preview id reset", async () => {
+  const host = startWindow({ connections: [] });
+  try {
+    const wid = await captureVaultWindowId(host);
+    const conflictEntry = {
+      index: 0,
+      name: "app-db",
+      kind: "mysql",
+      target: "app@db.local:3306/app",
+      hasSecrets: true,
+      conflict: true,
+      existingName: "app-db",
+    };
+    const conflictCounts = { total: 1, addable: 0, conflict: 1, invalid: 0 };
+    const openPreview = (id) => {
+      host.setSnapshot(
+        makeSnapshot(host, {
+          vaultBusy: false,
+          vaultImport: {
+            id,
+            windowId: wid,
+            entries: [conflictEntry],
+            counts: conflictCounts,
+          },
+        })
+      );
+    };
+
+    openPreview("vi-1");
+    assert.equal(host.openDialogId, "remote-ops-vault-import-dialog");
+    const dialog = host.dialogs["remote-ops-vault-import-dialog"];
+    let tree = dialog.render(view, {});
+    findByKey(tree, "remote-ops-vault-import-policy").props.onChange({ value: "overwrite" });
+    tree = dialog.render(view, {});
+    assert.ok(treeTextOf(tree).includes("将覆盖"));
+    findByKey(tree, "remote-ops-vault-import-cancel").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "");
+    dialog.onDismiss();
+    let cancels = host.requests.filter((r) => r.kind === "vaultImportCancel");
+    assert.equal(cancels.length, 1);
+    assert.deepEqual(cancels[0].payload, { id: "vi-1", windowId: wid });
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        vaultBusy: true,
+        vaultImport: {
+          id: "vi-1",
+          windowId: wid,
+          entries: [conflictEntry],
+          counts: conflictCounts,
+        },
+      })
+    );
+    dialog.onDismiss();
+    cancels = host.requests.filter((r) => r.kind === "vaultImportCancel");
+    assert.equal(cancels.length, 1);
+
+    host.setSnapshot(makeSnapshot(host, { vaultBusy: false, vaultImport: null }));
+    const opensBefore = host.dialogOpens.length;
+    openPreview("vi-1");
+    assert.equal(host.openDialogId, "remote-ops-vault-import-dialog");
+    assert.ok(host.dialogOpens.length > opensBefore);
+    tree = dialog.render(view, {});
+    assert.ok(treeTextOf(tree).includes("将跳过"));
+
+    const closesBefore = host.dialogCloses;
+    host.setSnapshot(makeSnapshot(host, { vaultBusy: false, vaultImport: null }));
+    assert.equal(host.openDialogId, "");
+    assert.ok(host.dialogCloses > closesBefore);
+
+    openPreview("vi-A");
+    tree = dialog.render(view, {});
+    findByKey(tree, "remote-ops-vault-import-policy").props.onChange({ value: "overwrite" });
+    assert.ok(treeTextOf(dialog.render(view, {})).includes("将覆盖"));
+    openPreview("vi-B");
+    assert.equal(host.openDialogId, "remote-ops-vault-import-dialog");
+    assert.ok(treeTextOf(dialog.render(view, {})).includes("将跳过"));
   } finally {
     cleanupWindow(host);
   }
