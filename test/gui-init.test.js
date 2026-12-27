@@ -3498,3 +3498,196 @@ test("update_connection form assist opens the prefilled edit form and saves with
     cleanupWindow(host);
   }
 });
+
+test("settings page shows account import/export section and export action state", () => {
+  const host = startWindow({ connections: [sshConnection, dbConnection] });
+  try {
+    const tree = host.settingsPage.render(view, {});
+    assert.ok(findByKey(tree, "settings-page-vault-section"));
+    assert.ok(findByText(tree, "账号导入导出"));
+    const exportBtn = findByKey(tree, "remote-ops-vault-export");
+    assert.ok(exportBtn);
+    assert.equal(exportBtn.props.disabled, false);
+    exportBtn.props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "remote-ops-vault-export-dialog");
+    assert.ok(host.dialogs["remote-ops-vault-export-dialog"]);
+  } finally {
+    cleanupWindow(host);
+  }
+
+  const emptyHost = startWindow({ connections: [] });
+  try {
+    const tree = emptyHost.settingsPage.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-export").props.disabled, true);
+  } finally {
+    cleanupWindow(emptyHost);
+  }
+
+  const busyHost = startWindow({ connections: [sshConnection], vaultBusy: true });
+  try {
+    const tree = busyHost.settingsPage.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-export").props.disabled, true);
+  } finally {
+    cleanupWindow(busyHost);
+  }
+});
+
+test("vault export dialog locks SSH tunnel dependencies and blocks unresolvable tunnels", async () => {
+  const host = startWindow({});
+  try {
+    const c1 = { ...sshConnection, id: "c1", name: "prod-web" };
+    const c2 = {
+      ...dbConnection,
+      id: "c2",
+      name: "tunnel-db",
+      sshTunnel: "c1",
+      status: "disconnected",
+      connected: false,
+    };
+    const c3 = {
+      ...dbConnection,
+      id: "c3",
+      name: "direct-db",
+      sshTunnel: "",
+      status: "disconnected",
+      connected: false,
+    };
+    const c4 = {
+      ...dbConnection,
+      id: "c4",
+      name: "blocked-db",
+      sshTunnel: "missing",
+      status: "disconnected",
+      connected: false,
+    };
+    host.setSnapshot(makeSnapshot(host, { connections: [c1, c2, c3, c4], vaultBusy: false }));
+    const settingsTree = host.settingsPage.render(view, {});
+    findByKey(settingsTree, "remote-ops-vault-export").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "remote-ops-vault-export-dialog");
+    const dialog = host.dialogs["remote-ops-vault-export-dialog"];
+    let tree = dialog.render(view, {});
+
+    let c1Box = findByKey(tree, "remote-ops-vault-export-conn-c1");
+    let c2Box = findByKey(tree, "remote-ops-vault-export-conn-c2");
+    let c3Box = findByKey(tree, "remote-ops-vault-export-conn-c3");
+    let c4Box = findByKey(tree, "remote-ops-vault-export-conn-c4");
+    assert.equal(c1Box.props.checked, true);
+    assert.equal(c1Box.props.disabled, true);
+    assert.equal(c2Box.props.checked, true);
+    assert.equal(c2Box.props.disabled, false);
+    assert.equal(c3Box.props.checked, true);
+    assert.equal(c4Box.props.checked, false);
+    assert.equal(c4Box.props.disabled, true);
+    const lockedBadge = findByKey(tree, "remote-ops-vault-export-locked-c1");
+    assert.ok(lockedBadge);
+    assert.equal(lockedBadge.props.text, "隧道依赖");
+    assert.ok(
+      nodeText(findByKey(tree, "remote-ops-vault-export-row-c4")).includes(
+        catalogs.zh["errors.tunnelMissing"]
+      )
+    );
+
+    c2Box.props.onChange({ checked: false });
+    tree = dialog.render(view, {});
+    c1Box = findByKey(tree, "remote-ops-vault-export-conn-c1");
+    c2Box = findByKey(tree, "remote-ops-vault-export-conn-c2");
+    assert.equal(c1Box.props.checked, true);
+    assert.equal(c1Box.props.disabled, false);
+    assert.equal(c2Box.props.checked, false);
+
+    c1Box.props.onChange({ checked: false });
+    tree = dialog.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c1").props.checked, false);
+
+    findByKey(tree, "remote-ops-vault-export-conn-c2").props.onChange({ checked: true });
+    tree = dialog.render(view, {});
+    c1Box = findByKey(tree, "remote-ops-vault-export-conn-c1");
+    assert.equal(c1Box.props.checked, true);
+    assert.equal(c1Box.props.disabled, true);
+
+    findByKey(tree, "remote-ops-vault-export-none").props.onPress({ kind: "press" });
+    tree = dialog.render(view, {});
+    for (const id of ["c1", "c2", "c3", "c4"]) {
+      assert.equal(findByKey(tree, "remote-ops-vault-export-conn-" + id).props.checked, false);
+    }
+    assert.equal(findByKey(tree, "remote-ops-vault-export-confirm").props.disabled, true);
+
+    findByKey(tree, "remote-ops-vault-export-all").props.onPress({ kind: "press" });
+    tree = dialog.render(view, {});
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c1").props.checked, true);
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c1").props.disabled, true);
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c2").props.checked, true);
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c3").props.checked, true);
+    assert.equal(findByKey(tree, "remote-ops-vault-export-conn-c4").props.checked, false);
+    assert.equal(findByKey(tree, "remote-ops-vault-export-confirm").props.disabled, false);
+
+    host.promptQueue.push("secret-pass", "secret-pass");
+    findByKey(tree, "remote-ops-vault-export-confirm").props.onPress({ kind: "press" });
+    assert.equal(host.openDialogId, "");
+    await flush();
+    const sent = host.requests.filter((r) => r.kind === "vaultExport");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].payload, {
+      selectedIds: ["c1", "c2", "c3"],
+      passphrase: "secret-pass",
+    });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("vault export confirmation validates passphrases and sends the selected ids", async () => {
+  const host = startWindow({ connections: [sshConnection] });
+  try {
+    const openAndConfirm = async (answers) => {
+      const settingsTree = host.settingsPage.render(view, {});
+      findByKey(settingsTree, "remote-ops-vault-export").props.onPress({ kind: "press" });
+      const dialog = host.dialogs["remote-ops-vault-export-dialog"];
+      const tree = dialog.render(view, {});
+      for (const answer of answers) host.promptQueue.push(answer);
+      findByKey(tree, "remote-ops-vault-export-confirm").props.onPress({ kind: "press" });
+      assert.equal(host.openDialogId, "");
+      await flush();
+    };
+    const exportRequests = () => host.requests.filter((r) => r.kind === "vaultExport");
+
+    await openAndConfirm(["secret-pass", "secret-pass"]);
+    assert.equal(exportRequests().length, 1);
+    assert.deepEqual(exportRequests()[0].payload, {
+      selectedIds: ["c1"],
+      passphrase: "secret-pass",
+    });
+    assert.equal(host.promptCalls.length, 2);
+    for (const call of host.promptCalls) {
+      assert.equal(call.secret, true);
+      assert.equal(call.cancelLabel, "取消");
+    }
+    assert.equal(host.promptCalls[0].title, "设置加密口令");
+    assert.equal(host.promptCalls[1].title, "确认加密口令");
+    assert.equal(
+      host.toasts.filter((toast) => toast[0] === "error").length,
+      0
+    );
+
+    await openAndConfirm([null]);
+    assert.equal(exportRequests().length, 1);
+    await openAndConfirm(["secret-pass", null]);
+    assert.equal(exportRequests().length, 1);
+
+    await openAndConfirm(["secret-pass", "other-pass"]);
+    assert.equal(exportRequests().length, 1);
+    assert.ok(
+      host.toasts.some(
+        (toast) => toast[0] === "error" && toast[2].includes("两次输入的口令不一致")
+      )
+    );
+
+    await openAndConfirm(["short", "short"]);
+    assert.equal(exportRequests().length, 1);
+    assert.ok(
+      host.toasts.some((toast) => toast[0] === "error" && toast[2].includes("口令至少需要 8"))
+    );
+  } finally {
+    cleanupWindow(host);
+  }
+});

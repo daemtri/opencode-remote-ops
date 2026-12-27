@@ -13,12 +13,14 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const commands = require("./lib/commands.js");
 const messages = require("./lib/messages.js");
+const vaultLib = require("./lib/vault.js");
 
 const PANEL_ID = "remote-ops";
 const SETTINGS_PAGE_ID = "remote-ops";
 const CONNECTIONS_DIALOG_ID = "remote-ops-connections-dialog";
 const CONNECTION_FORM_DIALOG_ID = "remote-ops-connection-form-dialog";
 const CONFIRM_DIALOG_ID = "remote-ops-write-confirm";
+const VAULT_EXPORT_DIALOG_ID = "remote-ops-vault-export-dialog";
 
 const KIND_LABEL = { ssh: "SSH", mysql: "MySQL", postgres: "PostgreSQL", redis: "Redis", s3: "S3" };
 const CONNECTION_KINDS = ["ssh", "mysql", "postgres", "redis", "s3"];
@@ -220,6 +222,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const promptedConfirms = {};
   let promptingSecrets = false;
   const promptedSecrets = {};
+  const vaultExport = { selected: [] };
 
   // ----------------------------------------------------------------- helpers
 
@@ -2321,6 +2324,259 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  function openVaultExportDialog() {
+    const snap = apiNow();
+    if (!snap) {
+      engineNotReady();
+      return;
+    }
+    if (snap.vaultBusy === true) {
+      Toast.Error(t("toast.title"), t("errors.vaultBusy"));
+      return;
+    }
+    const conns = (Array.isArray(snap.connections) ? snap.connections : []).filter(
+      (conn) => conn && typeof conn === "object"
+    );
+    vaultExport.selected = vaultLib
+      .resolveExportSelection(conns, conns.map((conn) => String(conn.id)))
+      .selectedIds.slice();
+    rev.Fire();
+    try {
+      Dialog.Open(VAULT_EXPORT_DIALOG_ID);
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function buildSettingsPageVaultSection(view, snap) {
+    const conns = Array.isArray(snap.connections) ? snap.connections : [];
+    const rows = [
+      ui.settingsRow(
+        {
+          key: "settings-page-vault-export-row",
+          id: "remote-ops-vault-export",
+          title: t("settings.vaultExportTitle"),
+          description: t("settings.vaultExportHint", { count: conns.length }),
+        },
+        ui.button({
+          key: "remote-ops-vault-export",
+          text: t("common.export"),
+          icon: "download",
+          variant: "outline",
+          size: "small",
+          disabled: conns.length === 0 || snap.vaultBusy === true,
+          onPress: view.Handler(() => {
+            openVaultExportDialog();
+          }),
+        })
+      ),
+    ];
+    return ui.col({ key: "settings-page-vault-section", w: "full", gap: 6 }, [
+      ui.text(t("settings.vaultTitle"), {
+        key: "settings-page-vault-title",
+        size: 12,
+        weight: "semibold",
+        color: "text-strong",
+      }),
+      ui.settingsList({ key: "settings-page-vault-list", w: "full" }, rows),
+    ]);
+  }
+
+  function buildVaultExportDialog(view) {
+    const snap = apiNow() || { connections: [] };
+    const conns = (Array.isArray(snap.connections) ? snap.connections : []).filter(
+      (conn) => conn && typeof conn === "object"
+    );
+    const resolved = vaultLib.resolveExportSelection(conns, vaultExport.selected);
+    const selected = new Set(resolved.selectedIds);
+    const locked = new Set(resolved.lockedIds);
+    const blocked = new Set(resolved.blockedIds);
+    const rows = conns.map((conn) => {
+      const id = String(conn.id);
+      const isBlocked = blocked.has(id);
+      const isLocked = locked.has(id);
+      const checked = selected.has(id);
+      return ui.col(
+        {
+          key: "remote-ops-vault-export-row-" + id,
+          w: "full",
+          gap: 4,
+          pad: 8,
+          radius: 8,
+          border: "border-weak",
+          fill: "surface-1",
+        },
+        kids([
+          ui.row(
+            { key: "remote-ops-vault-export-row-main-" + id, w: "full", gap: 8, align: "center", wrap: true },
+            kids([
+              ui.checkbox({
+                key: "remote-ops-vault-export-conn-" + id,
+                text: conn.name || id,
+                checked,
+                disabled: isBlocked || isLocked,
+                onChange: view.Handler((ev) => {
+                  if (isBlocked || isLocked) return;
+                  const next =
+                    ev && ev.checked
+                      ? resolved.selectedIds.concat([id])
+                      : resolved.selectedIds.filter((item) => item !== id);
+                  vaultExport.selected = vaultLib.resolveExportSelection(conns, next).selectedIds;
+                  rev.Fire();
+                }),
+              }),
+              ui.badge({
+                key: "remote-ops-vault-export-kind-" + id,
+                text: KIND_LABEL[conn.kind] || conn.kind || "?",
+                variant: "subtle",
+              }),
+              isLocked
+                ? ui.badge({
+                    key: "remote-ops-vault-export-locked-" + id,
+                    text: t("vault.exportTunnelDependency"),
+                    variant: "warning",
+                  })
+                : null,
+            ])
+          ),
+          ui.text(conn.target || commands.connectionTarget(conn), {
+            key: "remote-ops-vault-export-target-" + id,
+            size: 11,
+            color: "text-weaker",
+            wrap: true,
+            selectable: true,
+          }),
+          isBlocked
+            ? ui.text(t("errors.tunnelMissing"), {
+                key: "remote-ops-vault-export-blocked-" + id,
+                size: 11,
+                color: "status-danger",
+                wrap: true,
+              })
+            : null,
+        ])
+      );
+    });
+    return ui.col({ key: "remote-ops-vault-export-dialog-view", w: "full", gap: 10 }, [
+      ui.text(t("vault.exportHint"), {
+        key: "remote-ops-vault-export-hint",
+        size: 11,
+        color: "text-weak",
+        wrap: true,
+      }),
+      ui.row({ key: "remote-ops-vault-export-top-actions", w: "full", gap: 6, align: "center" }, [
+        ui.button({
+          key: "remote-ops-vault-export-all",
+          text: t("vault.exportAll"),
+          variant: "ghost",
+          size: "small",
+          onPress: view.Handler(() => {
+            vaultExport.selected = vaultLib
+              .resolveExportSelection(conns, conns.map((conn) => String(conn.id)))
+              .selectedIds.slice();
+            rev.Fire();
+          }),
+        }),
+        ui.button({
+          key: "remote-ops-vault-export-none",
+          text: t("vault.exportNone"),
+          variant: "ghost",
+          size: "small",
+          onPress: view.Handler(() => {
+            vaultExport.selected = [];
+            rev.Fire();
+          }),
+        }),
+      ]),
+      ui.col(
+        { key: "remote-ops-vault-export-list", w: "full", gap: 6, grow: 1, minH: 0, scrollY: true },
+        rows
+      ),
+      ui.row({ key: "remote-ops-vault-export-footer", w: "full", gap: 8, align: "center" }, [
+        ui.button({
+          key: "remote-ops-vault-export-cancel",
+          text: t("common.cancel"),
+          variant: "outline",
+          size: "small",
+          onPress: view.Handler(() => {
+            try {
+              Dialog.Close();
+            } catch (e) {
+              // ignore
+            }
+          }),
+        }),
+        ui.button({
+          key: "remote-ops-vault-export-confirm",
+          text: t("vault.exportConfirm"),
+          icon: "download",
+          variant: "primary",
+          size: "small",
+          disabled: resolved.selectedIds.length === 0,
+          onPress: view.Handler(() => {
+            const ids = resolved.selectedIds.slice();
+            try {
+              Dialog.Close();
+            } catch (e) {
+              // ignore
+            }
+            task.spawn(() => startVaultExport(ids));
+          }),
+        }),
+      ]),
+    ]);
+  }
+
+  async function startVaultExport(ids) {
+    let first = null;
+    try {
+      first = await Dialog.PromptAsync({
+        title: t("vault.exportPassphraseTitle"),
+        body: t("vault.exportPassphraseBody"),
+        secret: true,
+        confirmLabel: t("vault.exportPassphraseConfirmLabel"),
+        cancelLabel: t("common.cancel"),
+      });
+    } catch (e) {
+      Toast.Error(t("toast.title"), t("errors.vaultFailed"));
+      return;
+    }
+    if (first === null || first === undefined) return;
+    if (!vaultLib.isValidVaultPassphrase(first)) {
+      if (typeof first !== "string" || first.length < vaultLib.MIN_VAULT_PASSPHRASE_CHARS) {
+        Toast.Error(
+          t("toast.title"),
+          t("errors.vaultPassphraseTooShort", { min: vaultLib.MIN_VAULT_PASSPHRASE_CHARS })
+        );
+      } else {
+        Toast.Error(
+          t("toast.title"),
+          t("errors.vaultPassphraseTooLong", { max: vaultLib.MAX_VAULT_PASSPHRASE_CHARS })
+        );
+      }
+      return;
+    }
+    let second = null;
+    try {
+      second = await Dialog.PromptAsync({
+        title: t("vault.exportConfirmPassphraseTitle"),
+        body: t("vault.exportConfirmPassphraseBody"),
+        secret: true,
+        confirmLabel: t("vault.exportConfirmPassphraseLabel"),
+        cancelLabel: t("common.cancel"),
+      });
+    } catch (e) {
+      Toast.Error(t("toast.title"), t("errors.vaultFailed"));
+      return;
+    }
+    if (second === null || second === undefined) return;
+    if (first !== second) {
+      Toast.Error(t("toast.title"), t("errors.vaultPassphraseMismatch"));
+      return;
+    }
+    send("vaultExport", { selectedIds: ids, passphrase: first });
+  }
+
   function buildSettingsPage(view, snap) {
     const settings = snap.settings && typeof snap.settings === "object" ? snap.settings : {};
     const audit = auditSettingsState(snap);
@@ -2397,6 +2653,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "settings-page-audit-section", w: "full", gap: 6 }, [
           ui.settingsList({ key: "settings-page-audit-list", w: "full" }, auditRows),
         ]),
+        buildSettingsPageVaultSection(view, snap),
         ui.col({ key: "remote-ops-settings-page-connections", w: "full", gap: 8 }, [
           ui.text(t("panel.connections"), {
             key: "settings-page-connections-title",
@@ -3861,6 +4118,22 @@ module.exports = plugin.defineWindow((ctx) => {
           }
         });
       }
+    },
+  });
+
+  ctx.AddDialog({
+    id: VAULT_EXPORT_DIALOG_ID,
+    title: t("vault.exportTitle"),
+    size: "tall",
+    render: (view) => {
+      const version = [localeId(), live.State(), live.Generation(), rev.Version()].join("|");
+      return view.Memo("remote-ops-vault-export-dialog", version, () =>
+        buildVaultExportDialog(view)
+      );
+    },
+    onDismiss: () => {
+      vaultExport.selected = [];
+      rev.Fire();
     },
   });
 
