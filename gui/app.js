@@ -15,6 +15,7 @@ const {
 const { formatDbRows } = require("./lib/parse.js");
 const { buildSchemaSql } = require("./lib/schema.js");
 const messages = require("./lib/messages.js");
+const vaultLib = require("./lib/vault.js");
 
 const CONTRACT_ID = "remote-ops";
 const RPC_ID = "remoteops";
@@ -167,6 +168,7 @@ module.exports = plugin.defineApp((ctx) => {
   let knownHostsError = "";
   let knownHostsReady = null;
   let reportedLocale = "";
+  let vaultBusy = false;
 
   // ------------------------------------------------------------------ utils
 
@@ -566,6 +568,7 @@ module.exports = plugin.defineApp((ctx) => {
       rememberedApprovals: snapshotRememberedApprovals(),
       settings: readSettings(),
       secretsAvailable: secretsAvailable(),
+      vaultBusy: vaultBusy === true,
       notice: notice ? { id: notice.id, level: notice.level, text: notice.text } : null,
       connectionTest: connectionTest ? { ...connectionTest } : null,
       auditCount: readAudit().length,
@@ -4812,6 +4815,164 @@ module.exports = plugin.defineApp((ctx) => {
     }
   }
 
+  function vaultErrorText(code) {
+    if (code === "BAD_FORMAT") return t("errors.vaultBadFormat");
+    if (code === "BAD_PASSPHRASE") return t("errors.vaultBadPassphrase");
+    if (code === "FILE_TOO_LARGE") return t("errors.vaultFileTooLarge");
+    if (code === "READ_FAILED") return t("errors.vaultReadFailed");
+    if (code === "TOO_LARGE") return t("errors.vaultTooLarge");
+    return t("errors.vaultFailed");
+  }
+
+  function vaultBuildErrorText(built) {
+    if (built && built.code === "TOO_MANY") {
+      return t("vault.errorTooMany", {
+        max: built.limit || vaultLib.MAX_VAULT_CONNECTIONS,
+      });
+    }
+    if (built && built.code === "SECRET_TOO_LONG") {
+      const names = Array.isArray(built.names)
+        ? built.names.join(t("common.listSeparator"))
+        : "";
+      return t("vault.errorSecretTooLong", {
+        max: built.limit || vaultLib.MAX_VAULT_SECRET_CHARS,
+        names,
+      });
+    }
+    if (built && built.code === "TOO_LARGE") return t("vault.errorPayloadTooLarge");
+    return t("errors.vaultFailed");
+  }
+
+  function handleVaultExport(payload) {
+    const p =
+      payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    if (vaultBusy) {
+      showToast("error", t("errors.vaultBusy"));
+      return;
+    }
+    const passphrase = typeof p.passphrase === "string" ? p.passphrase : "";
+    if (passphrase.length < vaultLib.MIN_VAULT_PASSPHRASE_CHARS) {
+      showToast("error", t("errors.vaultPassphraseTooShort", { min: vaultLib.MIN_VAULT_PASSPHRASE_CHARS }));
+      return;
+    }
+    if (passphrase.length > vaultLib.MAX_VAULT_PASSPHRASE_CHARS) {
+      showToast("error", t("errors.vaultPassphraseTooLong", { max: vaultLib.MAX_VAULT_PASSPHRASE_CHARS }));
+      return;
+    }
+    if (!isSameMachineServer()) {
+      showToast("error", t("errors.vaultSameMachineRequired"));
+      return;
+    }
+    if (!secretsAvailable()) {
+      showToast("error", t("errors.secretsUnavailable"));
+      return;
+    }
+    const conns = readConnections();
+    const selectedIdsInput = Array.isArray(p.selectedIds)
+      ? p.selectedIds.filter((id) => typeof id === "string")
+      : [];
+    const selection = vaultLib.resolveExportSelection(conns, selectedIdsInput);
+    if (!selection.selectedIds.length) {
+      showToast("error", t("errors.vaultExportEmpty"));
+      return;
+    }
+    if (!Workspace || typeof Workspace.SaveDownloadAsync !== "function") {
+      showToast("error", t("errors.vaultExportUnavailable"));
+      return;
+    }
+    const byId = new Map(conns.map((conn) => [String(conn.id), conn]));
+    const selected = selection.selectedIds
+      .map((id) => byId.get(id))
+      .filter(Boolean);
+    if (!selected.length) {
+      showToast("error", t("errors.vaultExportEmpty"));
+      return;
+    }
+    vaultBusy = true;
+    bump(true);
+    task.spawn(async () => {
+      try {
+        const secretsById = {};
+        const failures = [];
+        for (const conn of selected) {
+          try {
+            secretsById[conn.id] = await loadSecrets(conn);
+          } catch (e) {
+            failures.push(
+              t("vault.importFailedItem", {
+                name: conn.name || conn.id,
+                reason: errorText(e),
+              })
+            );
+          }
+        }
+        if (failures.length) {
+          showToast(
+            "error",
+            t("errors.vaultExportSecrets", {
+              detail: redactSecrets(failures.join(t("common.listSeparator"))),
+            })
+          );
+          return;
+        }
+        const built = vaultLib.buildExportPayload(selected, secretsById, System.Now());
+        if (!built || built.ok !== true) {
+          showToast("error", vaultBuildErrorText(built));
+          return;
+        }
+        let out;
+        try {
+          out = await rpcCall(
+            "vaultSeal",
+            { payload: built.payloadJson, passphrase },
+            null,
+            30
+          );
+        } catch (e) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+          );
+          return;
+        }
+        if (!out || out.ok !== true) {
+          showToast("error", vaultErrorText(out && out.code));
+          return;
+        }
+        const fileName = vaultLib.vaultExportFileName(System.Now());
+        let res;
+        try {
+          res = await Workspace.SaveDownloadAsync(fileName, String(out.envelope || ""));
+        } catch (e) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+          );
+          return;
+        }
+        if (res && res.error) {
+          showToast(
+            "error",
+            t("errors.vaultExportFailed", { detail: redactSecrets(String(res.error)) })
+          );
+          return;
+        }
+        const path = res && res.path ? String(res.path) : fileName;
+        showToast("success", t("toast.vaultExported", { count: selected.length, path }));
+      } catch (e) {
+        showToast(
+          "error",
+          t("errors.vaultExportFailed", { detail: redactSecrets(errorText(e)) })
+        );
+      } finally {
+        if (!disposed) {
+          vaultBusy = false;
+          bump(true);
+        }
+      }
+    });
+  }
+
   function request(kind, payload) {
     const id = ++requestSeq;
     try {
@@ -4855,6 +5016,8 @@ module.exports = plugin.defineApp((ctx) => {
         task.spawn(async () => {
           await handleExportAudit();
         });
+      } else if (kind === "vaultExport") {
+        handleVaultExport(p);
       } else if (kind === "watchDirectory") {
         const dir = String(p.directory || "").trim();
         if (dir) {
@@ -5104,6 +5267,7 @@ module.exports = plugin.defineApp((ctx) => {
     }
     pendingConfirms.clear();
     pendingSecrets.clear();
+    vaultBusy = false;
   }
 
   // ------------------------------------------------------------------ boot

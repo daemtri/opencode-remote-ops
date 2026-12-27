@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import { catalogs, createI18nMock } from "../test-support/i18n.js";
+import { openVaultText, sealVaultPayload } from "../src/lib/vault-crypto.js";
 
 const require = createRequire(import.meta.url);
 
@@ -107,6 +108,8 @@ function createHost(options = {}) {
       approveHandler: null,
       permissionHandler: null,
       permissionCalls: [],
+      vaultSealHandler: null,
+      vaultOpenHandler: null,
     },
     tunnelSeq: 0,
     driverStatusResponse: options.driverStatusResponse
@@ -609,6 +612,14 @@ function createHost(options = {}) {
         host.rpc.finishCalls.push({ input: clone(input), options: clone(opts) || null });
         return { ok: true, status: 200, json: { output: { ok: true } }, text: "{}" };
       }
+      if (method === "vaultSeal" || method === "vaultOpen") {
+        const handler = method === "vaultSeal" ? host.rpc.vaultSealHandler : host.rpc.vaultOpenHandler;
+        const output =
+          typeof handler === "function"
+            ? await handler(input, opts, host)
+            : { ok: false, code: "INTERNAL", error: "vault rpc not mocked" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
       throw new Error("unexpected rpc method " + method);
     },
   };
@@ -638,6 +649,7 @@ function createHost(options = {}) {
       return { path: "/downloads/" + name };
     },
   };
+  host.workspace = services.Workspace;
   services.Toast = {
     Info(title, description) {
       host.toasts.push({ kind: "info", title, description });
@@ -6979,6 +6991,336 @@ test("update_connection disconnects a connected runtime so later operations use 
       const c = host.latest.connections.find((x) => x.id === existing.id);
       return c && c.connected === true;
     });
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+function vaultMysqlPayload(extra = {}) {
+  return {
+    name: "app-db",
+    kind: "mysql",
+    readOnly: false,
+    dbHost: "db.local",
+    dbPort: "3306",
+    dbName: "app",
+    dbUser: "app",
+    dbPassword: "db-pass",
+    sshTunnel: "",
+    ...extra,
+  };
+}
+
+async function saveVaultConnection(host, payload) {
+  const before = host.latest.connections.length;
+  host.latest.request("saveConnection", payload);
+  await waitFor(() => host.latest.connections.length === before + 1);
+  return host.latest.connections[host.latest.connections.length - 1];
+}
+
+function vaultSealHandler() {
+  return async (input) => ({
+    ok: true,
+    envelope: await sealVaultPayload(input.payload, input.passphrase),
+  });
+}
+
+function vaultSealCalls(host) {
+  return host.rpc.calls.filter((call) => call.method === "vaultSeal");
+}
+
+test("vaultExport encrypts selected connections with credentials into Downloads", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    await saveVaultConnection(host, sshPayload(host, { name: "prod", sshPassphrase: "old-pass" }));
+    await saveVaultConnection(host, vaultMysqlPayload({ name: "app-db", dbPassword: "db-pass" }));
+    const s3 = await saveVaultConnection(
+      host,
+      s3Payload({ name: "objects", s3SecretAccessKey: "s3-secret", s3SessionToken: "s3-session" })
+    );
+    await saveVaultConnection(host, redisPayload({ name: "cache", dbPassword: "" }));
+
+    host.latest.request("vaultExport", {
+      selectedIds: [s3.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const write = host.downloadsWrites[0];
+    assert.match(write.name, /^remote-ops-accounts-\d{8}-\d{6}\.json$/);
+    assert.equal(write.content.includes("s3-secret"), false);
+    assert.equal(write.content.includes("s3-session"), false);
+    assert.equal(write.content.includes("backup-pass-1"), false);
+    const envelope = JSON.parse(write.content);
+    assert.equal(envelope.format, "remote-ops.accounts.encrypted");
+    const plaintext = await openVaultText(write.content, "backup-pass-1");
+    const payload = JSON.parse(plaintext);
+    assert.equal(payload.format, "remote-ops.accounts");
+    assert.equal(payload.version, 1);
+    assert.equal(Number.isNaN(Date.parse(payload.exportedAt)), false);
+    assert.equal(payload.connections.length, 1);
+    assert.equal(payload.connections[0].id, s3.id);
+    assert.equal("sshKeyChunks" in payload.connections[0], false);
+    assert.deepEqual(payload.connections[0].secrets, {
+      s3SecretAccessKey: "s3-secret",
+      s3SessionToken: "s3-session",
+    });
+
+    await waitFor(() =>
+      host.toasts.some((toast) => toast.kind === "success" && toast.description.includes("/downloads/"))
+    );
+    const success = host.toasts.find((toast) => toast.kind === "success");
+    assert.ok(success.description.includes("1"));
+    assert.ok(success.description.includes("/downloads/" + write.name));
+    assert.equal(host.latest.vaultBusy, false);
+    const snapshotText = JSON.stringify(host.latest);
+    for (const secret of ["old-pass", "db-pass", "s3-secret", "s3-session", "backup-pass-1"]) {
+      assert.equal(snapshotText.includes(secret), false);
+    }
+    assert.deepEqual(host.storeValues.audit, []);
+    const sealCalls = vaultSealCalls(host);
+    assert.equal(sealCalls.length, 1);
+    assert.equal(sealCalls[0].input.passphrase, "backup-pass-1");
+    assert.equal(JSON.parse(sealCalls[0].input.payload).connections[0].id, s3.id);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport auto-includes SSH tunnel dependencies and ignores unselected or blocked connections", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const bastion = await saveVaultConnection(host, sshPayload(host, { name: "bastion" }));
+    const appDb = await saveVaultConnection(
+      host,
+      vaultMysqlPayload({ name: "app-db", sshTunnel: bastion.id })
+    );
+    const broken = await saveVaultConnection(host, vaultMysqlPayload({ name: "broken" }));
+    host.secrets.delete("conn." + broken.id + ".dbPassword");
+    const list = host.stores.connections.Get();
+    host.stores.connections.Set(
+      list.concat([
+        {
+          id: "c-dangling",
+          name: "dangling",
+          kind: "mysql",
+          sshTunnel: "missing-ssh",
+          dbHost: "10.0.0.9",
+          dbPort: 3306,
+          dbName: "app",
+          dbUser: "app",
+          dbPassword: "",
+          tags: [],
+          approvalScope: "inherit",
+          readOnly: false,
+        },
+      ])
+    );
+
+    host.latest.request("vaultExport", {
+      selectedIds: [appDb.id, "missing-id", "c-dangling"],
+      passphrase: "partial-pass",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const firstPayload = JSON.parse(
+      await openVaultText(host.downloadsWrites[0].content, "partial-pass")
+    );
+    assert.deepEqual(
+      firstPayload.connections.map((entry) => entry.id),
+      [bastion.id, appDb.id]
+    );
+    assert.equal(
+      firstPayload.connections.find((entry) => entry.id === appDb.id).sshTunnel,
+      bastion.id
+    );
+    assert.equal(host.toasts.find((toast) => toast.kind === "success").description.includes("2"), true);
+    await waitFor(() => host.latest.vaultBusy === false);
+
+    host.downloadsWrites.length = 0;
+    host.latest.request("vaultExport", {
+      selectedIds: [bastion.id],
+      passphrase: "partial-pass",
+    });
+    await waitFor(() => host.downloadsWrites.length === 1);
+    const secondPayload = JSON.parse(
+      await openVaultText(host.downloadsWrites[0].content, "partial-pass")
+    );
+    assert.deepEqual(secondPayload.connections.map((entry) => entry.id), [bastion.id]);
+    assert.equal(host.toasts.filter((toast) => toast.kind === "success").length, 2);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport aborts without writing when any selected connection lacks keychain credentials", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    const broken = await saveVaultConnection(host, vaultMysqlPayload({ name: "broken" }));
+    host.secrets.delete("conn." + broken.id + ".dbPassword");
+
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id, broken.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.toasts.some((toast) => toast.kind === "error"));
+    const errorToast = host.toasts.find((toast) => toast.kind === "error");
+    assert.ok(errorToast.description.includes("broken"));
+    assert.ok(errorToast.description.includes(catalogs.zh["errors.keychainDbPassword"]));
+    assert.equal(host.downloadsWrites.length, 0);
+    assert.equal(vaultSealCalls(host).length, 0);
+    await waitFor(() => host.latest.vaultBusy === false);
+    assert.equal(host.latest.vaultBusy, false);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport maps input, same-machine, keychain, workspace and RPC errors", async () => {
+  const host = start();
+  try {
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    const expectErrorToast = async (pattern) => {
+      await waitFor(() =>
+        host.toasts.some((toast) => toast.kind === "error" && pattern.test(toast.description))
+      );
+      return host.toasts.find((toast) => toast.kind === "error" && pattern.test(toast.description));
+    };
+
+    host.latest.request("vaultExport", { selectedIds: [], passphrase: "short" });
+    await expectErrorToast(/口令至少需要 8/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "x".repeat(1025),
+    });
+    await expectErrorToast(/口令不能超过 1024/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    host.serverEndpoint = { sameMachine: false };
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/需要本机 OpenCode server/);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.serverEndpoint = { sameMachine: true };
+
+    host.secretsAvailable = false;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    const secretToast = await expectErrorToast(
+      new RegExp(catalogs.zh["errors.secretsUnavailable"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    );
+    assert.equal(secretToast.description, catalogs.zh["errors.secretsUnavailable"]);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.secretsAvailable = true;
+
+    host.latest.request("vaultExport", { selectedIds: [], passphrase: "backup-pass-1" });
+    await expectErrorToast(/没有可导出的连接/);
+    assert.equal(vaultSealCalls(host).length, 0);
+
+    const originalSaveDownload = host.workspace.SaveDownloadAsync;
+    host.workspace.SaveDownloadAsync = undefined;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/不支持保存导出文件/);
+    assert.equal(vaultSealCalls(host).length, 0);
+    host.workspace.SaveDownloadAsync = originalSaveDownload;
+
+    host.rpc.vaultSealHandler = async () => ({ ok: false, code: "TOO_LARGE" });
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/导出内容过大/);
+    assert.equal(host.downloadsWrites.length, 0);
+    await waitFor(() => host.latest.vaultBusy === false);
+
+    host.rpc.vaultSealHandler = vaultSealHandler();
+    host.saveDownloadHandler = () => ({ error: "disk full" });
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/disk full/);
+    assert.equal(host.downloadsWrites.length, 1);
+    await waitFor(() => host.latest.vaultBusy === false);
+    host.saveDownloadHandler = null;
+
+    const list = host.stores.connections.Get();
+    host.stores.connections.Set(
+      list.concat([
+        {
+          id: "c-huge",
+          name: "huge",
+          kind: "ssh",
+          host: "10.0.0.5",
+          port: 22,
+          username: "deploy",
+          auth: "key",
+          sshKeyChunks: 33,
+          tags: [],
+          approvalScope: "inherit",
+          readOnly: false,
+        },
+      ])
+    );
+    host.secrets.set("conn.c-huge.sshKey", "A".repeat(2000));
+    for (let i = 1; i < 33; i++) {
+      host.secrets.set("conn.c-huge.sshKey." + i, "A".repeat(2000));
+    }
+    host.latest.request("vaultExport", {
+      selectedIds: ["c-huge"],
+      passphrase: "backup-pass-1",
+    });
+    await expectErrorToast(/huge/);
+    const lastError = host.toasts.filter((toast) => toast.kind === "error").pop();
+    assert.ok(lastError.description.includes("65536"));
+    assert.equal(host.downloadsWrites.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("vaultExport rejects overlapping requests while busy", async () => {
+  const host = start();
+  try {
+    const ssh = await saveVaultConnection(host, sshPayload(host, { name: "prod" }));
+    let resolveSeal;
+    let sealCalls = 0;
+    host.rpc.vaultSealHandler = (input) => {
+      sealCalls += 1;
+      return new Promise((resolve) => {
+        resolveSeal = resolve;
+      });
+    };
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() => host.latest.vaultBusy === true);
+    await waitFor(() => sealCalls === 1);
+    const mark = host.toasts.length;
+    host.latest.request("vaultExport", {
+      selectedIds: [ssh.id],
+      passphrase: "backup-pass-1",
+    });
+    await waitFor(() =>
+      host.toasts.slice(mark).some((toast) => toast.kind === "error" && /已有账号导入导出任务正在进行/.test(toast.description))
+    );
+    assert.equal(sealCalls, 1);
+    resolveSeal({ ok: true, envelope: "enc" });
+    await waitFor(() => host.latest.vaultBusy === false);
+    await waitFor(() => host.toasts.some((toast) => toast.kind === "success"));
   } finally {
     cleanupHost(host);
   }
