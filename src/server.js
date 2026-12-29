@@ -47,7 +47,7 @@ const REMOTE_OPS_SKILL_CONTENT = `# Remote Ops 连接优先
 当用户要求操作远程服务器、MySQL / PostgreSQL / Redis / S3，或启动、重启、排查远端服务时：
 
 1. 先调用 \`remote_list_connections\`，按名称、标签、目标或协议匹配已保存连接，获取 \`connectionId\` 与 \`kind\`。不要把"局域网服务器"或数据库当作本机环境去翻本机 SSH 配置、shell 历史或猜测地址。
-2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\`，Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
+2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\` / \`db_export\` / \`db_import\`（SQL 文件导入每次都需要人工审核），Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
 3. 用户要求新增或修改连接时调用 \`remote_save_connection\`：先调用 \`remote_list_connections\` 检查同名或可复用连接。不传 \`connectionId\` 为新增；传 \`connectionId\` 为修改（必须同时传与已保存连接一致的 \`kind\`，类型不可更改，只传要改的字段，未传字段保持原值）。用户未直接给出的密码、私钥、口令或 S3 密钥等敏感字段必须省略：新增时插件会弹出安全输入框（SSH 私钥会打开预填连接表单）；修改时省略/留空敏感字段沿用钥匙串已存凭据，只有需要新凭据时才弹窗/打开预填编辑表单。不要在聊天里用 question 向用户索要密码；连接测试通过才会保存。
 4. 工具结果返回 \`connectionId\` 后可直接用于后续操作。
 `;
@@ -3848,6 +3848,161 @@ export async function createRemoteOps(ctx, options = {}) {
           context,
           timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
           format: (outcome) => formatDbOutcome(outcome, { sql: "", maxRows: DEFAULT_DB_MAX_ROWS }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_export",
+      description:
+        "把已保存的 MySQL / PostgreSQL 连接导出为单个 .sql 文件（整库或 tables 指定的表子集，含结构与数据）；连接未连接时会自动连接（必要时自动连接其 SSH 隧道）。" +
+        "localPath 可选：相对路径基于当前会话工作区；省略或空串时在工作区根目录生成 db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql；目标文件已存在时不覆盖。" +
+        "tables 为可选表名数组（最多 200 项）；includeSchema / includeData 默认均为 true；timeoutSec 为 1..3600 秒（默认 600）；单文件上限 1 GiB。" +
+        "导出为只读操作但会写入本地文件，需按策略确认；SQL 文件内容不进入 AI 结果，只返回路径、字节数与统计。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          localPath: {
+            type: "string",
+            description:
+              "可选：导出 .sql 文件路径；相对路径基于当前工作区；省略或空串时在工作区根目录生成 db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql",
+          },
+          tables: {
+            type: "array",
+            items: { type: "string" },
+            maxItems: MAX_SQL_TABLES,
+            description:
+              "可选：只导出这些表（当前数据库/当前 schema 的普通表名）；省略或空数组导出整库",
+          },
+          includeSchema: { type: "boolean", description: "可选：是否导出结构，默认 true" },
+          includeData: { type: "boolean", description: "可选：是否导出数据，默认 true" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数，默认 600",
+          },
+        },
+        required: ["connectionId"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const connectionId =
+          typeof data.connectionId === "string" ? data.connectionId.trim() : "";
+        if (!connectionId) {
+          return {
+            content:
+              "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        let localPath = "";
+        if (data.localPath !== undefined) {
+          if (typeof data.localPath !== "string") {
+            return { content: "error: localPath 必须是字符串。" };
+          }
+          if (data.localPath.trim()) {
+            const pathError = validateTransferPath("localPath", data.localPath);
+            if (pathError) return { content: pathError };
+            localPath = data.localPath;
+          }
+        }
+        const tablesCheck = validateSqlTablesValue(data.tables);
+        if (!tablesCheck.ok) {
+          return {
+            content:
+              "error: tables 必须是最多 200 项的非空字符串数组（每项不超过 128 字符且不含控制字符）。",
+          };
+        }
+        let includeSchema = true;
+        let includeData = true;
+        if (data.includeSchema !== undefined) {
+          if (typeof data.includeSchema !== "boolean") {
+            return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+          }
+          includeSchema = data.includeSchema;
+        }
+        if (data.includeData !== undefined) {
+          if (typeof data.includeData !== "boolean") {
+            return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+          }
+          includeData = data.includeData;
+        }
+        if (!includeSchema && !includeData) {
+          return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+        }
+        const timeout = validateTransferTimeout(data.timeoutSec, DEFAULT_SQL_FILE_TIMEOUT_SEC);
+        if (!timeout.ok) return { content: timeout.error };
+        const timeoutSec = timeout.value;
+        return executeJob({
+          action: "db_export",
+          connectionId,
+          payload: {
+            localPath,
+            tables: tablesCheck.value,
+            includeSchema,
+            includeData,
+            timeoutSec,
+          },
+          needsConfirm: true,
+          meta: { readOnly: true, reason: "sql export" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatSqlFileOutcome(outcome, { action: "db_export", localPath }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_import",
+      description:
+        "把本地 .sql 文件流式切分并逐条导入到已保存的 MySQL / PostgreSQL 连接（仅支持 mysql / postgres）；每次执行都必须人工审核确认，不提供「始终允许」。" +
+        "文件上限 1 GiB，单语句上限 64M 字符；仅支持标准 SQL 语句，不支持 PostgreSQL COPY ... FROM stdin 数据块与 psql 元命令（如 \\connect），遇错即停，不继续执行后续语句。" +
+        "localPath 相对路径基于当前会话工作区；timeoutSec 为 1..3600 秒（默认 600）；SQL 文件内容不进入 AI 结果，只返回路径、字节数与执行统计。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          localPath: { type: "string", description: "要导入的 .sql 文件路径（相对路径基于当前工作区）" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数，默认 600",
+          },
+        },
+        required: ["connectionId", "localPath"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const connectionId =
+          typeof data.connectionId === "string" ? data.connectionId.trim() : "";
+        if (!connectionId) {
+          return {
+            content:
+              "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        if (data.localPath !== undefined && typeof data.localPath !== "string") {
+          return { content: "error: localPath 必须是字符串。" };
+        }
+        const localPath = typeof data.localPath === "string" ? data.localPath : "";
+        const pathError = validateTransferPath("localPath", localPath);
+        if (pathError) return { content: pathError };
+        const timeout = validateTransferTimeout(data.timeoutSec, DEFAULT_SQL_FILE_TIMEOUT_SEC);
+        if (!timeout.ok) return { content: timeout.error };
+        const timeoutSec = timeout.value;
+        return executeJob({
+          action: "db_import",
+          connectionId,
+          payload: { localPath, timeoutSec },
+          needsConfirm: true,
+          meta: { readOnly: false, forceManual: true, reason: "sql import" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatSqlFileOutcome(outcome, { action: "db_import", localPath }),
         });
       },
     });

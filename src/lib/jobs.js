@@ -7,6 +7,8 @@ const ACTIONS = new Set([
   "ssh_download",
   "db_query",
   "db_schema",
+  "db_export",
+  "db_import",
   "redis_command",
   "list_connections",
   "add_connection",

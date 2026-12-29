@@ -174,10 +174,12 @@ function makeToolContext() {
   };
 }
 
-test("setup registers fourteen tools and the remoteops RPC", async () => {
+test("setup registers sixteen tools and the remoteops RPC", async () => {
   const { ctx, tools, rpc } = createMockCtx();
   const cleanup = await createRemoteOps(ctx);
   assert.deepEqual([...tools.keys()].sort(), [
+    "db_export",
+    "db_import",
     "db_query",
     "db_schema",
     "redis_command",
@@ -551,6 +553,9 @@ test("setup registers the remote-ops skill and connection discovery guidance", a
   assert.match(skill.description, /局域网/);
   assert.match(skill.content, /remote_list_connections/);
   assert.match(skill.content, /remote_save_connection/);
+  assert.match(skill.content, /db_export/);
+  assert.match(skill.content, /db_import/);
+  assert.match(skill.content, /人工审核/);
   assert.doesNotMatch(skill.content, /remote_add_connection/);
   assert.match(skill.content, /密钥|密码/);
   assert.match(skill.path, /remote-ops/);
@@ -3356,6 +3361,397 @@ test("dbImportScan validates path/kind and reports scan results", async () => {
     assert.deepEqual(def.output.properties.counts, { type: "object", additionalProperties: true });
   } finally {
     await rm(dir, { recursive: true, force: true });
+    await cleanup();
+  }
+});
+
+test("db_export tool validates inputs, queues a read-only confirmed job and formats export results", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  try {
+    const tool = tools.get("db_export");
+    assert.ok(tool);
+    assert.match(tool.description, /MySQL.*PostgreSQL/);
+    assert.match(tool.description, /tables/);
+    assert.match(tool.description, /1 GiB/);
+    assert.match(tool.description, /工作区/);
+    assert.deepEqual(tool.input.required, ["connectionId"]);
+    assert.equal(tool.input.additionalProperties, false);
+    assert.deepEqual(Object.keys(tool.input.properties).sort(), [
+      "connectionId",
+      "includeData",
+      "includeSchema",
+      "localPath",
+      "tables",
+      "timeoutSec",
+    ]);
+    assert.equal(tool.input.properties.tables.type, "array");
+    assert.equal(tool.input.properties.tables.maxItems, 200);
+
+    const exportCtx = makeToolContext();
+    const pending = tool.execute(
+      {
+        connectionId: "c1",
+        tables: ["users", "users"],
+        localPath: "/tmp/x.sql",
+        includeSchema: true,
+        includeData: true,
+        timeoutSec: 30,
+      },
+      exportCtx.context
+    );
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    assert.equal(polled.requests.length, 1);
+    const req = polled.requests[0];
+    assert.equal(req.action, "db_export");
+    assert.equal(req.connectionId, "c1");
+    assert.equal(req.needsConfirm, true);
+    assert.equal(req.meta.readOnly, true);
+    assert.equal(req.meta.reason, "sql export");
+    assert.deepEqual(req.payload, {
+      localPath: "/tmp/x.sql",
+      tables: ["users"],
+      includeSchema: true,
+      includeData: true,
+      timeoutSec: 30,
+    });
+    assert.deepEqual(exportCtx.progressCalls[1], {
+      status: "waiting_confirmation",
+      action: "db_export",
+    });
+    await rpc.handlers.finish(
+      {
+        id: req.id,
+        result: {
+          action: "db_export",
+          localPath: "/tmp/x.sql",
+          bytes: 34,
+          tables: 1,
+          rows: 2,
+          statements: 3,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    assert.equal(
+      (await pending).content,
+      "status: ok\nfile: /tmp/x.sql\nbytes: 34\ntables: 1\nrows: 2\nstatements: 3"
+    );
+
+    const defaultPending = tool.execute({ connectionId: "c1" }, makeToolContext().context);
+    const defaultPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    const defaultReq = defaultPoll.requests[0];
+    assert.deepEqual(defaultReq.payload, {
+      localPath: "",
+      tables: [],
+      includeSchema: true,
+      includeData: true,
+      timeoutSec: 600,
+    });
+    assert.equal(defaultReq.needsConfirm, true);
+    assert.equal(defaultReq.meta.readOnly, true);
+    await rpc.handlers.finish(
+      {
+        id: defaultReq.id,
+        result: {
+          action: "db_export",
+          localPath: "/ws/db-export-20261229-000000-abcd.sql",
+          bytes: 0,
+          tables: 0,
+          rows: 0,
+          statements: 0,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    assert.equal(
+      (await defaultPending).content,
+      "status: ok\nfile: /ws/db-export-20261229-000000-abcd.sql\nbytes: 0\ntables: 0\nrows: 0\nstatements: 0"
+    );
+
+    const invalidInputs = [
+      { connectionId: "" },
+      { connectionId: "c1", tables: "users" },
+      { connectionId: "c1", tables: Array.from({ length: 201 }, (_, i) => `t${i}`) },
+      { connectionId: "c1", tables: ["bad\u0001name"] },
+      { connectionId: "c1", tables: ["   "] },
+      { connectionId: "c1", includeSchema: false, includeData: false },
+      { connectionId: "c1", includeSchema: "yes" },
+      { connectionId: "c1", timeoutSec: 0 },
+      { connectionId: "c1", timeoutSec: 3601 },
+      { connectionId: "c1", timeoutSec: 1.5 },
+      { connectionId: "c1", localPath: "/tmp/a\u0001.sql" },
+    ];
+    for (const input of invalidInputs) {
+      const out = await tool.execute(input, makeToolContext().context);
+      assert.match(out.content, /^error:/, JSON.stringify(input));
+    }
+    assert.equal(
+      (await tool.execute({ connectionId: "c1", tables: "users" }, makeToolContext().context)).content,
+      "error: tables 必须是最多 200 项的非空字符串数组（每项不超过 128 字符且不含控制字符）。"
+    );
+    assert.equal(
+      (
+        await tool.execute(
+          { connectionId: "c1", includeSchema: false, includeData: false },
+          makeToolContext().context
+        )
+      ).content,
+      "error: includeSchema 与 includeData 至少一个为 true。"
+    );
+    assert.equal(
+      (await tool.execute({ connectionId: "c1", includeSchema: "yes" }, makeToolContext().context))
+        .content,
+      "error: includeSchema 与 includeData 至少一个为 true。"
+    );
+    assert.equal(
+      (await tool.execute({ connectionId: "c1", timeoutSec: 0 }, makeToolContext().context)).content,
+      "error: timeoutSec 必须是 1..3600 的整数。"
+    );
+    const emptyPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    assert.deepEqual(emptyPoll.requests, []);
+
+    const failPending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/x.sql" },
+      makeToolContext().context
+    );
+    const failPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: failPoll.requests[0].id,
+        result: {
+          action: "db_export",
+          localPath: "/tmp/x.sql",
+          error: "目标文件已存在：/tmp/x.sql",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    const failed = await failPending;
+    assert.match(failed.content, /^error: 目标文件已存在/);
+    assert.match(failed.content, /file: \/tmp\/x\.sql/);
+
+    const cancelPending = tool.execute({ connectionId: "c1" }, makeToolContext().context);
+    const cancelPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: cancelPoll.requests[0].id,
+        result: { action: "db_export", cancelled: true, timedOut: false, error: "" },
+      },
+      {}
+    );
+    assert.equal((await cancelPending).content, "status: cancelled");
+
+    const timeoutPending = tool.execute({ connectionId: "c1" }, makeToolContext().context);
+    const timeoutPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: timeoutPoll.requests[0].id,
+        result: { action: "db_export", cancelled: false, timedOut: true, error: "" },
+      },
+      {}
+    );
+    assert.equal((await timeoutPending).content, "status: timed out");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("db_import tool queues a force-manual job and formats import results", async () => {
+  const { ctx, tools, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  try {
+    const tool = tools.get("db_import");
+    assert.ok(tool);
+    assert.match(tool.description, /人工审核/);
+    assert.match(tool.description, /COPY/);
+    assert.match(tool.description, /1 GiB/);
+    assert.match(tool.description, /遇错即停|停止/);
+    assert.match(tool.description, /mysql|MySQL/);
+    assert.deepEqual(tool.input.required, ["connectionId", "localPath"]);
+    assert.equal(tool.input.additionalProperties, false);
+    assert.deepEqual(Object.keys(tool.input.properties).sort(), [
+      "connectionId",
+      "localPath",
+      "timeoutSec",
+    ]);
+
+    const importCtx = makeToolContext();
+    const pending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/x.sql", timeoutSec: 60 },
+      importCtx.context
+    );
+    const polled = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    assert.equal(polled.requests.length, 1);
+    const req = polled.requests[0];
+    assert.equal(req.action, "db_import");
+    assert.equal(req.connectionId, "c1");
+    assert.equal(req.needsConfirm, true);
+    assert.equal(req.meta.readOnly, false);
+    assert.equal(req.meta.forceManual, true);
+    assert.equal(req.meta.reason, "sql import");
+    assert.deepEqual(req.payload, { localPath: "/tmp/x.sql", timeoutSec: 60 });
+    assert.deepEqual(importCtx.progressCalls[1], {
+      status: "waiting_confirmation",
+      action: "db_import",
+    });
+    await rpc.handlers.finish(
+      {
+        id: req.id,
+        result: {
+          action: "db_import",
+          localPath: "/tmp/x.sql",
+          bytes: 99,
+          statements: 5,
+          executed: 5,
+          affectedRows: 7,
+          failedStatement: 0,
+          failedLine: 0,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    assert.equal(
+      (await pending).content,
+      "status: ok\nfile: /tmp/x.sql\nbytes: 99\nstatements: 5\nexecuted: 5\naffectedRows: 7"
+    );
+
+    const defaultPending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/y.sql" },
+      makeToolContext().context
+    );
+    const defaultPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    const defaultReq = defaultPoll.requests[0];
+    assert.deepEqual(defaultReq.payload, { localPath: "/tmp/y.sql", timeoutSec: 600 });
+    assert.equal(defaultReq.needsConfirm, true);
+    assert.equal(defaultReq.meta.forceManual, true);
+    await rpc.handlers.finish(
+      {
+        id: defaultReq.id,
+        result: {
+          action: "db_import",
+          localPath: "/tmp/y.sql",
+          bytes: 0,
+          statements: 0,
+          executed: 0,
+          affectedRows: 0,
+          failedStatement: 0,
+          failedLine: 0,
+          error: "",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    await defaultPending;
+
+    const invalidInputs = [
+      { connectionId: "c1" },
+      { connectionId: "c1", localPath: "" },
+      { connectionId: "c1", localPath: "/tmp/a\u0001.sql" },
+      { connectionId: "c1", localPath: `/${"a".repeat(4096)}` },
+      { connectionId: "c1", localPath: "/tmp/x.sql", timeoutSec: 0 },
+      { connectionId: "c1", localPath: "/tmp/x.sql", timeoutSec: 3601 },
+      { connectionId: "c1", localPath: "/tmp/x.sql", timeoutSec: 1.5 },
+      { connectionId: "", localPath: "/tmp/x.sql" },
+    ];
+    for (const input of invalidInputs) {
+      const out = await tool.execute(input, makeToolContext().context);
+      assert.match(out.content, /^error:/, JSON.stringify(input));
+    }
+    assert.equal(
+      (
+        await tool.execute(
+          { connectionId: "c1", localPath: "/tmp/x.sql", timeoutSec: 0 },
+          makeToolContext().context
+        )
+      ).content,
+      "error: timeoutSec 必须是 1..3600 的整数。"
+    );
+    const emptyPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    assert.deepEqual(emptyPoll.requests, []);
+
+    const failPending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/x.sql" },
+      makeToolContext().context
+    );
+    const failPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: failPoll.requests[0].id,
+        result: {
+          action: "db_import",
+          localPath: "/tmp/x.sql",
+          bytes: 99,
+          statements: 5,
+          executed: 2,
+          failedStatement: 3,
+          failedLine: 8,
+          affectedRows: 0,
+          error: "syntax error",
+          cancelled: false,
+          timedOut: false,
+        },
+      },
+      {}
+    );
+    assert.equal(
+      (await failPending).content,
+      "error: syntax error\nfile: /tmp/x.sql\nstatement: 3\nline: 8\nexecuted: 2"
+    );
+
+    const cancelPending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/x.sql" },
+      makeToolContext().context
+    );
+    const cancelPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: cancelPoll.requests[0].id,
+        result: {
+          action: "db_import",
+          localPath: "/tmp/x.sql",
+          cancelled: true,
+          timedOut: false,
+          error: "",
+        },
+      },
+      {}
+    );
+    assert.equal((await cancelPending).content, "status: cancelled");
+
+    const timeoutPending = tool.execute(
+      { connectionId: "c1", localPath: "/tmp/x.sql" },
+      makeToolContext().context
+    );
+    const timeoutPoll = await rpc.handlers.poll({ clientId: "w", running: [], connected: ["c1"] }, {});
+    await rpc.handlers.finish(
+      {
+        id: timeoutPoll.requests[0].id,
+        result: {
+          action: "db_import",
+          localPath: "/tmp/x.sql",
+          cancelled: false,
+          timedOut: true,
+          error: "",
+        },
+      },
+      {}
+    );
+    assert.equal((await timeoutPending).content, "status: timed out");
+  } finally {
     await cleanup();
   }
 });
