@@ -211,7 +211,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungsseite-Einstieg, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   Unit-Tests und Host-Simulationstests (436 Tests, 26 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (439 Tests, 26 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. SQL-Datei-Export/Import-Tests decken den Streaming-Splitter/Klassifizierer/Vorab-Scanner, Dialekt-Dump-Helfer, Treiber-Export/Import-Verhalten, RPC-/Tool-Validierung sowie GUI-Vorab-Scan und manuelle Prüfsperre (einschließlich ausgeblendetem „Immer erlauben“ und nicht gespeicherter Freigabe) ab. Derzeit bestehen `436/436` Tests. Tests für Konten-Import/Export decken die verschlüsselte Hülle, die Teilauswahl beim Export, die Import-Vorschauvalidierung sowie host-simuliertes Anwenden/Zurückrollen ab.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Treiber für Hostschlüssel/Ausführung/SFTP/Tunnel), RPC-Validierung/Redaktion, GUI-Verbindungsmodell und Formulare, Genehmigungsart/-umfang und Modellauswertung, mehrsprachige Oberfläche und Textkataloge sowie host-simulierte Ausführung/Bestätigung/Abbruch/Audit ab. SQL-Datei-Export/Import-Tests decken den Streaming-Splitter/Klassifizierer/Vorab-Scanner, Dialekt-Dump-Helfer, Treiber-Export/Import-Verhalten, RPC-/Tool-Validierung sowie GUI-Vorab-Scan und manuelle Prüfsperre (einschließlich ausgeblendetem „Immer erlauben“ und nicht gespeicherter Freigabe) ab. Derzeit bestehen `439/439` Tests. Tests für Konten-Import/Export decken die verschlüsselte Hülle, die Teilauswahl beim Export, die Import-Vorschauvalidierung sowie host-simuliertes Anwenden/Zurückrollen ab.
 
 ```bash
 node --check src/server.js
