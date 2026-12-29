@@ -197,6 +197,9 @@ test("setup registers fourteen tools and the remoteops RPC", async () => {
   assert.deepEqual(Object.keys(rpc.definition.methods).sort(), [
     "approveOperation",
     "dbCancel",
+    "dbExportRun",
+    "dbImportRun",
+    "dbImportScan",
     "dbRun",
     "driverStatus",
     "finish",
@@ -2880,4 +2883,479 @@ test("s3Cancel reports whether a request was cancelled and cleanup cancels all S
   assert.deepEqual(cancelledIds, ["r1", "missing"]);
   await cleanup();
   assert.equal(cancelAllCount, 1);
+});
+
+test("dbExportRun and dbImportRun validate inputs, normalize driver results and redact failures", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const calls = [];
+  const fake = {
+    status: () => ({}),
+    runQuery: async () => ({}),
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+    runExport: async (input) => {
+      calls.push(["export", input]);
+      if (input.localPath.includes("throw")) throw new Error("boom pw-secret");
+      return { ok: true, localPath: input.localPath, bytes: 12, tables: 1, rows: 2, statements: 3, error: "", cancelled: false, timedOut: false };
+    },
+    runImport: async (input) => {
+      calls.push(["import", input]);
+      if (input.localPath.includes("throw")) throw new Error("boom pw-secret");
+      return { ok: false, localPath: input.localPath, bytes: 5, statements: 2, executed: 1, failedStatement: 2, failedLine: 3, affectedRows: 1, error: "syntax err", cancelled: false, timedOut: false };
+    },
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const base = { requestId: "r1", kind: "mysql", host: "h", port: 3306, username: "u", password: "pw-secret", database: "app", timeoutSec: 10 };
+  const exp = await rpc.handlers.dbExportRun({ ...base, localPath: "/tmp/out.sql", tables: ["users"], includeSchema: true, includeData: false }, {});
+  assert.equal(exp.ok, true);
+  assert.equal(exp.localPath, "/tmp/out.sql");
+  assert.equal(calls[0][1].tables[0], "users");
+  assert.equal(calls[0][1].includeSchema, true);
+  assert.equal(calls[0][1].includeData, false);
+  assert.equal(calls[0][1].password, "pw-secret");
+  const bad = await rpc.handlers.dbExportRun({ ...base, localPath: "out.sql" }, {});
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /绝对路径/);
+  const thrown = await rpc.handlers.dbExportRun({ ...base, localPath: "/tmp/throw.sql" }, {});
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.error, /SQL 导出失败/);
+  assert.ok(!thrown.error.includes("pw-secret"));
+  const imp = await rpc.handlers.dbImportRun({ ...base, localPath: "/tmp/in.sql" }, {});
+  assert.equal(imp.failedStatement, 2);
+  assert.equal(imp.failedLine, 3);
+  assert.deepEqual(Object.keys(imp).sort(), [
+    "affectedRows",
+    "bytes",
+    "cancelled",
+    "error",
+    "executed",
+    "failedLine",
+    "failedStatement",
+    "localPath",
+    "ok",
+    "statements",
+    "timedOut",
+  ]);
+
+  // Normalization of tables and defaults.
+  const trimmed = await rpc.handlers.dbExportRun(
+    { ...base, localPath: "/tmp/tables.sql", tables: [" users ", "users", "orders"] },
+    {}
+  );
+  assert.equal(trimmed.ok, true);
+  assert.deepEqual(calls[calls.length - 1][1].tables, ["users", "orders"]);
+  assert.equal(calls[calls.length - 1][1].includeSchema, true);
+  assert.equal(calls[calls.length - 1][1].includeData, true);
+
+  // Validation failures never call the driver and return fixed zero shapes.
+  const callsBeforeInvalid = calls.length;
+  const invalidExports = [
+    { ...base, localPath: "out.sql" },
+    { ...base, localPath: "" },
+    { ...base, localPath: "/tmp/a\nb.sql" },
+    { ...base, localPath: "/" + "x".repeat(4096) },
+    { ...base, localPath: "/tmp/out.sql", tables: "users" },
+    { ...base, localPath: "/tmp/out.sql", tables: Array.from({ length: 201 }, (_, i) => `t${i}`) },
+    { ...base, localPath: "/tmp/out.sql", tables: [17] },
+    { ...base, localPath: "/tmp/out.sql", tables: ["  "] },
+    { ...base, localPath: "/tmp/out.sql", tables: ["x".repeat(129)] },
+    { ...base, localPath: "/tmp/out.sql", tables: ["a\tb"] },
+    { ...base, localPath: "/tmp/out.sql", includeSchema: false, includeData: false },
+    { ...base, localPath: "/tmp/out.sql", includeSchema: "yes" },
+    { ...base, localPath: "/tmp/out.sql", includeData: 1 },
+    { ...base, localPath: "/tmp/out.sql", kind: "oracle" },
+    { ...base, localPath: "/tmp/out.sql", port: 0 },
+    { ...base, localPath: "/tmp/out.sql", timeoutSec: 0 },
+    { ...base, localPath: "/tmp/out.sql", password: 123 },
+    { ...base, requestId: "x".repeat(129), localPath: "/tmp/out.sql" },
+  ];
+  for (const input of invalidExports) {
+    const result = await rpc.handlers.dbExportRun(input, {});
+    assert.match(result.error, /^参数无效：/);
+    assert.deepEqual(result, {
+      ok: false,
+      localPath: "",
+      bytes: 0,
+      tables: 0,
+      rows: 0,
+      statements: 0,
+      error: result.error,
+      cancelled: false,
+      timedOut: false,
+    });
+  }
+  const invalidImports = [
+    { ...base, localPath: "in.sql" },
+    { ...base, localPath: "" },
+    { ...base, localPath: "/tmp/a\x00.sql" },
+    { ...base, localPath: "/" + "x".repeat(4096) },
+    { ...base, localPath: "/tmp/in.sql", kind: "redis" },
+    { ...base, localPath: "/tmp/in.sql", timeoutSec: 3601 },
+    { ...base, localPath: "/tmp/in.sql", port: 70000 },
+    { ...base, localPath: "/tmp/in.sql", host: "" },
+  ];
+  for (const input of invalidImports) {
+    const result = await rpc.handlers.dbImportRun(input, {});
+    assert.match(result.error, /^参数无效：/);
+    assert.deepEqual(result, {
+      ok: false,
+      localPath: "",
+      bytes: 0,
+      statements: 0,
+      executed: 0,
+      failedStatement: 0,
+      failedLine: 0,
+      affectedRows: 0,
+      error: result.error,
+      cancelled: false,
+      timedOut: false,
+    });
+  }
+  assert.equal(calls.length, callsBeforeInvalid);
+
+  // Driver exceptions are wrapped and redacted for both directions.
+  const thrownImport = await rpc.handlers.dbImportRun({ ...base, localPath: "/tmp/throw-in.sql" }, {});
+  assert.deepEqual(thrownImport, {
+    ok: false,
+    localPath: "",
+    bytes: 0,
+    statements: 0,
+    executed: 0,
+    failedStatement: 0,
+    failedLine: 0,
+    affectedRows: 0,
+    error: "SQL 导入失败：boom [REDACTED]",
+    cancelled: false,
+    timedOut: false,
+  });
+
+  // Non-boolean / out-of-range driver fields are normalized to fixed types.
+  fake.runExport = async () => ({
+    ok: "yes",
+    localPath: 123,
+    bytes: "12",
+    tables: -1,
+    rows: 1.5,
+    statements: null,
+    error: 9,
+    cancelled: 1,
+    timedOut: true,
+  });
+  const normalizedExport = await rpc.handlers.dbExportRun({ ...base, localPath: "/tmp/norm.sql" }, {});
+  assert.deepEqual(normalizedExport, {
+    ok: false,
+    localPath: "",
+    bytes: 0,
+    tables: 0,
+    rows: 0,
+    statements: 0,
+    error: "",
+    cancelled: false,
+    timedOut: true,
+  });
+  fake.runImport = async () => ({
+    ok: true,
+    localPath: 5,
+    bytes: -3,
+    statements: 1.2,
+    executed: NaN,
+    failedStatement: -1,
+    failedLine: "3",
+    affectedRows: 7,
+    error: "bad pw-secret",
+    cancelled: false,
+    timedOut: false,
+  });
+  const normalizedImport = await rpc.handlers.dbImportRun({ ...base, localPath: "/tmp/norm.sql" }, {});
+  assert.deepEqual(normalizedImport, {
+    ok: true,
+    localPath: "",
+    bytes: 0,
+    statements: 0,
+    executed: 0,
+    failedStatement: 0,
+    failedLine: 0,
+    affectedRows: 7,
+    error: "bad [REDACTED]",
+    cancelled: false,
+    timedOut: false,
+  });
+
+  // RPC schemas.
+  const exportDef = rpc.definition.methods.dbExportRun;
+  assert.equal(exportDef.input.additionalProperties, false);
+  assert.deepEqual(exportDef.input.required, [
+    "requestId",
+    "kind",
+    "host",
+    "port",
+    "username",
+    "password",
+    "database",
+    "localPath",
+    "timeoutSec",
+  ]);
+  assert.deepEqual(Object.keys(exportDef.input.properties).sort(), [
+    "database",
+    "host",
+    "includeData",
+    "includeSchema",
+    "kind",
+    "localPath",
+    "password",
+    "port",
+    "requestId",
+    "tables",
+    "timeoutSec",
+    "username",
+  ]);
+  assert.equal(exportDef.output.additionalProperties, false);
+  assert.deepEqual(exportDef.output.required, [
+    "ok",
+    "localPath",
+    "bytes",
+    "tables",
+    "rows",
+    "statements",
+    "error",
+    "cancelled",
+    "timedOut",
+  ]);
+  assert.deepEqual(Object.keys(exportDef.output.properties).sort(), [
+    "bytes",
+    "cancelled",
+    "error",
+    "localPath",
+    "ok",
+    "rows",
+    "statements",
+    "tables",
+    "timedOut",
+  ]);
+  const importDef = rpc.definition.methods.dbImportRun;
+  assert.equal(importDef.input.additionalProperties, false);
+  assert.deepEqual(importDef.input.required, [
+    "requestId",
+    "kind",
+    "host",
+    "port",
+    "username",
+    "password",
+    "database",
+    "localPath",
+    "timeoutSec",
+  ]);
+  assert.deepEqual(Object.keys(importDef.input.properties).sort(), [
+    "database",
+    "host",
+    "kind",
+    "localPath",
+    "password",
+    "port",
+    "requestId",
+    "timeoutSec",
+    "username",
+  ]);
+  assert.equal(importDef.output.additionalProperties, false);
+  assert.deepEqual(importDef.output.required, [
+    "ok",
+    "localPath",
+    "bytes",
+    "statements",
+    "executed",
+    "failedStatement",
+    "failedLine",
+    "affectedRows",
+    "error",
+    "cancelled",
+    "timedOut",
+  ]);
+  assert.deepEqual(Object.keys(importDef.output.properties).sort(), [
+    "affectedRows",
+    "bytes",
+    "cancelled",
+    "error",
+    "executed",
+    "failedLine",
+    "failedStatement",
+    "localPath",
+    "ok",
+    "statements",
+    "timedOut",
+  ]);
+  await cleanup();
+});
+
+test("dbExportRun and dbImportRun are allowed through operationStart", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const fake = {
+    status: () => ({}),
+    runQuery: async () => ({}),
+    cancelQuery: () => false,
+    cancelAll: () => 0,
+    runExport: async (input) => ({
+      ok: true,
+      localPath: input.localPath,
+      bytes: 1,
+      tables: 1,
+      rows: 0,
+      statements: 1,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    }),
+    runImport: async (input) => ({
+      ok: true,
+      localPath: input.localPath,
+      bytes: 2,
+      statements: 1,
+      executed: 1,
+      failedStatement: 0,
+      failedLine: 0,
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    }),
+  };
+  const cleanup = await createRemoteOps(ctx, { dbDriver: fake });
+  const base = { kind: "mysql", host: "h", port: 3306, username: "u", password: "pw", database: "app", timeoutSec: 10 };
+  const exportStart = await rpc.handlers.operationStart(
+    { requestId: "sql-export-op", method: "dbExportRun", payload: { ...base, localPath: "/tmp/op.sql" } },
+    {}
+  );
+  assert.deepEqual(exportStart, { ok: true, error: "" });
+  const exportPoll = await rpc.handlers.operationPoll({ requestId: "sql-export-op", waitSec: 1 }, {});
+  assert.equal(exportPoll.done, true);
+  const exportResult = JSON.parse(exportPoll.result);
+  assert.equal(exportResult.ok, true);
+  assert.equal(exportResult.localPath, "/tmp/op.sql");
+
+  const importStart = await rpc.handlers.operationStart(
+    { requestId: "sql-import-op", method: "dbImportRun", payload: { ...base, localPath: "/tmp/op.sql" } },
+    {}
+  );
+  assert.deepEqual(importStart, { ok: true, error: "" });
+  const importPoll = await rpc.handlers.operationPoll({ requestId: "sql-import-op", waitSec: 1 }, {});
+  assert.equal(importPoll.done, true);
+  const importResult = JSON.parse(importPoll.result);
+  assert.equal(importResult.ok, true);
+  assert.equal(importResult.executed, 1);
+  await cleanup();
+});
+
+test("dbImportScan validates path/kind and reports scan results", async () => {
+  const { ctx, rpc } = createMockCtx();
+  const cleanup = await createRemoteOps(ctx);
+  const dir = await mkdtemp(join(tmpdir(), "remote-ops-scan-"));
+  try {
+    const validPath = join(dir, "valid.sql");
+    const content = "CREATE TABLE t (id INT);\nINSERT INTO t VALUES (1);\n";
+    await writeFile(validPath, content, "utf8");
+    const valid = await rpc.handlers.dbImportScan({ requestId: "s1", kind: "mysql", path: validPath }, {});
+    assert.equal(valid.ok, true);
+    assert.equal(valid.bytes, Buffer.byteLength(content, "utf8"));
+    assert.equal(valid.statements, 2);
+    assert.equal(valid.counts.create, 1);
+    assert.equal(valid.counts.insert, 1);
+    assert.equal(valid.counts.drop, 0);
+    assert.equal(valid.destructive, false);
+    assert.equal(valid.code, "");
+    assert.equal(valid.error, "");
+    assert.deepEqual(Object.keys(valid).sort(), [
+      "bytes",
+      "code",
+      "counts",
+      "destructive",
+      "error",
+      "ok",
+      "statements",
+    ]);
+
+    const dropPath = join(dir, "drop.sql");
+    await writeFile(dropPath, "DROP TABLE t;\n", "utf8");
+    const drop = await rpc.handlers.dbImportScan({ requestId: "s2", kind: "postgres", path: dropPath }, {});
+    assert.equal(drop.ok, true);
+    assert.equal(drop.statements, 1);
+    assert.equal(drop.counts.drop, 1);
+    assert.equal(drop.destructive, true);
+
+    const relative = await rpc.handlers.dbImportScan({ requestId: "s3", kind: "mysql", path: "relative.sql" }, {});
+    assert.equal(relative.ok, false);
+    assert.equal(relative.code, "BAD_INPUT");
+    assert.match(relative.error, /绝对路径/);
+    assert.equal(relative.bytes, 0);
+    assert.equal(relative.statements, 0);
+    assert.deepEqual(relative.counts, {});
+    assert.equal(relative.destructive, false);
+
+    const badKind = await rpc.handlers.dbImportScan({ requestId: "s4", kind: "oracle", path: validPath }, {});
+    assert.equal(badKind.ok, false);
+    assert.equal(badKind.code, "BAD_INPUT");
+    const badRequest = await rpc.handlers.dbImportScan({ requestId: "", kind: "mysql", path: validPath }, {});
+    assert.equal(badRequest.ok, false);
+    assert.equal(badRequest.code, "BAD_INPUT");
+    const badPath = await rpc.handlers.dbImportScan({ requestId: "s5", kind: "mysql", path: "" }, {});
+    assert.equal(badPath.ok, false);
+    assert.equal(badPath.code, "BAD_INPUT");
+
+    const missing = await rpc.handlers.dbImportScan(
+      { requestId: "s6", kind: "mysql", path: join(dir, "missing.sql") },
+      {}
+    );
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, "READ_FAILED");
+    assert.match(missing.error, /读取 SQL 文件失败/);
+    assert.equal(missing.bytes, 0);
+    assert.equal(missing.statements, 0);
+    assert.deepEqual(missing.counts, {});
+    assert.equal(missing.destructive, false);
+
+    const copyPath = join(dir, "copy.sql");
+    await writeFile(copyPath, "COPY t (id) FROM stdin;\n1\tsecret-row\n\\.\n", "utf8");
+    const copy = await rpc.handlers.dbImportScan({ requestId: "s7", kind: "postgres", path: copyPath }, {});
+    assert.equal(copy.ok, false);
+    assert.equal(copy.code, "UNSUPPORTED_COPY");
+    assert.match(copy.error, /COPY/);
+    assert.ok(!copy.error.includes("secret-row"));
+
+    const metaPath = join(dir, "meta.sql");
+    await writeFile(metaPath, "\\connect other\nSELECT 1;\n", "utf8");
+    const meta = await rpc.handlers.dbImportScan({ requestId: "s8", kind: "postgres", path: metaPath }, {});
+    assert.equal(meta.ok, false);
+    assert.equal(meta.code, "UNSUPPORTED_META");
+    assert.match(meta.error, /第 1 行/);
+
+    // operationStart allows dbImportScan and operationPoll returns its result.
+    const started = await rpc.handlers.operationStart(
+      { requestId: "scan-op-1", method: "dbImportScan", payload: { kind: "mysql", path: validPath } },
+      {}
+    );
+    assert.deepEqual(started, { ok: true, error: "" });
+    const polled = await rpc.handlers.operationPoll({ requestId: "scan-op-1", waitSec: 1 }, {});
+    assert.equal(polled.done, true);
+    const parsed = JSON.parse(polled.result);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.statements, 2);
+    assert.equal(parsed.counts.create, 1);
+
+    const def = rpc.definition.methods.dbImportScan;
+    assert.equal(def.input.additionalProperties, false);
+    assert.equal(def.output.additionalProperties, false);
+    assert.deepEqual(def.input.required, ["requestId", "kind", "path"]);
+    assert.deepEqual(Object.keys(def.input.properties).sort(), ["kind", "path", "requestId"]);
+    assert.deepEqual(def.output.required, [
+      "ok",
+      "bytes",
+      "statements",
+      "counts",
+      "destructive",
+      "code",
+      "error",
+    ]);
+    assert.deepEqual(def.output.properties.counts, { type: "object", additionalProperties: true });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await cleanup();
+  }
 });
