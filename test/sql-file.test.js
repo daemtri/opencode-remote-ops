@@ -51,3 +51,30 @@ test("splitter is invariant across arbitrary chunk boundaries and enforces state
     (e) => e instanceof SqlFileError && e.code === "STATEMENT_TOO_LARGE" && e.line === 1
   );
 });
+
+test("PostgreSQL COPY detection respects identifier boundaries and unterminated dollar quotes", () => {
+  assert.throws(
+    () => createStatementSplitter("postgres").push("COPY foo$bar$baz (a) FROM stdin;\n"),
+    (e) => e instanceof SqlFileError && e.code === "UNSUPPORTED_COPY" && e.line === 1
+  );
+  const unterminatedDollar = createStatementSplitter("postgres");
+  unterminatedDollar.push("COPY t $x$ (a) FROM stdin;\n");
+  assert.throws(
+    () => unterminatedDollar.end(),
+    (e) => e instanceof SqlFileError && e.code === "UNSUPPORTED_COPY" && e.line === 1
+  );
+  assert.deepEqual(
+    createStatementSplitter("postgres").push("COPY (SELECT $q$FROM stdin$q$) TO STDOUT;\n"),
+    [{ text: "COPY (SELECT $q$FROM stdin$q$) TO STDOUT", line: 1 }]
+  );
+});
+
+test("PostgreSQL meta commands are rejected at line start even inside an open statement", () => {
+  assert.throws(
+    () => createStatementSplitter("postgres").push("SELECT 1\n\\g\n"),
+    (e) => e instanceof SqlFileError && e.code === "UNSUPPORTED_META" && e.line === 2
+  );
+  assert.deepEqual(createStatementSplitter("postgres").push("SELECT '\\connect';\n"), [
+    { text: "SELECT '\\connect'", line: 1 },
+  ]);
+});

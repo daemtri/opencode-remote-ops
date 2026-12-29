@@ -149,7 +149,7 @@ function maskSqlForCopyCheck(sql) {
       continue;
     }
 
-    if (ch === "$") {
+    if (ch === "$" && !isPgIdentChar(sql[i - 1])) {
       let j = i + 1;
       if (j < n && sql[j] === "$") {
         j++;
@@ -164,9 +164,11 @@ function maskSqlForCopyCheck(sql) {
       if (j > 0 && sql[j - 1] === "$") {
         const closer = sql.slice(i, j);
         const end = sql.indexOf(closer, j);
-        out += " ";
-        i = end === -1 ? n : end + closer.length;
-        continue;
+        if (end !== -1) {
+          out += " ";
+          i = end + closer.length;
+          continue;
+        }
       }
     }
 
@@ -372,7 +374,7 @@ export function createStatementSplitter(kind, options = {}) {
             break;
           }
 
-          if (kind === "postgres" && !stmtStarted && linePrefixOnlyWs && ch === "\\") {
+          if (kind === "postgres" && linePrefixOnlyWs && ch === "\\") {
             throw new SqlFileError("UNSUPPORTED_META", UNSUPPORTED_META_MESSAGE, line);
           }
 
