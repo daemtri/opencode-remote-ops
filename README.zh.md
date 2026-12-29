@@ -152,9 +152,9 @@ Remote Ops 设置页提供「账号导入导出」分区。点击**导出**会�
 
 ### 5. SQL 文件导出/导入
 
-**导出**（`db_export`）将已保存的 MySQL / PostgreSQL 连接导出为单个明文 UTF-8 `.sql` 文件，默认包含结构与数据。`localPath` 可选：相对路径基于当前工作区，省略（或空串）时在工作区根目录生成 `db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql`。`tables`（最多 200 个表名）只导出该表子集；省略则导出当前整库（PostgreSQL 为当前 schema）。`includeSchema` 与 `includeData` 默认均为 `true`，且至少保留一个为 `true`；`timeoutSec` 为 1..3600 秒（默认 600）。不会覆盖已有目标文件：先写入临时文件，成功后原子重命名。MySQL 导出包含会话 `SET` 头尾、`SHOW CREATE TABLE`，整库结构导出还包含视图、例程、触发器与事件；PostgreSQL 导出以 `BEGIN;`/`COMMIT;` 包裹，包含当前 schema 的 enum、序列、函数、表、约束/索引、视图、触发器与注释。工具只返回文件路径、字节数和表/行/语句统计，绝不返回 SQL 内容。
+**导出**（`db_export`）将已保存的 MySQL / PostgreSQL 连接导出为单个明文 UTF-8 `.sql` 文件，默认包含结构与数据。`localPath` 可选：相对路径基于当前工作区，省略（或空串）时在工作区根目录生成 `db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql`。`tables`（最多 200 个表名）只导出该表子集；省略则导出当前整库（PostgreSQL 为当前 schema）。`includeSchema` 与 `includeData` 默认均为 `true`，且至少保留一个为 `true`；`timeoutSec` 为 1..3600 秒（默认 600）。不会覆盖已有目标文件：先写入临时文件，成功后原子重命名。MySQL 导出包含会话 `SET` 头尾、`SHOW CREATE TABLE`，整库结构导出还包含视图、例程、触发器与事件；PostgreSQL 导出以 `BEGIN;`/`COMMIT;` 包裹，包含当前 schema 的 enum、序列、表、约束/索引与注释（函数、视图与触发器仅在整库结构导出时包含）。工具只返回文件路径、字节数和表/行/语句统计，绝不返回 SQL 内容。
 
-**导入**（`db_import`）流式读取 UTF-8 `.sql` 文件（相对路径基于当前工作区，使用相对路径时必须提供工作区）并逐条执行，遇错即停。在弹出确认框之前会进行预检扫描（常规文件、≤1 GiB、严格 UTF-8 且无 NUL、单语句 ≤64M 字符、非空），并在确认框与操作流中展示摘要：文件路径与大小、语句总数、各分类计数（CREATE / INSERT / ALTER / DROP / TRUNCATE / DELETE / UPDATE / SELECT / 其他）以及破坏性语句（DROP、TRUNCATE、DELETE、ALTER）数量。PostgreSQL `COPY ... FROM stdin` 数据块与 psql 元命令（如 `\connect`、`\restrict`、`\.`）会在预检阶段带行号拒绝。**每次导入都必须人工确认**：不走审批模型、忽略已记住的「始终允许」、不向宿主传递也不保存「始终允许」选项（回退弹窗隐藏该按钮），只读连接直接拒绝。失败时返回失败语句序号、起始行号与已执行条数；数据库错误经脱敏（≤1000 字符）且不含 SQL 文本；执行时会重新校验文件（以防确认后文件被替换）。成功时只返回路径、字节数、语句/已执行/影响行数统计，绝不返回 SQL 内容。
+**导入**（`db_import`）流式读取 UTF-8 `.sql` 文件（相对路径基于当前工作区，使用相对路径时必须提供工作区）并逐条执行，遇错即停。在弹出确认框之前会进行预检扫描（常规文件、≤1 GiB、严格 UTF-8 且无 NUL、单语句 ≤64M 字符、非空），并在确认框与操作流中展示摘要：文件路径与大小、语句总数、各分类计数（CREATE / INSERT / ALTER / DROP / TRUNCATE / DELETE / UPDATE / SELECT / 其他）以及破坏性语句（DROP、TRUNCATE、DELETE、ALTER）数量。PostgreSQL `COPY ... FROM stdin` 数据块与 psql 元命令（如 `\connect`、`\restrict`、`\.`）会在预检阶段带行号拒绝。**每次导入都必须人工确认**：不走审批模型、忽略已记住的「始终允许」、不向宿主传递也不保存「始终允许」选项（回退弹窗隐藏该按钮），只读连接直接拒绝。失败时返回失败语句序号、起始行号与已执行条数；数据库错误经脱敏（去除凭据）并截断至 ≤1000 字符，插件不会追加 SQL 语句文本；执行时会重新校验文件（以防确认后文件被替换）。成功时只返回路径、字节数、语句/已执行/影响行数统计，绝不返回 SQL 内容。
 
 ## 安全模型
 
@@ -169,7 +169,7 @@ Remote Ops 设置页提供「账号导入导出」分区。点击**导出**会�
 - **S3**：Secret Access Key / Session Token 可选用 keychain；S3 凭据模式及 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token` 在摘要/审计中脱敏；`s3_presign` 返回的预签名 URL 按请求原样展示，但审计摘要仍脱敏。S3 客户端显式传入连接参数，不读取 `S3_*` / `AWS_*` 环境变量或 cwd `.env`。
 - **SSH**：连接地址与本次凭据通过本地 RPC 临时传给 server 端内置 `ssh2` 驱动（仅同机 server）；主机密钥按插件数据目录 `known_hosts` 校验，未知主机按 accept-new 写回；不生成临时私钥文件、不调用系统 OpenSSH。
 - **SSH 文件传输**：使用内置 `ssh2` SFTP（不调用本机 `scp`）；上传写远端需确认且只读连接拒绝；下载读远端并写本地，需确认但只读连接允许；本地相对路径基于当前工作区解析，确认框显示完整本地/远端路径；仅支持单文件。
-- **SQL 文件导出/导入**：`db_import` 每次都必须人工审核——跳过审批模型与已记住的授权，不在宿主权限请求中提供 `save`，绝不记录「始终允许」，回退弹窗也隐藏「始终允许」；只读连接在预检前直接拒绝导入。SQL 文件内容（导入语句/数据行与导出内容）不进入工具结果、快照、操作流 `summary`/`command`/`stdout`/`stderr`、审计（含输出摘要）、通知或错误消息；只暴露路径、字节数、语句/行数/分类统计、语句序号/行号与脱敏错误，预检错误不含 SQL 文本。导出会按选定工作区路径写入明文 UTF-8 `.sql` 文件并拒绝覆盖已有文件，请自行妥善保管导出文件。导出与导入仅经同机内置驱动执行，需要已保存连接；相对路径或默认导出路径还需要工作区目录。
+- **SQL 文件导出/导入**：`db_import` 每次都必须人工审核——跳过审批模型与已记住的授权，不在宿主权限请求中提供 `save`，绝不记录「始终允许」，回退弹窗也隐藏「始终允许」；只读连接在预检前直接拒绝导入。插件不会把 SQL 文件内容（导入语句/数据行与导出内容）写入工具结果、快照、操作流 `summary`/`command`/`stdout`/`stderr`、审计（含输出摘要）、通知或自身错误消息；只暴露路径、字节数、语句/行数/分类统计、语句序号/行号与脱敏错误（数据库自身返回的错误信息仅经凭据脱敏与截断后透出），预检错误不含 SQL 文本。导出会按选定工作区路径写入明文 UTF-8 `.sql` 文件并拒绝覆盖已有文件，请自行妥善保管导出文件。导出与导入仅经同机内置驱动执行，需要已保存连接；相对路径或默认导出路径还需要工作区目录。
 - **审计脱敏**：覆盖常见密码/Token/URL 凭据、私钥块、SQL `IDENTIFIED BY`、Redis 认证参数、AWS/S3 凭据与预签名查询签名。
 - **账号导入导出**：导出文件使用用户口令加密（scrypt N=32768/r=8/p=1 + AES-256-GCM，文件头参与认证），只含密文与格式/KDF 元数据。口令不会保存、记录到日志/审计，也不会进入快照或通知；明文凭据只存在于系统钥匙串、app 半边内存（完成/取消/失败后清除）以及 server `vaultSeal`/`vaultOpen` 的瞬时本地 RPC 参数（`node:crypto`），并且只有在 GUI 确认 `Servers.Endpoint().sameMachine === true` 后才会调用。窗口半边从不读取钥匙串明文，导入预览快照不含凭据或文件路径。导入导出不写审计条目，也不提供 AI 工具。
 
@@ -182,7 +182,7 @@ Remote Ops 设置页提供「账号导入导出」分区。点击**导出**会�
 - **只读分类**：基于启发式白名单，仅用于决定是否弹确认；不是沙箱。只读连接拒绝写分类操作，但只读操作仍可能读取敏感数据并展示给 AI。AI 自动审批只是辅助判断，不保证绝对安全，并会将操作内容（不含凭据）发送给所选模型提供商。
 - **多工作区**：无窗口轮询时任务会在未认领超时后失败并提示打开面板。
 - **账号导入导出**：需要本机（同机）OpenCode server；导出始终保存到下载目录（无位置选择器），使用固定 `.json` 加密信封格式；忘记口令无法恢复；不提供明文导出；不传递全局设置、已记住的授权、审计记录与 known_hosts；导入从不测试连接（请自行验证）。
-- **SQL 文件导出/导入**：不调用 `mysqldump` / `pg_dump` / `mysql` / `psql` CLI（只用内置驱动）；不支持 PostgreSQL `COPY ... FROM stdin` 数据块与 psql 元命令（请改用 `pg_dump --inserts` 或本插件 `db_export` 的产物）；MySQL 空间类型列（`geometry`、`point` 等）在包含数据时不导出（仅结构导出可用）；MySQL DDL 隐式提交导致导入失败时前面语句可能已生效；PostgreSQL 分区表、非 enum 用户自定义类型（domain/composite/range）与物化视图数据不导出（物化视图只导出 `WITH NO DATA` 定义），仅导出/导入当前 schema（不支持跨 schema）；无主键大表使用较慢的 `LIMIT`/`OFFSET` 分页（MySQL 一致性快照需要 InnoDB）；不覆盖已有导出文件；导出文件为明文 SQL（无压缩/加密）；文件上限 1 GiB、单语句上限 64M 字符；不提供 GUI 手动导出/导入按钮（仅 AI 工具）；导入没有「遇错继续」或语句级重试模式；需要已保存连接，相对/默认路径还需要工作区目录。
+- **SQL 文件导出/导入**：不调用 `mysqldump` / `pg_dump` / `mysql` / `psql` CLI（只用内置驱动）；不支持 PostgreSQL `COPY ... FROM stdin` 数据块与 psql 元命令（请改用 `pg_dump --inserts` 或本插件 `db_export` 的产物）；MySQL 空间/未知类型列（`geometry`、`point` 等）在包含数据时导出会报错并指出表与列（`includeData=false` 仅结构导出可用）；MySQL DDL 隐式提交导致导入失败时前面语句可能已生效；PostgreSQL 结构导出遇到非 enum 用户自定义类型列（domain/composite/range）会报错（`includeSchema=false` 仅数据导出可用），`tables` 指定分区表会报错而整库导出会静默排除分区表，物化视图数据不导出（物化视图只导出 `WITH NO DATA` 定义）；仅导出/导入当前 schema（不支持跨 schema）；无主键大表使用较慢的 `LIMIT`/`OFFSET` 分页（MySQL 一致性快照需要 InnoDB）；不覆盖已有导出文件；导出文件为明文 SQL（无压缩/加密）；文件上限 1 GiB、单语句上限 64M 字符；不提供 GUI 手动导出/导入按钮（仅 AI 工具）；导入没有「遇错继续」或语句级重试模式；需要已保存连接，相对/默认路径还需要工作区目录。
 - **兼容性**：在 OpenCode Desktop 2.6.7（Bun 1.4.4）和 Windows 环境验证；macOS/Linux 的 POSIX 私钥权限、Keychain/Secret Service 后端按接口契约实现，尚未逐一真机验证。
 
 ## 项目结构
