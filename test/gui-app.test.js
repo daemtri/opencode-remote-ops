@@ -1400,6 +1400,94 @@ test("builtin query timeout, cancellation and errors map to operation states", a
   }
 });
 
+test("cancelOperation cancels a running operation, is idempotent and ignores invalid ids", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: { builtin: true, mysql: true, postgres: true, runtime: "bun", version: "1.4.4" },
+  });
+  try {
+    let resolvePending = null;
+    let queryHandler = () => ({
+      columns: [],
+      rows: [],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.dbRunHandler = (input) => {
+      if (input.sql === "SELECT 1") {
+        return { columns: ["1"], rows: [["1"]], affectedRows: 0, error: "", cancelled: false, timedOut: false };
+      }
+      return queryHandler(input);
+    };
+    host.latest.request("saveConnection", {
+      name: "cancel-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "pw",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const c = host.latest.connections.find((x) => x.id === conn.id);
+      return c && c.status === "connected";
+    });
+
+    queryHandler = () =>
+      new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-user-cancel",
+        action: "db_query",
+        connectionId: conn.id,
+        payload: { sql: "SELECT slow", maxRows: 200, timeoutSec: 10 },
+        needsConfirm: false,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => typeof resolvePending === "function");
+    const runCall = host.rpc.calls.find((c) => c.method === "dbRun" && c.input.sql === "SELECT slow");
+    assert.ok(runCall);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-user-cancel" && op.status === "running")
+    );
+
+    host.latest.request("cancelOperation", { id: "job-user-cancel" });
+    host.latest.request("cancelOperation", { id: "job-user-cancel" });
+    await waitFor(() => host.rpc.dbCancelCalls.length > 0);
+    assert.equal(host.rpc.dbCancelCalls[0].input.requestId, runCall.input.requestId);
+    assert.equal(host.rpc.dbCancelCalls.length, 1);
+
+    resolvePending({ columns: [], rows: [], affectedRows: 0, error: "", cancelled: true, timedOut: false });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-user-cancel"));
+    const finish = host.rpc.finishCalls.find((f) => f.input.id === "job-user-cancel");
+    assert.equal(finish.input.result.cancelled, true);
+    assert.equal(finish.input.result.error, "已手动终止");
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-user-cancel" && op.status === "cancelled")
+    );
+    const audit = host.storeValues.audit.find((e) => e.id === "job-user-cancel");
+    assert.equal(audit.status, "cancelled");
+
+    assert.doesNotThrow(() => host.latest.request("cancelOperation", {}));
+    assert.doesNotThrow(() => host.latest.request("cancelOperation", { id: "missing-job" }));
+    assert.doesNotThrow(() => host.latest.request("cancelOperation", { id: "job-user-cancel" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(host.rpc.dbCancelCalls.length, 1);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("removed client-management requests are ignored", async () => {
   const host = start({ platform: "windows" });
   try {

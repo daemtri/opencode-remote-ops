@@ -5817,7 +5817,10 @@ module.exports = plugin.defineApp((ctx) => {
         }
       } else if (kind === "provideSecret") handleProvideSecret(p);
       else if (kind === "cancelAddConnection") handleCancelAddConnection(p);
-      else if (kind === "reportLocale") {
+      else if (kind === "cancelOperation") {
+        const jobId = typeof p.id === "string" ? p.id.trim() : "";
+        if (jobId) cancelJob(jobId, t("errors.cancelledByUser"));
+      } else if (kind === "reportLocale") {
         const locale = typeof p.locale === "string" ? p.locale.trim().slice(0, 64) : "";
         if (locale) reportedLocale = locale;
       } else if (kind === "clearDisplay") handleClearDisplay(p);
