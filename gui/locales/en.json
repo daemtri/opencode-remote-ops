@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "Invalid export file content",
   "errors.vaultFailed": "Account import/export failed",
   "errors.vaultImportFailed": "Failed to import accounts: {{detail}}",
-  "errors.vaultFilePickerUnavailable": "File picker is not available in this environment"
+  "errors.vaultFilePickerUnavailable": "File picker is not available in this environment",
+  "summary.dbExport": "sql export {{path}} ({{scope}}, {{mode}})",
+  "summary.dbExportScopeAll": "whole database",
+  "summary.dbExportScopeTables": "tables {{names}}",
+  "summary.dbExportModeBoth": "schema+data",
+  "summary.dbExportModeSchema": "schema only",
+  "summary.dbExportModeData": "data only",
+  "summary.dbImport": "sql import {{path}}",
+  "summary.dbImportDetail": "{{statements}} statements (CREATE {{create}}, INSERT {{insert}}, ALTER {{alter}}, DROP {{drop}}, TRUNCATE {{truncate}}, DELETE {{delete}}, UPDATE {{update}}, SELECT {{select}}, other {{other}}); {{size}}; destructive statements {{risky}}",
+  "confirm.importTitle": "Confirm SQL file import",
+  "confirm.importBody": "Connection \"{{name}}\" ({{kind}}) requested importing an SQL file, which requires manual review:\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL file imports require manual review confirmation",
+  "op.dbExportResult": "Exported {{tables}} tables / {{rows}} rows / {{bytes}} to {{path}}",
+  "op.dbImportResult": "Executed {{executed}}/{{statements}} statements, affected {{affectedRows}} rows"
 }

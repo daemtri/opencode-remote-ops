@@ -768,6 +768,33 @@ function validateConnectionInput(input, existing = null, options = {}) {
   return { ok: errors.length === 0, errors };
 }
 
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
+function defaultSqlExportFileName(nowMs = Date.now(), randomHex = "0000") {
+  const date = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+  const d = Number.isNaN(date.getTime()) ? new Date() : date;
+  const hex = String(randomHex ?? "")
+    .replace(/[^0-9a-fA-F]/g, "")
+    .slice(0, 4)
+    .toLowerCase()
+    .padEnd(4, "0");
+  return (
+    "db-export-" +
+    d.getUTCFullYear() +
+    pad2(d.getUTCMonth() + 1) +
+    pad2(d.getUTCDate()) +
+    "-" +
+    pad2(d.getUTCHours()) +
+    pad2(d.getUTCMinutes()) +
+    pad2(d.getUTCSeconds()) +
+    "-" +
+    (hex || "0000") +
+    ".sql"
+  );
+}
+
 module.exports = {
   programFor,
   validateHost,
@@ -812,4 +839,5 @@ module.exports = {
   findDuplicateConnectionName,
   connectionTarget,
   validateConnectionInput,
+  defaultSqlExportFileName,
 };

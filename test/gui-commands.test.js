@@ -38,6 +38,7 @@ const {
   validateRemotePath,
   sshConfigPath,
   findDuplicateConnectionName,
+  defaultSqlExportFileName,
 } = commands;
 
 const sshConn = {
@@ -877,6 +878,31 @@ test("approvalScopeKey builds connection-tool-mode keys and rejects invalid inpu
   assert.equal(approvalScopeKey("c1", "t".repeat(65), true), "");
   assert.equal(approvalScopeKey(5, "ssh_exec", true), "");
   assert.equal(approvalScopeKey("c1", 5, true), "");
+});
+
+test("defaultSqlExportFileName builds a UTC timestamped lowercase hex file name", () => {
+  assert.equal(
+    defaultSqlExportFileName(Date.UTC(2026, 11, 29, 8, 15, 30), "A1b2"),
+    "db-export-20261229-081530-a1b2.sql"
+  );
+  assert.equal(
+    defaultSqlExportFileName(0, ""),
+    "db-export-19700101-000000-0000.sql"
+  );
+  assert.equal(
+    defaultSqlExportFileName(0, "xyz"),
+    "db-export-19700101-000000-0000.sql"
+  );
+  assert.equal(
+    defaultSqlExportFileName(0, "ABCDEF12"),
+    "db-export-19700101-000000-abcd.sql"
+  );
+  assert.equal(
+    defaultSqlExportFileName(0, "a"),
+    "db-export-19700101-000000-a000.sql"
+  );
+  assert.match(defaultSqlExportFileName(Number.NaN), /^db-export-\d{8}-\d{6}-0000\.sql$/);
+  assert.match(defaultSqlExportFileName("bad"), /^db-export-\d{8}-\d{6}-0000\.sql$/);
 });
 
 test("normalizeRememberedApprovals validates, dedupes, and caps entries", () => {

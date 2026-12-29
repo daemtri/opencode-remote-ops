@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "匯出檔案內容無效",
   "errors.vaultFailed": "帳號匯入匯出失敗",
   "errors.vaultImportFailed": "匯入帳號失敗：{{detail}}",
-  "errors.vaultFilePickerUnavailable": "目前環境無法選擇檔案"
+  "errors.vaultFilePickerUnavailable": "目前環境無法選擇檔案",
+  "summary.dbExport": "sql 匯出 {{path}}（{{scope}}，{{mode}}）",
+  "summary.dbExportScopeAll": "整庫",
+  "summary.dbExportScopeTables": "資料表 {{names}}",
+  "summary.dbExportModeBoth": "結構+資料",
+  "summary.dbExportModeSchema": "僅結構",
+  "summary.dbExportModeData": "僅資料",
+  "summary.dbImport": "sql 匯入 {{path}}",
+  "summary.dbImportDetail": "{{statements}} 條語句（CREATE {{create}}，INSERT {{insert}}，ALTER {{alter}}，DROP {{drop}}，TRUNCATE {{truncate}}，DELETE {{delete}}，UPDATE {{update}}，SELECT {{select}}，其他 {{other}}）；{{size}}；破壞性語句 {{risky}} 條",
+  "confirm.importTitle": "確認匯入 SQL 檔案",
+  "confirm.importBody": "連線「{{name}}」（{{kind}}）請求匯入 SQL 檔案，必須人工審核確認：\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL 檔案匯入必須由人工審核確認",
+  "op.dbExportResult": "已匯出 {{tables}} 張資料表 / {{rows}} 列 / {{bytes}} 到 {{path}}",
+  "op.dbImportResult": "已執行 {{executed}}/{{statements}} 條語句，影響 {{affectedRows}} 列"
 }

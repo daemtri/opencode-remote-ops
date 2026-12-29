@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "Contenido del archivo de exportación no válido",
   "errors.vaultFailed": "Error al importar/exportar cuentas",
   "errors.vaultImportFailed": "Error al importar las cuentas: {{detail}}",
-  "errors.vaultFilePickerUnavailable": "El selector de archivos no está disponible en este entorno"
+  "errors.vaultFilePickerUnavailable": "El selector de archivos no está disponible en este entorno",
+  "summary.dbExport": "exportación sql {{path}} ({{scope}}, {{mode}})",
+  "summary.dbExportScopeAll": "base de datos completa",
+  "summary.dbExportScopeTables": "tablas {{names}}",
+  "summary.dbExportModeBoth": "estructura+datos",
+  "summary.dbExportModeSchema": "solo estructura",
+  "summary.dbExportModeData": "solo datos",
+  "summary.dbImport": "importación sql {{path}}",
+  "summary.dbImportDetail": "{{statements}} sentencias (CREATE {{create}}, INSERT {{insert}}, ALTER {{alter}}, DROP {{drop}}, TRUNCATE {{truncate}}, DELETE {{delete}}, UPDATE {{update}}, SELECT {{select}}, otras {{other}}); {{size}}; sentencias destructivas {{risky}}",
+  "confirm.importTitle": "Confirmar importación de archivo SQL",
+  "confirm.importBody": "La conexión \"{{name}}\" ({{kind}}) solicitó importar un archivo SQL, lo que requiere revisión manual:\n\n{{summary}}",
+  "confirm.reasonImportManual": "La importación de archivos SQL requiere confirmación manual",
+  "op.dbExportResult": "Exportadas {{tables}} tablas / {{rows}} filas / {{bytes}} a {{path}}",
+  "op.dbImportResult": "Ejecutadas {{executed}}/{{statements}} sentencias, {{affectedRows}} filas afectadas"
 }

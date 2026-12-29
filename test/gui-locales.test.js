@@ -191,6 +191,89 @@ test("vault import/export labels are present in every locale catalog", () => {
   assert.equal(catalogs.en["toast.vaultExported"], "Exported {{count}} accounts to {{path}}");
 });
 
+test("SQL file export/import labels are present in every locale catalog", () => {
+  const keys = [
+    "summary.dbExport",
+    "summary.dbExportScopeAll",
+    "summary.dbExportScopeTables",
+    "summary.dbExportModeBoth",
+    "summary.dbExportModeSchema",
+    "summary.dbExportModeData",
+    "summary.dbImport",
+    "summary.dbImportDetail",
+    "confirm.importTitle",
+    "confirm.importBody",
+    "confirm.reasonImportManual",
+    "op.dbExportResult",
+    "op.dbImportResult",
+  ];
+  for (const locale of LOCALES) {
+    const catalog = catalogs[locale];
+    for (const key of keys) {
+      assert.equal(typeof catalog[key], "string", `${locale}:${key}`);
+      assert.ok(catalog[key].length > 0, `${locale}:${key} is empty`);
+      assert.deepEqual(
+        placeholders(catalog[key]),
+        placeholders(catalogs.en[key]),
+        `${locale}:${key} placeholders`
+      );
+    }
+    assert.deepEqual(
+      placeholders(catalog["summary.dbExport"]),
+      ["mode", "path", "scope"],
+      `${locale}:summary.dbExport placeholders`
+    );
+    assert.deepEqual(
+      placeholders(catalog["summary.dbImportDetail"]),
+      [
+        "alter",
+        "create",
+        "delete",
+        "drop",
+        "insert",
+        "other",
+        "risky",
+        "select",
+        "size",
+        "statements",
+        "truncate",
+        "update",
+      ],
+      `${locale}:summary.dbImportDetail placeholders`
+    );
+    assert.deepEqual(
+      placeholders(catalog["confirm.importBody"]),
+      ["kind", "name", "summary"],
+      `${locale}:confirm.importBody placeholders`
+    );
+  }
+  assert.equal(catalogs.zh["summary.dbExport"], "sql 导出 {{path}}（{{scope}}，{{mode}}）");
+  assert.equal(catalogs.zh["summary.dbExportScopeAll"], "整库");
+  assert.equal(catalogs.zh["summary.dbExportScopeTables"], "表 {{names}}");
+  assert.equal(catalogs.zh["summary.dbExportModeBoth"], "结构+数据");
+  assert.equal(catalogs.zh["summary.dbExportModeSchema"], "仅结构");
+  assert.equal(catalogs.zh["summary.dbExportModeData"], "仅数据");
+  assert.equal(catalogs.zh["summary.dbImport"], "sql 导入 {{path}}");
+  assert.equal(
+    catalogs.zh["summary.dbImportDetail"],
+    "{{statements}} 条语句（CREATE {{create}}，INSERT {{insert}}，ALTER {{alter}}，DROP {{drop}}，TRUNCATE {{truncate}}，DELETE {{delete}}，UPDATE {{update}}，SELECT {{select}}，其他 {{other}}）；{{size}}；破坏性语句 {{risky}} 条"
+  );
+  assert.equal(catalogs.zh["confirm.importTitle"], "确认导入 SQL 文件");
+  assert.equal(
+    catalogs.zh["confirm.importBody"],
+    "连接「{{name}}」（{{kind}}）请求导入 SQL 文件，必须人工审核确认：\n\n{{summary}}"
+  );
+  assert.equal(catalogs.zh["confirm.reasonImportManual"], "SQL 文件导入必须由人工审核确认");
+  assert.equal(
+    catalogs.zh["op.dbExportResult"],
+    "已导出 {{tables}} 张表 / {{rows}} 行 / {{bytes}} 到 {{path}}"
+  );
+  assert.equal(
+    catalogs.zh["op.dbImportResult"],
+    "已执行 {{executed}}/{{statements}} 条语句，影响 {{affectedRows}} 行"
+  );
+});
+
 test("GUI locale catalogs have matching flat keys and placeholders", () => {
   const expectedKeys = Object.keys(catalogs.en).sort();
   assert.ok(expectedKeys.length > 100);
