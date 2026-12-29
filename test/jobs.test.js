@@ -215,6 +215,32 @@ test("S3 write and delete jobs preserve needsConfirm while read actions stay rea
   }
 });
 
+test("db_export and db_import are supported actions", async () => {
+  const store = createJobStore();
+  const exported = store.add({
+    action: "db_export",
+    connectionId: "c1",
+    payload: { localPath: "/tmp/x.sql", tables: [], includeSchema: true, includeData: true, timeoutSec: 600 },
+    needsConfirm: true,
+    meta: { readOnly: true, reason: "sql export" },
+  });
+  const imported = store.add({
+    action: "db_import",
+    connectionId: "c1",
+    payload: { localPath: "/tmp/x.sql", timeoutSec: 600 },
+    needsConfirm: true,
+    meta: { readOnly: false, forceManual: true, reason: "sql import" },
+  });
+  const res = store.poll("win-a", [], ["c1"]);
+  assert.deepEqual(res.requests.map((r) => r.id).sort(), [exported.id, imported.id].sort());
+  assert.equal(res.requests.find((r) => r.id === exported.id).action, "db_export");
+  assert.equal(res.requests.find((r) => r.id === imported.id).action, "db_import");
+  assert.equal(store.complete(exported.id, { ok: true }), true);
+  assert.equal(store.complete(imported.id, { ok: true }), true);
+  assert.deepEqual(await exported.promise, { ok: true });
+  assert.deepEqual(await imported.promise, { ok: true });
+});
+
 test("SSH transfer actions are connection-bound jobs and preserve confirmation and meta", () => {
   const store = createJobStore();
   for (const action of ["ssh_upload", "ssh_download"]) {

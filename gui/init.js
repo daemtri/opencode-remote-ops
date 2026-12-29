@@ -3395,23 +3395,28 @@ module.exports = plugin.defineWindow((ctx) => {
     return new Promise((resolve) => {
       const kindLabel =
         KIND_LABEL[item.kind] || item.kind || t("confirm.remoteKind");
+      const forceManual = item.forceManual === true;
       const isUpload = item.action === "ssh_upload";
       const isDownload = item.action === "ssh_download";
       const isReadOperation = item.write === false;
-      const confirmTitleKey = isUpload
-        ? "confirm.uploadTitle"
-        : isDownload
-          ? "confirm.downloadTitle"
-          : isReadOperation
-            ? "confirm.operationTitle"
-            : "confirm.writeTitle";
-      const confirmBodyKey = isUpload
-        ? "confirm.uploadBody"
-        : isDownload
-          ? "confirm.downloadBody"
-          : isReadOperation
-            ? "confirm.operationBody"
-            : "confirm.writeBody";
+      const confirmTitleKey = forceManual
+        ? "confirm.importTitle"
+        : isUpload
+          ? "confirm.uploadTitle"
+          : isDownload
+            ? "confirm.downloadTitle"
+            : isReadOperation
+              ? "confirm.operationTitle"
+              : "confirm.writeTitle";
+      const confirmBodyKey = forceManual
+        ? "confirm.importBody"
+        : isUpload
+          ? "confirm.uploadBody"
+          : isDownload
+            ? "confirm.downloadBody"
+            : isReadOperation
+              ? "confirm.operationBody"
+              : "confirm.writeBody";
       const body = t(confirmBodyKey, {
         name: item.connectionName || item.connectionId,
         kind: kindLabel,
@@ -3420,14 +3425,16 @@ module.exports = plugin.defineWindow((ctx) => {
       const split = body.indexOf("\n\n");
       const lead = split >= 0 ? body.slice(0, split) : body;
       const command = String(item.command || item.summary || "");
-      const danger = !isReadOperation;
-      const icon = isUpload
-        ? "cloud-upload"
-        : isDownload
-          ? "arrow-down-to-line"
-          : isReadOperation
-            ? "info"
-            : "circle-exclamation";
+      const danger = forceManual || !isReadOperation;
+      const icon = forceManual
+        ? "circle-exclamation"
+        : isUpload
+          ? "cloud-upload"
+          : isDownload
+            ? "arrow-down-to-line"
+            : isReadOperation
+              ? "info"
+              : "circle-exclamation";
       writeConfirm = {
         jobId: item.jobId,
         title: t(confirmTitleKey),
@@ -3440,6 +3447,7 @@ module.exports = plugin.defineWindow((ctx) => {
         reason: String(item.reason || "").trim(),
         command,
         summary: String(item.summary || ""),
+        allowRemember: !forceManual,
         resolve,
       };
       rev.Fire();
@@ -3601,16 +3609,18 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.box({ key: "write-confirm-footer-divider", w: "full", h: 1, opacity: 0.6, fill: "border-weak" }),
       ui.col(
         { key: "write-confirm-footer", w: "full", px: 18, py: 12, gap: 8 },
-        [
-          ui.text(t("confirm.alwaysHint"), {
-            key: "write-confirm-always-hint",
-            size: 10,
-            color: "text-weaker",
-            wrap: true,
-          }),
+        kids([
+          current.allowRemember === false
+            ? null
+            : ui.text(t("confirm.alwaysHint"), {
+                key: "write-confirm-always-hint",
+                size: 10,
+                color: "text-weaker",
+                wrap: true,
+              }),
           ui.row(
             { key: "write-confirm-actions", w: "full", gap: 8, align: "center" },
-            [
+            kids([
               ui.button({
                 key: "write-confirm-copy",
                 text: t("common.copyCommand"),
@@ -3632,15 +3642,17 @@ module.exports = plugin.defineWindow((ctx) => {
                   settleWriteConfirm("reject");
                 }),
               }),
-              ui.button({
-                key: "write-confirm-always",
-                text: t("confirm.always"),
-                variant: "outline",
-                size: "small",
-                onPress: view.Handler(() => {
-                  settleWriteConfirm("always");
-                }),
-              }),
+              current.allowRemember === false
+                ? null
+                : ui.button({
+                    key: "write-confirm-always",
+                    text: t("confirm.always"),
+                    variant: "outline",
+                    size: "small",
+                    onPress: view.Handler(() => {
+                      settleWriteConfirm("always");
+                    }),
+                  }),
               ui.button({
                 key: "write-confirm-run",
                 text: t("confirm.run"),
@@ -3650,9 +3662,9 @@ module.exports = plugin.defineWindow((ctx) => {
                   settleWriteConfirm("once");
                 }),
               }),
-            ]
+            ])
           ),
-        ]
+        ])
       ),
     ]);
   }

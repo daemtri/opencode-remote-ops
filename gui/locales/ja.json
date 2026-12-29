@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "エクスポートファイルの内容が無効です",
   "errors.vaultFailed": "アカウントのインポート/エクスポートに失敗しました",
   "errors.vaultImportFailed": "アカウントのインポートに失敗しました：{{detail}}",
-  "errors.vaultFilePickerUnavailable": "この環境ではファイルを選択できません"
+  "errors.vaultFilePickerUnavailable": "この環境ではファイルを選択できません",
+  "summary.dbExport": "sql エクスポート {{path}}（{{scope}}、{{mode}}）",
+  "summary.dbExportScopeAll": "データベース全体",
+  "summary.dbExportScopeTables": "テーブル {{names}}",
+  "summary.dbExportModeBoth": "構造+データ",
+  "summary.dbExportModeSchema": "構造のみ",
+  "summary.dbExportModeData": "データのみ",
+  "summary.dbImport": "sql インポート {{path}}",
+  "summary.dbImportDetail": "{{statements}} 件のステートメント（CREATE {{create}}、INSERT {{insert}}、ALTER {{alter}}、DROP {{drop}}、TRUNCATE {{truncate}}、DELETE {{delete}}、UPDATE {{update}}、SELECT {{select}}、その他 {{other}}）。{{size}}。破壊的ステートメント {{risky}} 件",
+  "confirm.importTitle": "SQL ファイルのインポート確認",
+  "confirm.importBody": "接続「{{name}}」（{{kind}}）が SQL ファイルのインポートを要求しています。手動での確認が必要です：\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL ファイルのインポートには手動確認が必要です",
+  "op.dbExportResult": "{{tables}} テーブル / {{rows}} 行 / {{bytes}} を {{path}} にエクスポートしました",
+  "op.dbImportResult": "{{executed}}/{{statements}} 件のステートメントを実行し、{{affectedRows}} 行に影響しました"
 }

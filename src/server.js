@@ -3,6 +3,7 @@
 // be unit-tested with a mock context.
 
 import { readFile, stat } from "node:fs/promises";
+import { isAbsolute as isAbsolutePath } from "node:path";
 import {
   buildApprovalPrompt,
   normalizeApprovalExtraPrompt,
@@ -22,6 +23,7 @@ import {
 import { createRedisDriver, redactRedisError } from "./lib/redis-driver.js";
 import { createS3Driver, redactS3Error } from "./lib/s3-driver.js";
 import { createSshDriver, redactSshError } from "./lib/ssh-driver.js";
+import { scanSqlFile } from "./lib/sql-file.js";
 import {
   MAX_VAULT_FILE_BYTES,
   VaultError,
@@ -45,7 +47,7 @@ const REMOTE_OPS_SKILL_CONTENT = `# Remote Ops 连接优先
 当用户要求操作远程服务器、MySQL / PostgreSQL / Redis / S3，或启动、重启、排查远端服务时：
 
 1. 先调用 \`remote_list_connections\`，按名称、标签、目标或协议匹配已保存连接，获取 \`connectionId\` 与 \`kind\`。不要把"局域网服务器"或数据库当作本机环境去翻本机 SSH 配置、shell 历史或猜测地址。
-2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\`，Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
+2. 匹配到连接后直接使用对应工具：SSH 用 \`ssh_exec\` / \`ssh_upload\` / \`ssh_download\`，数据库用 \`db_query\` / \`db_schema\` / \`db_export\` / \`db_import\`（SQL 文件导入每次都需要人工审核），Redis 用 \`redis_command\`，S3 用 \`s3_list\` / \`s3_stat\` / \`s3_read\` / \`s3_write\` / \`s3_delete\` / \`s3_presign\`。连接未连接时会自动连接；写操作会请求确认或按审批策略处理，按返回结果如实汇报。
 3. 用户要求新增或修改连接时调用 \`remote_save_connection\`：先调用 \`remote_list_connections\` 检查同名或可复用连接。不传 \`connectionId\` 为新增；传 \`connectionId\` 为修改（必须同时传与已保存连接一致的 \`kind\`，类型不可更改，只传要改的字段，未传字段保持原值）。用户未直接给出的密码、私钥、口令或 S3 密钥等敏感字段必须省略：新增时插件会弹出安全输入框（SSH 私钥会打开预填连接表单）；修改时省略/留空敏感字段沿用钥匙串已存凭据，只有需要新凭据时才弹窗/打开预填编辑表单。不要在聊天里用 question 向用户索要密码；连接测试通过才会保存。
 4. 工具结果返回 \`connectionId\` 后可直接用于后续操作。
 `;
@@ -61,6 +63,9 @@ const MAX_DB_REQUEST_ID_CHARS = 128;
 const MAX_DB_HOST_CHARS = 255;
 const MAX_DB_IDENT_CHARS = 128;
 const MAX_DB_SQL_CHARS = 512 * 1024;
+const DEFAULT_SQL_FILE_TIMEOUT_SEC = 600;
+const MAX_SQL_TABLES = 200;
+const MAX_SQL_TABLE_NAME_CHARS = 128;
 const MAX_REDIS_ARGS = 256;
 const MAX_REDIS_ARGS_CHARS = 64 * 1024;
 const MAX_S3_REQUEST_ID_CHARS = 128;
@@ -336,6 +341,147 @@ export const rpcDefinition = {
           ok: { type: "boolean" },
         },
         required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    dbImportScan: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string" },
+          path: { type: "string" },
+        },
+        required: ["requestId", "kind", "path"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          bytes: { type: "integer" },
+          statements: { type: "integer" },
+          counts: { type: "object", additionalProperties: true },
+          destructive: { type: "boolean" },
+          code: { type: "string" },
+          error: { type: "string" },
+        },
+        required: ["ok", "bytes", "statements", "counts", "destructive", "code", "error"],
+        additionalProperties: false,
+      },
+    },
+    dbExportRun: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string" },
+          host: { type: "string" },
+          port: { type: "integer" },
+          username: { type: "string" },
+          password: { type: "string" },
+          database: { type: "string" },
+          localPath: { type: "string" },
+          tables: { type: "array", items: { type: "string" } },
+          includeSchema: { type: "boolean" },
+          includeData: { type: "boolean" },
+          timeoutSec: { type: "integer" },
+        },
+        required: [
+          "requestId",
+          "kind",
+          "host",
+          "port",
+          "username",
+          "password",
+          "database",
+          "localPath",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          localPath: { type: "string" },
+          bytes: { type: "integer" },
+          tables: { type: "integer" },
+          rows: { type: "integer" },
+          statements: { type: "integer" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+        },
+        required: [
+          "ok",
+          "localPath",
+          "bytes",
+          "tables",
+          "rows",
+          "statements",
+          "error",
+          "cancelled",
+          "timedOut",
+        ],
+        additionalProperties: false,
+      },
+    },
+    dbImportRun: {
+      input: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string" },
+          host: { type: "string" },
+          port: { type: "integer" },
+          username: { type: "string" },
+          password: { type: "string" },
+          database: { type: "string" },
+          localPath: { type: "string" },
+          timeoutSec: { type: "integer" },
+        },
+        required: [
+          "requestId",
+          "kind",
+          "host",
+          "port",
+          "username",
+          "password",
+          "database",
+          "localPath",
+          "timeoutSec",
+        ],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          localPath: { type: "string" },
+          bytes: { type: "integer" },
+          statements: { type: "integer" },
+          executed: { type: "integer" },
+          failedStatement: { type: "integer" },
+          failedLine: { type: "integer" },
+          affectedRows: { type: "integer" },
+          error: { type: "string" },
+          cancelled: { type: "boolean" },
+          timedOut: { type: "boolean" },
+        },
+        required: [
+          "ok",
+          "localPath",
+          "bytes",
+          "statements",
+          "executed",
+          "failedStatement",
+          "failedLine",
+          "affectedRows",
+          "error",
+          "cancelled",
+          "timedOut",
+        ],
         additionalProperties: false,
       },
     },
@@ -766,6 +912,55 @@ function invalidS3Result(detail) {
   };
 }
 
+function toNonNegativeInt(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function emptySqlScanResult(overrides) {
+  return {
+    ok: false,
+    bytes: 0,
+    statements: 0,
+    counts: {},
+    destructive: false,
+    code: "",
+    error: "",
+    ...(overrides || {}),
+  };
+}
+
+function emptySqlExportResult(overrides) {
+  return {
+    ok: false,
+    localPath: "",
+    bytes: 0,
+    tables: 0,
+    rows: 0,
+    statements: 0,
+    error: "",
+    cancelled: false,
+    timedOut: false,
+    ...(overrides || {}),
+  };
+}
+
+function emptySqlImportResult(overrides) {
+  return {
+    ok: false,
+    localPath: "",
+    bytes: 0,
+    statements: 0,
+    executed: 0,
+    failedStatement: 0,
+    failedLine: 0,
+    affectedRows: 0,
+    error: "",
+    cancelled: false,
+    timedOut: false,
+    ...(overrides || {}),
+  };
+}
+
 function validateApprovalInput(input) {
   const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   const model =
@@ -889,7 +1084,7 @@ function validateRedisRunInput(input) {
   };
 }
 
-function validateDbRunInput(input) {
+function validateDbConnectionInput(input) {
   const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
   if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
@@ -918,15 +1113,34 @@ function validateDbRunInput(input) {
   if (!database || database.length > MAX_DB_IDENT_CHARS) {
     return { ok: false, error: "database 不能为空且不能超过 128 个字符" };
   }
+  const timeoutSec = data.timeoutSec;
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+    return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
+  }
+  return {
+    ok: true,
+    value: {
+      requestId,
+      kind,
+      host,
+      port,
+      username,
+      password: data.password,
+      database,
+      timeoutSec,
+    },
+  };
+}
+
+function validateDbRunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const base = validateDbConnectionInput(data);
+  if (!base.ok) return base;
   if (typeof data.sql !== "string" || !data.sql.trim()) {
     return { ok: false, error: "sql 不能为空" };
   }
   if (data.sql.length > MAX_DB_SQL_CHARS) {
     return { ok: false, error: "sql 过长" };
-  }
-  const timeoutSec = data.timeoutSec;
-  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
-    return { ok: false, error: "timeoutSec 必须是 1..3600 的整数" };
   }
   let maxRows;
   if (data.maxRows !== undefined) {
@@ -935,19 +1149,109 @@ function validateDbRunInput(input) {
     }
     maxRows = data.maxRows;
   }
-  const value = {
-    requestId,
-    kind,
-    host,
-    port,
-    username,
-    password: data.password,
-    database,
-    sql: data.sql,
-    timeoutSec,
-  };
+  const value = { ...base.value, sql: data.sql };
   if (maxRows !== undefined) value.maxRows = maxRows;
   return { ok: true, value };
+}
+
+function validateSqlFilePathValue(value, { field = "path", requireAbsolute = true } = {}) {
+  if (typeof value !== "string") return `${field} 必须是字符串`;
+  if (!value.trim()) return `${field} 不能为空`;
+  if (/[\x00-\x1f\x7f]/.test(value)) return `${field} 不能包含控制字符`;
+  if (value.length > MAX_TRANSFER_PATH_CHARS) {
+    return `${field} 不能超过 ${MAX_TRANSFER_PATH_CHARS} 个字符`;
+  }
+  if (requireAbsolute && !isAbsolutePath(value)) return `${field} 必须是绝对路径`;
+  return "";
+}
+
+function validateSqlTablesValue(value) {
+  if (value === undefined) return { ok: true, value: [] };
+  if (!Array.isArray(value)) return { ok: false, error: "tables 必须是数组" };
+  if (value.length > MAX_SQL_TABLES) {
+    return { ok: false, error: `tables 不能超过 ${MAX_SQL_TABLES} 项` };
+  }
+  const seen = new Set();
+  const tables = [];
+  for (const item of value) {
+    if (typeof item !== "string") return { ok: false, error: "tables 每一项都必须是字符串" };
+    const name = item.trim();
+    if (!name) return { ok: false, error: "tables 不能包含空表名" };
+    if (name.length > MAX_SQL_TABLE_NAME_CHARS) {
+      return { ok: false, error: `表名不能超过 ${MAX_SQL_TABLE_NAME_CHARS} 个字符` };
+    }
+    if (/[\x00-\x1f\x7f]/.test(name)) return { ok: false, error: "表名不能包含控制字符" };
+    if (seen.has(name)) continue;
+    seen.add(name);
+    tables.push(name);
+  }
+  return { ok: true, value: tables };
+}
+
+function validateSqlImportScanInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+  if (!requestId || requestId.length > MAX_DB_REQUEST_ID_CHARS) {
+    return { ok: false, error: "requestId 不能为空且不能超过 128 个字符" };
+  }
+  if (data.kind !== "mysql" && data.kind !== "postgres") {
+    return { ok: false, error: "kind 必须是 mysql 或 postgres" };
+  }
+  const pathError = validateSqlFilePathValue(data.path, { field: "path", requireAbsolute: true });
+  if (pathError) return { ok: false, error: pathError };
+  return { ok: true, value: { requestId, kind: data.kind, path: data.path } };
+}
+
+function validateSqlExportRunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const base = validateDbConnectionInput(data);
+  if (!base.ok) return base;
+  const pathError = validateSqlFilePathValue(data.localPath, {
+    field: "localPath",
+    requireAbsolute: true,
+  });
+  if (pathError) return { ok: false, error: pathError };
+  const tables = validateSqlTablesValue(data.tables);
+  if (!tables.ok) return tables;
+  let includeSchema = true;
+  if (data.includeSchema !== undefined) {
+    if (typeof data.includeSchema !== "boolean") {
+      return { ok: false, error: "includeSchema 必须是布尔值" };
+    }
+    includeSchema = data.includeSchema;
+  }
+  let includeData = true;
+  if (data.includeData !== undefined) {
+    if (typeof data.includeData !== "boolean") {
+      return { ok: false, error: "includeData 必须是布尔值" };
+    }
+    includeData = data.includeData;
+  }
+  if (!includeSchema && !includeData) {
+    return { ok: false, error: "includeSchema 和 includeData 不能同时为 false" };
+  }
+  return {
+    ok: true,
+    value: {
+      ...base.value,
+      localPath: data.localPath,
+      tables: tables.value,
+      includeSchema,
+      includeData,
+    },
+  };
+}
+
+function validateSqlImportRunInput(input) {
+  const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const base = validateDbConnectionInput(data);
+  if (!base.ok) return base;
+  const pathError = validateSqlFilePathValue(data.localPath, {
+    field: "localPath",
+    requireAbsolute: true,
+  });
+  if (pathError) return { ok: false, error: pathError };
+  return { ok: true, value: { ...base.value, localPath: data.localPath } };
 }
 
 function validateS3Endpoint(value) {
@@ -1515,6 +1819,67 @@ function formatDbOutcome(outcome, { sql, maxRows }) {
     truncated: r.truncated === true,
   });
   return formatted.text;
+}
+
+function formatSqlFileOutcome(outcome, options = {}) {
+  const o = outcome || {};
+  const opts = options && typeof options === "object" ? options : {};
+  const action = typeof opts.action === "string" ? opts.action : "";
+  const optionPath = typeof opts.localPath === "string" ? opts.localPath : "";
+  const result =
+    o.result && typeof o.result === "object" && !Array.isArray(o.result) ? o.result : null;
+  const resultPath =
+    result && typeof result.localPath === "string" && result.localPath ? result.localPath : "";
+  const path = resultPath || optionPath;
+  if (o.error) {
+    const parts = [`error: ${o.error}`];
+    if (path) parts.push(`file: ${path}`);
+    return parts.join("\n").slice(0, MAX_OUTPUT_CHARS);
+  }
+  if (o.cancelled) return "status: cancelled";
+  if (o.timedOut) return "status: timed out";
+  if (!result) return "error: GUI 返回了无效结果";
+  if (result.cancelled) return "status: cancelled";
+  if (result.timedOut) return "status: timed out";
+  const file = path || (typeof result.localPath === "string" ? result.localPath : "");
+  if (result.error) {
+    if (action === "db_import") {
+      return [
+        `error: ${result.error}`,
+        `file: ${file}`,
+        `statement: ${toNonNegativeInt(result.failedStatement)}`,
+        `line: ${toNonNegativeInt(result.failedLine)}`,
+        `executed: ${toNonNegativeInt(result.executed)}`,
+      ]
+        .join("\n")
+        .slice(0, MAX_OUTPUT_CHARS);
+    }
+    const parts = [`error: ${result.error}`];
+    if (file) parts.push(`file: ${file}`);
+    return parts.join("\n").slice(0, MAX_OUTPUT_CHARS);
+  }
+  if (action === "db_import") {
+    return [
+      "status: ok",
+      `file: ${file}`,
+      `bytes: ${toNonNegativeInt(result.bytes)}`,
+      `statements: ${toNonNegativeInt(result.statements)}`,
+      `executed: ${toNonNegativeInt(result.executed)}`,
+      `affectedRows: ${toNonNegativeInt(result.affectedRows)}`,
+    ]
+      .join("\n")
+      .slice(0, MAX_OUTPUT_CHARS);
+  }
+  return [
+    "status: ok",
+    `file: ${file}`,
+    `bytes: ${toNonNegativeInt(result.bytes)}`,
+    `tables: ${toNonNegativeInt(result.tables)}`,
+    `rows: ${toNonNegativeInt(result.rows)}`,
+    `statements: ${toNonNegativeInt(result.statements)}`,
+  ]
+    .join("\n")
+    .slice(0, MAX_OUTPUT_CHARS);
 }
 
 function formatRedisOutcome(outcome, { args }) {
@@ -2393,6 +2758,9 @@ export async function createRemoteOps(ctx, options = {}) {
         method === "sshExec" ||
         method === "sshTransfer" ||
         method === "dbRun" ||
+        method === "dbExportRun" ||
+        method === "dbImportRun" ||
+        method === "dbImportScan" ||
         method === "redisRun" ||
         method === "s3Run" ||
         method === "permissionAssert";
@@ -2580,6 +2948,88 @@ export async function createRemoteOps(ctx, options = {}) {
         return { ok: dbDriver.cancelQuery(requestId) === true };
       } catch {
         return { ok: false };
+      }
+    },
+    async dbImportScan(input) {
+      const validation = validateSqlImportScanInput(input);
+      if (!validation.ok) {
+        return emptySqlScanResult({ code: "BAD_INPUT", error: "参数无效：" + validation.error });
+      }
+      try {
+        const result = await scanSqlFile(validation.value.path, validation.value.kind);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        if (r.ok === true) {
+          return {
+            ok: true,
+            bytes: toNonNegativeInt(r.bytes),
+            statements: toNonNegativeInt(r.statements),
+            counts:
+              r.counts && typeof r.counts === "object" && !Array.isArray(r.counts)
+                ? { ...r.counts }
+                : {},
+            destructive: r.destructive === true,
+            code: "",
+            error: "",
+          };
+        }
+        return emptySqlScanResult({
+          code: typeof r.code === "string" && r.code ? r.code : "INTERNAL",
+          error: typeof r.error === "string" && r.error ? r.error : "扫描 SQL 文件失败",
+        });
+      } catch {
+        return emptySqlScanResult({ code: "INTERNAL", error: "扫描 SQL 文件失败" });
+      }
+    },
+    async dbExportRun(input) {
+      const validation = validateSqlExportRunInput(input);
+      if (!validation.ok) return emptySqlExportResult({ error: "参数无效：" + validation.error });
+      try {
+        const result = await dbDriver.runExport(validation.value);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        const rawError = typeof r.error === "string" ? r.error : "";
+        return {
+          ok: r.ok === true,
+          localPath: typeof r.localPath === "string" ? r.localPath : "",
+          bytes: toNonNegativeInt(r.bytes),
+          tables: toNonNegativeInt(r.tables),
+          rows: toNonNegativeInt(r.rows),
+          statements: toNonNegativeInt(r.statements),
+          error: rawError ? redactError(rawError, validation.value.password) : "",
+          cancelled: r.cancelled === true,
+          timedOut: r.timedOut === true,
+        };
+      } catch (e) {
+        const message = "SQL 导出失败：" + (e && e.message ? e.message : String(e));
+        return emptySqlExportResult({
+          error: redactError(message, validation.value.password).slice(0, 1000),
+        });
+      }
+    },
+    async dbImportRun(input) {
+      const validation = validateSqlImportRunInput(input);
+      if (!validation.ok) return emptySqlImportResult({ error: "参数无效：" + validation.error });
+      try {
+        const result = await dbDriver.runImport(validation.value);
+        const r = result && typeof result === "object" && !Array.isArray(result) ? result : {};
+        const rawError = typeof r.error === "string" ? r.error : "";
+        return {
+          ok: r.ok === true,
+          localPath: typeof r.localPath === "string" ? r.localPath : "",
+          bytes: toNonNegativeInt(r.bytes),
+          statements: toNonNegativeInt(r.statements),
+          executed: toNonNegativeInt(r.executed),
+          failedStatement: toNonNegativeInt(r.failedStatement),
+          failedLine: toNonNegativeInt(r.failedLine),
+          affectedRows: toNonNegativeInt(r.affectedRows),
+          error: rawError ? redactError(rawError, validation.value.password) : "",
+          cancelled: r.cancelled === true,
+          timedOut: r.timedOut === true,
+        };
+      } catch (e) {
+        const message = "SQL 导入失败：" + (e && e.message ? e.message : String(e));
+        return emptySqlImportResult({
+          error: redactError(message, validation.value.password).slice(0, 1000),
+        });
       }
     },
     async redisRun(input) {
@@ -3402,6 +3852,161 @@ export async function createRemoteOps(ctx, options = {}) {
           context,
           timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
           format: (outcome) => formatDbOutcome(outcome, { sql: "", maxRows: DEFAULT_DB_MAX_ROWS }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_export",
+      description:
+        "把已保存的 MySQL / PostgreSQL 连接导出为单个 .sql 文件（整库或 tables 指定的表子集，含结构与数据）；连接未连接时会自动连接（必要时自动连接其 SSH 隧道）。" +
+        "localPath 可选：相对路径基于当前会话工作区；省略或空串时在工作区根目录生成 db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql；目标文件已存在时不覆盖。" +
+        "tables 为可选表名数组（最多 200 项）；includeSchema / includeData 默认均为 true；timeoutSec 为 1..3600 秒（默认 600）；单文件上限 1 GiB。" +
+        "导出为只读操作但会写入本地文件，需按策略确认；SQL 文件内容不进入 AI 结果，只返回路径、字节数与统计。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          localPath: {
+            type: "string",
+            description:
+              "可选：导出 .sql 文件路径；相对路径基于当前工作区；省略或空串时在工作区根目录生成 db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql",
+          },
+          tables: {
+            type: "array",
+            items: { type: "string" },
+            maxItems: MAX_SQL_TABLES,
+            description:
+              "可选：只导出这些表（当前数据库/当前 schema 的普通表名）；省略或空数组导出整库",
+          },
+          includeSchema: { type: "boolean", description: "可选：是否导出结构，默认 true" },
+          includeData: { type: "boolean", description: "可选：是否导出数据，默认 true" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数，默认 600",
+          },
+        },
+        required: ["connectionId"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const connectionId =
+          typeof data.connectionId === "string" ? data.connectionId.trim() : "";
+        if (!connectionId) {
+          return {
+            content:
+              "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        let localPath = "";
+        if (data.localPath !== undefined) {
+          if (typeof data.localPath !== "string") {
+            return { content: "error: localPath 必须是字符串。" };
+          }
+          if (data.localPath.trim()) {
+            const pathError = validateTransferPath("localPath", data.localPath);
+            if (pathError) return { content: pathError };
+            localPath = data.localPath;
+          }
+        }
+        const tablesCheck = validateSqlTablesValue(data.tables);
+        if (!tablesCheck.ok) {
+          return {
+            content:
+              "error: tables 必须是最多 200 项的非空字符串数组（每项不超过 128 字符且不含控制字符）。",
+          };
+        }
+        let includeSchema = true;
+        let includeData = true;
+        if (data.includeSchema !== undefined) {
+          if (typeof data.includeSchema !== "boolean") {
+            return { content: "error: includeSchema 必须是布尔值。" };
+          }
+          includeSchema = data.includeSchema;
+        }
+        if (data.includeData !== undefined) {
+          if (typeof data.includeData !== "boolean") {
+            return { content: "error: includeData 必须是布尔值。" };
+          }
+          includeData = data.includeData;
+        }
+        if (!includeSchema && !includeData) {
+          return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+        }
+        const timeout = validateTransferTimeout(data.timeoutSec, DEFAULT_SQL_FILE_TIMEOUT_SEC);
+        if (!timeout.ok) return { content: timeout.error };
+        const timeoutSec = timeout.value;
+        return executeJob({
+          action: "db_export",
+          connectionId,
+          payload: {
+            localPath,
+            tables: tablesCheck.value,
+            includeSchema,
+            includeData,
+            timeoutSec,
+          },
+          needsConfirm: true,
+          meta: { readOnly: true, reason: "sql export" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatSqlFileOutcome(outcome, { action: "db_export", localPath }),
+        });
+      },
+    });
+
+    editor.add({
+      name: "db_import",
+      description:
+        "把本地 .sql 文件流式切分并逐条导入到已保存的 MySQL / PostgreSQL 连接（仅支持 mysql / postgres）；每次执行都必须人工审核确认，不提供「始终允许」。" +
+        "文件上限 1 GiB，单语句上限 64M 字符；仅支持标准 SQL 语句，不支持 PostgreSQL COPY ... FROM stdin 数据块与 psql 元命令（如 \\connect），遇错即停，不继续执行后续语句。" +
+        "localPath 相对路径基于当前会话工作区；timeoutSec 为 1..3600 秒（默认 600）；SQL 文件内容不进入 AI 结果，只返回路径、字节数与执行统计。",
+      input: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string", description: "来自 remote_list_connections 的连接 ID" },
+          localPath: { type: "string", description: "要导入的 .sql 文件路径（相对路径基于当前工作区）" },
+          timeoutSec: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_SSH_TIMEOUT_SEC,
+            description: "超时秒数，默认 600",
+          },
+        },
+        required: ["connectionId", "localPath"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        const data = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const connectionId =
+          typeof data.connectionId === "string" ? data.connectionId.trim() : "";
+        if (!connectionId) {
+          return {
+            content:
+              "error: connectionId 不能为空：请先调用 remote_list_connections 获取可用的连接 ID。",
+          };
+        }
+        if (data.localPath !== undefined && typeof data.localPath !== "string") {
+          return { content: "error: localPath 必须是字符串。" };
+        }
+        const localPath = typeof data.localPath === "string" ? data.localPath : "";
+        const pathError = validateTransferPath("localPath", localPath);
+        if (pathError) return { content: pathError };
+        const timeout = validateTransferTimeout(data.timeoutSec, DEFAULT_SQL_FILE_TIMEOUT_SEC);
+        if (!timeout.ok) return { content: timeout.error };
+        const timeoutSec = timeout.value;
+        return executeJob({
+          action: "db_import",
+          connectionId,
+          payload: { localPath, timeoutSec },
+          needsConfirm: true,
+          meta: { readOnly: false, forceManual: true, reason: "sql import" },
+          context,
+          timeoutMs: timeoutSec * 1000 + toolTimeoutMarginMs,
+          format: (outcome) => formatSqlFileOutcome(outcome, { action: "db_import", localPath }),
         });
       },
     });

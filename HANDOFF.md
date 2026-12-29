@@ -1,7 +1,7 @@
 # opencode-remote-ops — 交接文档
 
-> 更新时间：2026-12-27
-> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权改走 OpenCode 原生权限弹窗（`ctx.permission.assert`，并通过 `permission.evaluate` hook 强制 `remote_ops` 为 `ask`），保留自定义确认弹窗作为宿主不可用时的回退；原生弹窗会在人工确认原因后拼接显示操作命令，并以连接名称作为权限目标（不再使用 `metadata.input`），操作流列表支持右键菜单「复制命令 / 复制输出」；SSH 执行/传输、DB/Redis/S3 等长操作改用 operationStart + operationPoll 异步轮询，避免 OpenCode RPC 300 秒硬超时。右侧面板改为「操作流 / 连接管理」双视图（单个按钮切换）（连接管理页内搜索、协议与标签筛选、卡片列表；新建/编辑连接改为独立弹窗）；连接新增非敏感标签（`tags`，最多 12 个、每个 ≤32 字符），在连接卡片和管理页筛选中展示，并通过 `remote_list_connections` 提供给 AI；不提供批量执行工具。连接新增审批范围设置（跟随全局设置（默认）/ 仅写操作 / 所有操作）；全局设置新增审批方式（人工 / 自动）与审批范围（审批范围取全局与连接中更严格的一项）；官方 Remote Ops 设置页（`ctx.AddSettingsPage({ id: "remote-ops" })`，由主面板底部与连接管理底部的「设置」按钮通过 `Layout.OpenSettings("remote-ops")` 直接打开，不再保留独立设置弹窗）支持全局审批方式、全局审批范围、审批模型下拉列表（`Models.List()`，显示为 `Provider/模型`），底部状态栏只显示状态；自动审批通过 server 插件 `ctx.experimental.generate.text` 无会话单次调用审批模型，只能自动批准低风险操作，不能替用户拒绝；高风险、未配置/超时/错误/格式无效时转人工确认，并在确认弹窗显示按 OpenCode 当前界面语言返回的人工确认原因，只读连接仍直接拒绝写操作并在连接弹窗说明审批设置仅作用于读操作；人工授权现支持「始终允许」：在宿主权限界面（应用内 dock、系统后台通知、回退确认弹窗）选择「始终允许」后，按 连接 + 工具 + 读/写 范围记住（仅存于插件全局 `approvals` Store，键格式 `connectionId|tool|write` / `connectionId|tool|read`，上限 200 条，不保存命令/SQL/凭据/输出；只有 `always` 会写入记忆，`once`/`reject` 或无法确认时按 `once` 处理），server 端通过 `remoteOpsRequestId` 关联 `permission.asked` / `permission.replied` 事件并返回 `decision`，host 权限请求通过 `save: [scopeKey]` 呈现一致的按钮；设置中可查看、逐条撤销或确认后清空已记住的授权，删除连接会清理该连接的授权；`permission.evaluate` hook 仍强制 `remote_ops` 为 `ask`，只读连接的写拒绝仍在审批策略评估之前且不会被已记住的授权绕过；操作流按当前路由会话显示（含其子代理会话，按会话隔离筛选/展开/清空与界面状态）；保留策略可在设置中调整档位：每会话保留操作数 100/200/500/1000（默认 200，全局上限按 max(1000, 每会话 × 5) 联动，硬上限 5000）、审计保留条数 200/500/1000/2000（默认 500），调低立即裁剪已有操作流/审计，非法值回退；审计条目附带 sessionId；新增 AI 工具 `remote_save_connection`（合并新增/修改连接）：不传 `connectionId` 新增、传 `connectionId` 修改（`kind` 必填且不可更改，只传要改字段，未传字段保持原值）；用户未直接给出凭据时新增走 `Dialog.PromptAsync({ secret: true })` 遮罩弹窗/预填连接表单，修改时省略或留空敏感字段沿用钥匙串旧值、仅缺新凭据时弹窗/打开预填编辑表单；保存前 `runConnectionTest` 必须通过；秘密只经内存/钥匙串，不写快照、操作流、审计或结果；操作流/审计 action 为 `add_connection` / `update_connection`；插件还注册简短 skill `remote-ops`，提示 AI 在用户提及局域网/远程服务器、数据库、Redis/S3 或已保存连接时先调用 `remote_list_connections` 匹配已保存连接，不要先翻本机 SSH 配置/历史猜测；`remote_list_connections` 与 `remote_save_connection` 的工具描述同步补充了上述引导；新增账号导入导出：官方设置页新增「账号导入导出」分区，支持全选或部分勾选连接（SSH 隧道依赖自动选中并锁定、隧道目标缺失项禁止导出），使用用户口令加密为 v1 JSON 信封（scrypt N=32768/r=8/p=1 + AES-256-GCM，AAD 绑定头部）保存到下载目录（`remote-ops-accounts-YYYYMMDD-HHMMSS.json`，≤500 连接、单凭据 ≤65536 字符、明文 ≤4 MiB、文件 ≤8 MiB）。加密/解密经本机 server RPC `vaultSeal`/`vaultOpen`（`src/lib/vault-crypto.js`，`node:crypto`），GUI 确认同机后调用；导入选择 JSON 文件并输入口令后显示不含凭据的预览（名称/类型/目标/是否含凭据/新增·同名冲突·无效及原因），支持跳过同名（默认）或覆盖同名（保留本机 ID 与位置、断开连接、完整替换凭据并在失败时回滚、成功后清除该连接已记住的授权）；SSH 条目优先落盘、隧道引用重映射，目标失败的依赖条目计为失败；口令与明文不写 Store/快照/日志/审计/通知，窗口半边只接触密文与安全预览；导入导出不注册 AI 工具、不写审计。共 385 个测试全绿（22 个测试文件），最新已发布 npm 版本 0.9.1。> 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
+> 更新时间：2026-12-29
+> 当前阶段：**MySQL / PostgreSQL / Redis / S3 与全部 SSH 功能（命令执行、SFTP 文件上传/下载、DB/Redis SSH 隧道）统一由 OpenCode server 端内置驱动（`Bun.SQL` / `Bun.RedisClient` / `Bun.S3Client` / `ssh2`）执行；系统客户端执行引擎、客户端探测/托管/下载安装、`network` 能力与桌面侧 OpenSSH/`scp`/Askpass/临时私钥方案已全部移除。SSH 走本地 RPC `sshProbe` / `sshExec` / `sshTransfer` / `sshCancel` / `sshTunnelStart` / `sshTunnelStop` / `sshTunnelStatus`，server 端用 `known_hosts` 校验主机密钥（未知主机 accept-new 写回）；GUI capabilities 为 `secrets` + `server-rpc`。SSH 文件传输使用内置 SFTP（单文件，上传写远端需确认且只读拒绝，下载写本地需确认但只读允许）。连接新建/编辑弹窗已加入「测试连接」按钮（当前表单值直接探测、不保存连接、编辑留空沿用钥匙串、带隧道时临时建隧道测完关闭、结果与脱敏错误内联显示）；写操作授权改走 OpenCode 原生权限弹窗（`ctx.permission.assert`，并通过 `permission.evaluate` hook 强制 `remote_ops` 为 `ask`），保留自定义确认弹窗作为宿主不可用时的回退；原生弹窗会在人工确认原因后拼接显示操作命令，并以连接名称作为权限目标（不再使用 `metadata.input`），操作流列表支持右键菜单「复制命令 / 复制输出」；SSH 执行/传输、DB/Redis/S3 等长操作改用 operationStart + operationPoll 异步轮询，避免 OpenCode RPC 300 秒硬超时。右侧面板改为「操作流 / 连接管理」双视图（单个按钮切换）（连接管理页内搜索、协议与标签筛选、卡片列表；新建/编辑连接改为独立弹窗）；连接新增非敏感标签（`tags`，最多 12 个、每个 ≤32 字符），在连接卡片和管理页筛选中展示，并通过 `remote_list_connections` 提供给 AI；不提供批量执行工具。连接新增审批范围设置（跟随全局设置（默认）/ 仅写操作 / 所有操作）；全局设置新增审批方式（人工 / 自动）与审批范围（审批范围取全局与连接中更严格的一项）；官方 Remote Ops 设置页（`ctx.AddSettingsPage({ id: "remote-ops" })`，由主面板底部与连接管理底部的「设置」按钮通过 `Layout.OpenSettings("remote-ops")` 直接打开，不再保留独立设置弹窗）支持全局审批方式、全局审批范围、审批模型下拉列表（`Models.List()`，显示为 `Provider/模型`），底部状态栏只显示状态；自动审批通过 server 插件 `ctx.experimental.generate.text` 无会话单次调用审批模型，只能自动批准低风险操作，不能替用户拒绝；高风险、未配置/超时/错误/格式无效时转人工确认，并在确认弹窗显示按 OpenCode 当前界面语言返回的人工确认原因，只读连接仍直接拒绝写操作并在连接弹窗说明审批设置仅作用于读操作；人工授权现支持「始终允许」：在宿主权限界面（应用内 dock、系统后台通知、回退确认弹窗）选择「始终允许」后，按 连接 + 工具 + 读/写 范围记住（仅存于插件全局 `approvals` Store，键格式 `connectionId|tool|write` / `connectionId|tool|read`，上限 200 条，不保存命令/SQL/凭据/输出；只有 `always` 会写入记忆，`once`/`reject` 或无法确认时按 `once` 处理），server 端通过 `remoteOpsRequestId` 关联 `permission.asked` / `permission.replied` 事件并返回 `decision`，host 权限请求通过 `save: [scopeKey]` 呈现一致的按钮；设置中可查看、逐条撤销或确认后清空已记住的授权，删除连接会清理该连接的授权；`permission.evaluate` hook 仍强制 `remote_ops` 为 `ask`，只读连接的写拒绝仍在审批策略评估之前且不会被已记住的授权绕过；操作流按当前路由会话显示（含其子代理会话，按会话隔离筛选/展开/清空与界面状态）；保留策略可在设置中调整档位：每会话保留操作数 100/200/500/1000（默认 200，全局上限按 max(1000, 每会话 × 5) 联动，硬上限 5000）、审计保留条数 200/500/1000/2000（默认 500），调低立即裁剪已有操作流/审计，非法值回退；审计条目附带 sessionId；新增 AI 工具 `remote_save_connection`（合并新增/修改连接）：不传 `connectionId` 新增、传 `connectionId` 修改（`kind` 必填且不可更改，只传要改字段，未传字段保持原值）；用户未直接给出凭据时新增走 `Dialog.PromptAsync({ secret: true })` 遮罩弹窗/预填连接表单，修改时省略或留空敏感字段沿用钥匙串旧值、仅缺新凭据时弹窗/打开预填编辑表单；保存前 `runConnectionTest` 必须通过；秘密只经内存/钥匙串，不写快照、操作流、审计或结果；操作流/审计 action 为 `add_connection` / `update_connection`；插件还注册简短 skill `remote-ops`，提示 AI 在用户提及局域网/远程服务器、数据库、Redis/S3 或已保存连接时先调用 `remote_list_connections` 匹配已保存连接，不要先翻本机 SSH 配置/历史猜测；`remote_list_connections` 与 `remote_save_connection` 的工具描述同步补充了上述引导；新增账号导入导出：官方设置页新增「账号导入导出」分区，支持全选或部分勾选连接（SSH 隧道依赖自动选中并锁定、隧道目标缺失项禁止导出），使用用户口令加密为 v1 JSON 信封（scrypt N=32768/r=8/p=1 + AES-256-GCM，AAD 绑定头部）保存到下载目录（`remote-ops-accounts-YYYYMMDD-HHMMSS.json`，≤500 连接、单凭据 ≤65536 字符、明文 ≤4 MiB、文件 ≤8 MiB）。加密/解密经本机 server RPC `vaultSeal`/`vaultOpen`（`src/lib/vault-crypto.js`，`node:crypto`），GUI 确认同机后调用；导入选择 JSON 文件并输入口令后显示不含凭据的预览（名称/类型/目标/是否含凭据/新增·同名冲突·无效及原因），支持跳过同名（默认）或覆盖同名（保留本机 ID 与位置、断开连接、完整替换凭据并在失败时回滚、成功后清除该连接已记住的授权）；SSH 条目优先落盘、隧道引用重映射，目标失败的依赖条目计为失败；口令与明文不写 Store/快照/日志/审计/通知，窗口半边只接触密文与安全预览；导入导出不注册 AI 工具、不写审计。新增 AI 工具 `db_export`（MySQL / PostgreSQL 导出整库或 `tables` 子集为流式 `.sql` 文件，`needsConfirm: true` + `meta.readOnly: true`，只读连接允许、不覆盖已有文件、默认文件名 `db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql`、1 GiB 上限）与 `db_import`（流式切分并逐条执行 `.sql` 文件，`needsConfirm: true` + `meta.forceManual: true`：每次强制人工审核，跳过审批模型与已记住的「始终允许」、宿主请求不传 `save`、回退弹窗隐藏「始终允许」、只读连接拒绝；确认前预检扫描并展示大小/语句数/分类计数/破坏性语句数，不支持 PostgreSQL `COPY ... FROM stdin` 与 psql 元命令，遇错即停并返回语句序号/行号，文件上限 1 GiB、单语句 64M 字符；插件不把 SQL 文件内容写入工具结果、快照、操作流、审计、通知或自身错误文本；数据库自身返回的错误信息仅经脱敏并截断（≤1000 字符）后透出）。新增本地 RPC `dbImportScan` / `dbExportRun` / `dbImportRun`（经 `operationStart` / `operationPoll` 异步轮询，导出/导入取消复用 `dbCancel`，预检扫描不可取消）；纯逻辑在 `src/lib/sql-file.js`（切分/分类/扫描）与 `src/lib/sql-dump.js`（方言引用/字面量/INSERT/头尾），默认导出文件名由 `gui/lib/commands.js` 的 `defaultSqlExportFileName` 生成；8 语言文案新增 13 个键。共 435 个测试全绿（26 个测试文件），最新已发布 npm 版本 0.9.1。> 注：下文部分早期章节保留迁移前的 OpenSSH/Askpass/`Process.Spawn` 调研与方案记录，仅作历史参考；当前实现以上述 server 端 `ssh2` 驱动与 RPC 为准。
 > 本文档用于切换会话后无上下文继续开发。
 
 ---
@@ -31,6 +31,7 @@
 - MySQL / PostgreSQL：数据库直连，或通过 SSH 隧道（复用某个已配置的 SSH 连接）。
 - 数据库/Redis/S3/SSH 统一由内置驱动执行：MySQL / PostgreSQL 使用 OpenCode server（`opencode-cli.exe` 的 Bun 运行时）自带的 `Bun.SQL`，Redis 使用 `Bun.RedisClient`，S3 使用 `Bun.S3Client`，SSH/SFTP/SSH 隧道使用 server 端 `ssh2`，无需安装 `mysql.exe`/`psql`/`redis-cli`/`aws`/`mc` 或 OpenSSH；不提供系统客户端执行引擎、客户端探测/托管/安装或 `driver` 字段（旧连接的 `driver` 字段读取/保存时忽略并丢弃）。S3 直连 Endpoint，不用 SSH 隧道。
 - Redis 支持：连接类型 `redis`（主机、端口默认 6379、用户名可选、密码可选、数据库编号默认 0、SSH 隧道）；工具 `redis_command(connectionId, args, timeoutSec?)`；只读白名单命令免确认，其余需确认，只读连接拒绝；拒绝订阅/阻塞/事务命令（`SUBSCRIBE`/`MONITOR`/`BLPOP`/`MULTI` 等及 `XREAD BLOCK`）；结果归一化为 JSON 安全文本并截断；Bun 原生客户端要求 Redis 7.2+，不支持 Sentinel/Cluster/TLS 开关/发布订阅监听。
+- SQL 文件导出/导入：新增工具 `db_export` / `db_import`（仅 mysql/postgres）；导出只读但写本地 `.sql` 文件（需确认、只读连接允许、不覆盖已有文件、默认文件名 `db-export-YYYYMMDD-HHMMSS-<4位十六进制>.sql`、1 GiB 上限）；导入流式切分逐条执行、**每次强制人工审核**（不走审批模型/不记忆「始终允许」/宿主请求无 `save`/回退弹窗无「始终允许」/只读连接拒绝）、预检摘要（大小/语句数/分类/破坏性计数）、不支持 `COPY ... FROM stdin` 与 psql 元命令、遇错即停返回语句序号/行号、文件上限 1 GiB/单语句 64M 字符；插件不把 SQL 文件内容写入工具结果/快照/操作流/审计/通知或自身错误文本（数据库自身返回的错误经脱敏并截断后透出）；新增 RPC `dbImportScan`/`dbExportRun`/`dbImportRun`；无 GUI 手动导入导出按钮；仅当前 database/schema，不跨 schema；MySQL 空间/未知类型列含数据时导出报错（仅结构可导出）、DDL 隐式提交可能部分生效；PG 结构导出遇非 enum 自定义类型报错（仅数据可导出），`tables` 指定分区表报错而整库导出静默排除分区表，物化视图仅 `WITH NO DATA` 不导出数据；MySQL 导出顺序中视图先于例程（调用存储函数的视图导入时可能需要先创建例程）；无主键大表 OFFSET 分页较慢。
 - S3 支持：连接类型 `s3`（Endpoint 可选留空走 AWS、Region 默认 `us-east-1`、Bucket、Access Key ID、Secret Access Key、Session Token 可选、Virtual Hosted Style 开关默认关；无端口/SSH 隧道）；工具 `s3_list`/`s3_stat`/`s3_read`/`s3_write`/`s3_delete`/`s3_presign`；`s3_read` 文本优先（≤64KB，offset/maxBytes 范围），非 UTF-8 最多 256 字节 `0x` 十六进制预览并标记 binary/truncated，空对象/越界返回空读取；`s3_write` 仅 UTF-8 文本（≤256K 字符）；`s3_presign` 仅 GET/HEAD（默认 GET，60..604800 秒，默认 3600）且按只读免确认；`s3_write`/`s3_delete` 需人工确认、只读连接直接拒绝；密钥仅存 OS keychain 并只经本地 RPC `s3Run` 临时传递；不支持 bucket 创建/删除、跨 bucket、多段上传、二进制写入、服务端加密配置、自定义 TLS CA 或特殊兼容差异；Bun S3Client 无关闭/中止接口，超时/取消忽略迟到结果但底层 HTTP 可能仍在服务端完成；自定义 Endpoint + Virtual Hosted Style 遵循 Bun 1.4.x 原生行为（不自动拼 bucket 子域，建议自定义 Endpoint 保持关闭）。
 - 面板只做连接管理 + 实时操作流，**不做手动执行输入框**。
 
@@ -40,6 +41,7 @@
 - 每个连接有「只读」开关；只读连接直接拒绝写操作（不弹确认）。
 - AI 不接触秘钥：`secrets` 能力只在 GUI 半边使用，server 半边只有 `ctx.storage`（明文 JSON），**绝不用它存凭据**。唯一例外：GUI 使用内置驱动执行单次探测/查询/命令/S3 操作时，通过本地 OpenCode RPC `dbRun` / `redisRun` / `s3Run` 把本次连接参数（含临时密码、S3 Secret Access Key / Session Token）传给 server 进程的内存处理器，查询/取消/超时后释放；不落盘、不写日志/审计/AI 结果，错误消息脱敏；内置驱动仅在 server 与桌面同机时启用（`Servers.Endpoint().sameMachine` 必须为 true，否则 fail-closed 报「内置驱动不可用」/「内置 Redis 驱动不可用」/「内置 S3 驱动不可用」）。
 - S3 预签名是一个明确例外：`s3_presign` 的返回值本身就是请求生成的临时预签名 URL（含 `X-Amz-Signature`/`X-Amz-Security-Token` 等查询参数），该 URL 会原样作为工具结果返回给 AI/用户并显示在操作流输出；审计摘要与可选输出摘要仍经 `redactSecrets` 脱敏这些参数。Secret Access Key / Session Token 本身绝不进入工具入参、Store、操作摘要、审计或工具结果。
+- SQL 文件导出/导入（2026-12-29）：`db_import` 强制人工审核门禁（`forceManual`）：跳过审批模型与已记住授权、宿主权限请求不传 `save`、不回写记忆、回退确认弹窗隐藏「始终允许」，只读连接在预检前拒绝；SQL 文件内容（导入语句/数据行、导出内容）只在 server 内存与磁盘文件之间流动，插件不把它写入工具结果、快照、操作流 `summary`/`command`/`stdout`/`stderr`、审计（含 outputSummary）、通知或自身错误文本（只暴露路径、字节数、统计、语句序号/行号与脱敏错误；数据库自身返回的错误信息仅经脱敏并截断后透出，预检错误不含 SQL 文本）；导出为明文 UTF-8 `.sql` 文件且拒绝覆盖，需自行保管；导出/导入仅同机内置驱动，需要已保存连接与工作区目录（相对路径/默认导出路径）。
 
 ### 2.3 认证
 - SSH：私钥 + 密码都支持；私钥口令单独存系统凭据库。
@@ -68,7 +70,7 @@ D:\Workspace\opencode-remote-ops
 ├─ HANDOFF.md                # 本文档
 ├─ src/
 │  ├─ index.js               # 已实现：server 插件入口（Plugin.define + Rpc.define）
-│  ├─ server.js              # 已实现：11 个工具（SSH/DB/Redis/S3）、RPC poll/finish/driverStatus/dbRun/dbCancel/redisRun/redisCancel/s3Run/s3Cancel、超时/取消/未认领失败
+│  ├─ server.js              # 已实现：16 个工具（SSH/DB/SQL 文件导出导入/Redis/S3）、RPC poll/finish/driverStatus/operationStart/operationPoll/dbRun/dbCancel/dbImportScan/dbExportRun/dbImportRun/redisRun/redisCancel/s3Run/s3Cancel/ssh*/vault*、超时/取消/未认领失败
 │  └─ lib/
 │     ├─ classify.js         # 已实现 + 已测：SSH/SQL/Redis 读写分类
 │     ├─ parse.js            # 已实现 + 已测：结果格式化（含 Redis command/result 与 S3 formatS3Result）、截断
@@ -77,7 +79,9 @@ D:\Workspace\opencode-remote-ops
 │     ├─ secrets.js          # 已实现 + 已测：chunkSecret / joinSecret（SECRET_CHUNK_SIZE=2000）
 │     ├─ schema-sql.js       # 已实现 + 已测：buildSchemaSql(kind, table)
 │     ├─ jobs.js             # 已实现 + 已测：createJobStore（队列、poll 认领、取消、未连接宽限失败）
-│     ├─ db-driver.js        # 已实现 + 已测：Bun.SQL 适配器（URL 编码/结果归一化/超时/取消/脱敏/active 表）
+│     ├─ db-driver.js        # 已实现 + 已测：Bun.SQL 适配器（URL 编码/结果归一化/超时/取消/脱敏/active 表/runExport/runImport）
+│     ├─ sql-dump.js         # 已实现 + 已测：SQL 导出方言辅助（标识符/字面量/INSERT/头尾）
+│     ├─ sql-file.js         # 已实现 + 已测：流式 SQL 文件切分/分类/预检扫描（UTF-8/1 GiB/64M 字符/错误码）
 │     └─ vault-crypto.js     # 已实现 + 已测：账号导出口令加密信封（scrypt + AES-256-GCM）
 ├─ gui/
 │  ├─ plugin.toml            # 已实现：GUI manifest（contract 1.22，capabilities=secrets/server-rpc，package.json exports ./gui-experimental）
@@ -85,7 +89,7 @@ D:\Workspace\opencode-remote-ops
 │  ├─ init.js                # 已实现：window 半边（操作流面板、连接管理与连接表单 SSH/MySQL/PostgreSQL/Redis/S3 仅连接字段、官方设置页入口（面板/连接管理底部「设置」按钮 → Layout.OpenSettings("remote-ops")）、写确认、命令、路由目录上报）
 │  ├─ package.json           # {"type":"commonjs"}（Node 测试直接加载 GUI CJS）
 │  └─ lib/                   # 已实现 + 已测：secrets/redact/audit/commands/schema/parse/vault
-├─ test/                     # 22 个测试文件，node --test 385/385 通过
+├─ test/                     # 26 个测试文件，node --test 435/435 通过
 ├─ docs/superpowers/         # 历史内置驱动设计/计划文档（系统客户端部分已废弃）
 └─ README.md                 # 已实现：安装/使用/安全说明/实测记录
 ```
@@ -106,10 +110,12 @@ export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
     editor.add({ name, description, input: { type: "object", properties, required, additionalProperties: false }, execute });
   });
   ```
-  工具名直接用全局名（不加 namespace），共 11 个工具：
+  工具名直接用全局名（不加 namespace），共 16 个工具：
   - `remote_list_connections`：无入参；排队 `list_connections` job，GUI 返回连接的安全元数据（id、name、kind、readOnly、connected、目标摘要），让 AI 知道可用连接与是否已连接。
   - `ssh_exec(connectionId, command, timeoutSec?)`：`classifyCommand(command)` 决定 `needsConfirm = !readOnly`。
   - `db_query(connectionId, sql, maxRows?)`：`classifySql(sql)` 决定 `needsConfirm`；`db_schema(connectionId, table?)` 总是只读。
+  - `db_export(connectionId, localPath?, tables?, includeSchema?, includeData?, timeoutSec?)`：仅 mysql/postgres；导出整库或 `tables` 子集（最多 200 项）为单个 `.sql` 文件；`needsConfirm: true` + `meta.readOnly: true`（只读连接允许，按审批策略确认）；`includeSchema`/`includeData` 默认 true；`timeoutSec` 1..3600 默认 600；目标已存在不覆盖；1 GiB 上限；只返回路径/字节数/表/行/语句统计，不含 SQL 内容。
+  - `db_import(connectionId, localPath, timeoutSec?)`：仅 mysql/postgres；流式切分并逐条执行 `.sql` 文件；`needsConfirm: true` + `meta.forceManual: true`，每次强制人工审核（跳过审批模型与已记住授权、不传宿主 `save`、不写记忆、回退弹窗无「始终允许」）；只读连接预检前拒绝；确认前预检扫描并展示大小/语句数/分类计数/破坏性语句数；不支持 PG `COPY ... FROM stdin` 与 psql 元命令；遇错即停并返回语句序号/行号；文件上限 1 GiB、单语句 64M 字符；插件不把 SQL 内容写入工具结果/快照/操作流/审计/通知或自身错误文本（数据库自身返回的错误经脱敏并截断后透出）。
   - `redis_command(connectionId, args, timeoutSec?)`：`classifyRedisCommand(args)` 白名单只读，其余需确认，拒绝订阅/阻塞/事务命令。
   - `s3_list` / `s3_stat` / `s3_read` / `s3_write` / `s3_delete` / `s3_presign`：S3 六工具；`s3_write`/`s3_delete` 固定 `needsConfirm: true`，其余固定只读；参数由 server schema 与 `validateS3RunInput` 双重校验，经 `s3Run` RPC 执行。
 - 工具执行流程：
@@ -126,7 +132,7 @@ export default Plugin.define({ id: "remote-ops", async setup(ctx) { ... } });
   - `db_query` / `db_schema` → GUI 完成后回传 `{ columns, rows, raw?, exitCode, stderr, ... }`，server 用 `formatDbResult({ sql, columns, rows, maxRows, maxChars: 65536 })`
   - 输出上限默认 64KB / 200 行；`maxRows` 参数限制 1..200。
 - `createJobStore()`（`src/lib/jobs.js`）当前行为：
-  - `add({ action, connectionId, payload, needsConfirm, meta })` → `{ id, promise, ... }`；`ACTIONS` 目前是 `["ssh_exec","db_query"]`，**需加 `"list_connections"`、`"db_schema"`**（同时补测试）。
+  - `add({ action, connectionId, payload, needsConfirm, meta })` → `{ id, promise, ... }`；`ACTIONS` 目前包含 `ssh_exec`/`ssh_upload`/`ssh_download`/`db_query`/`db_schema`/`db_export`/`db_import`/`redis_command`/`list_connections`/`add_connection`/`update_connection` 与全部 `s3_*` 动作。
   - `poll(clientId, runningIds, connectedIds)`：只认领 `connectionId ∈ connectedIds` 的未认领 job；若 `connectedIds` 是数组且不在其中且 `Date.now() - createdAt > UNCONNECTED_GRACE_MS (2500ms)` → reject。现在 app 半边把**所有已保存连接 ID** 作为 `connected` 传给 poll，使未连接连接的任务也能被认领并在执行前自动连接；不存在的连接仍走宽限失败；list_connections 为全局动作不受 gating。
   - `runningIds` 中若在 `cancelledIds` 里 → 返回 `cancelled: [ids]` 一次后清除（GUI 据此 kill 进程）。
   - `complete(id, result)` / `cancel(id, reason)`；重复/已结束返回 false。
@@ -279,7 +285,7 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 `Store.Value("settings", { saveOutputSummary: false, saveOutputSummaryMaxChars: 2000 })`（可只留 `saveOutputSummary`）。
 `Store.Value("audit", [])`：条目示意：
 ```js
-{ id, ts, connectionId, connectionName, kind, tool: "ssh_exec"|"db_query"|"db_schema"|"redis_command"|"s3_list"|"s3_stat"|"s3_read"|"s3_write"|"s3_delete"|"s3_presign",
+{ id, ts, connectionId, connectionName, kind, tool: "ssh_exec"|"ssh_upload"|"ssh_download"|"db_query"|"db_schema"|"db_export"|"db_import"|"redis_command"|"s3_list"|"s3_stat"|"s3_read"|"s3_write"|"s3_delete"|"s3_presign",
   summary: "rm -rf /tmp/x", readOnly: false,
   status: "ok"|"error"|"denied"|"cancelled"|"timeout", exitCode, durationMs,
   outputSummary?: "..." } // 仅设置开启时，≤2000 字符且脱敏（S3 摘要为 s3 list <prefix> / s3 stat|read|write|delete|presign <key>，签名参数脱敏）
@@ -320,6 +326,14 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 - 脱敏：错误移除原始/URL 编码 `secretAccessKey`、`sessionToken`、Endpoint userinfo、`X-Amz-*` 凭据/签名查询参数；`redactSecrets` 覆盖 AWS/S3 凭据字段与预签名 URL 查询签名（`X-Amz-Credential`/`X-Amz-Signature`/`X-Amz-Security-Token`），操作摘要/审计脱敏，预签名 URL 工具结果原样返回（审计 `outputSummary` 仍脱敏）。
 - Bun 行为基线（本机 Bun 1.4.5 实测）：省略 `endpoint` 会回退 `S3_ENDPOINT`/`AWS_ENDPOINT`；省略或传空/`null` `sessionToken` 会回退 `S3_SESSION_TOKEN`/`AWS_SESSION_TOKEN`，传 `false` 抛 `TypeError: The "sessionToken" argument must be of type string`（此前调查脚本把异常字符串误判为无 token），不存在可用的关闭哨兵；显式 `endpoint` 可绕过环境 endpoint。自定义 Endpoint + `virtualHostedStyle:true` 时 Bun 不会把 bucket 拼进主机名/路径（按 Endpoint 原样请求），因此驱动在传给客户端前把 `<bucket>.` 补到自定义 Endpoint 主机名（已以 `<bucket>.` 开头则不变）：实测自定义 `http://localhost:<port>/base` + bucket `bucket` 的 list 请求 host `bucket.localhost:<port>`、path `/base/`，presign 为 `http://bucket.localhost:<port>/base/<key>`；路径风格非 VHS 仍为 `<endpoint>/<bucket>/<key>`；AWS 默认 VHS 为 `<bucket>.s3.<region>.amazonaws.com`、非 VHS 为 `s3.<region>.amazonaws.com`。
 - 验证：Bun 1.4.5 + 本地 mock S3 HTTP 26 项全过；运行中的 `opencode-cli.exe`（Bun 1.4.4）`driverStatus.s3:true` 且 RPC `s3Run`/`s3Cancel` 13 项全过（list/stat/read 文本+二进制+空对象/write/presign/delete/超时/取消/错误不含密钥）；真实 Desktop UIA 确认类型下拉含 `S3`、S3 表单字段齐全且无端口/SSH 隧道/驱动控件。本机无真实 S3 服务，未做真实 AWS/MinIO/R2 端到端。
+
+**SQL 文件导出/导入（`db_export` / `db_import`，2026-12-29）**
+- 驱动 `src/lib/db-driver.js`：`runExport`（MySQL：RR 只读事务、`SHOW CREATE TABLE`、列表达式规避二进制/精度损失、主键 keyset 或无主键 OFFSET 分页、视图/例程/触发器/事件 + `DELIMITER`、去 `DEFINER`；PostgreSQL：`BEGIN/COMMIT`、enum/序列/函数/表/约束索引/视图/触发器/注释/`setval`/`OWNED BY`/identity `OVERRIDING SYSTEM VALUE`（`includeSchema` 时非 enum 自定义类型列报错「不支持的用户定义类型」，`tables` 指定分区表报错「不支持导出分区表」，整库导出静默排除分区表；函数/视图/触发器仅整库结构导出）；临时文件 `<final>.tmp-<随机>` 写完 rename，目标已存在拒绝，累计超 1 GiB 中止并清理；取消/超时关闭连接）与 `runImport`（逐条 `client.unsafe(text)`、遇错即停关闭连接回滚未提交事务、`failedStatement`/`failedLine`/`executed`/`affectedRows` 统计、取消/超时关闭连接；共享 active 表，`dbCancel` 同时取消 query/export/import；错误经 `redactError` 脱敏并截断，插件不追加 SQL 语句文本，数据库自身返回的错误信息原样脱敏/截断后透出）。
+- 纯逻辑 `src/lib/sql-file.js`：流式切分器（MySQL 引号/反引号/`--`/`#`/块注释/`/*!...*/`/`DELIMITER`；PG 单引号/`E'...'`/美元引用/双引号/嵌套块注释/拒绝 psql 元命令与 `COPY ... FROM stdin`）、分类统计、`scanSqlFile` 预检（常规文件/≤1 GiB/严格 UTF-8 去 BOM 无 NUL/单语句 ≤64M 字符/非空/错误码与行号，错误文本不含 SQL）。
+- 纯逻辑 `src/lib/sql-dump.js`：标识符引用、MySQL 字符串转义与各类型 select 表达式（空间/未知类型抛错「不支持导出的列类型」）、PG `quote_literal`/INSERT、批次上限（200 行 / 512 KiB）、header/footer（不包含默认文件名导出）。
+- server：`db_export` 校验（`tables` ≤200 项、每项 trim 后 1..128 字符无控制字符、`includeSchema`/`includeData` 不可同时 false、`timeoutSec` 1..3600 默认 600）→ job `needsConfirm: true`、`meta.readOnly: true`；`db_import` → job `needsConfirm: true`、`meta.forceManual: true`；结果仅路径/字节数/统计（`formatSqlFileOutcome`）。RPC `dbImportScan`（`{ requestId, kind, path }`，无凭据、不访问 DB、捕获全部异常为 `INTERNAL`）、`dbExportRun`、`dbImportRun`（分别经 `validateSqlExportRunInput` / `validateSqlImportRunInput` 校验，二者基于 `validateDbConnectionInput` 校验连接/口令/超时并校验绝对 `localPath` 等；输出归一化，异常脱敏）。
+- GUI `gui/app.js`：`db_export` 相对路径基于 `job.dir`，省略/空串生成默认文件名（由 `gui/lib/commands.js` 的 `defaultSqlExportFileName` 生成，UTC）；绝对路径无需工作区，相对路径或省略/空串路径缺少工作区时报 `localPathWorkspaceRequired`；`db_import` 相对路径需要工作区（绝对路径无需），相对路径缺少工作区时报 `localPathWorkspaceRequired`；仅 mysql/postgres（否则 `kindMismatchDb`）；`db_import` `forceManual`：只读连接预检前拒绝、`dbImportScan` 预检（`phase="preflight"`，取消直接结束并忽略迟到结果）、摘要/确认文案 `summary.dbImport` + `summary.dbImportDetail`（不含 SQL）、预检失败直接报错不弹确认、强制 `beginHumanApproval` 跳过 remembered/审批模型、宿主请求不传 `save`、返回 `always` 不 `rememberApproval`；回退弹窗 `forceManual` 隐藏「始终允许」；执行走 `dbExportRun`/`dbImportRun` 经 `operationStart`/`operationPoll`，取消映射 `dbCancel`；快照/操作流/审计仅摘要与统计。`gui/init.js` 回退确认弹窗 `forceManual` 使用 `confirm.importTitle`/`importBody`（危险样式、无「始终允许」与提示）；`gui/lib/commands.js` 新增 `defaultSqlExportFileName`；8 份 `gui/locales/*.json` 新增 13 个键。
+- 验证：`test/sql-file.test.js`、`test/sql-dump.test.js`、`test/db-export.test.js`、`test/db-import.test.js` 及 `server`/`gui-app`/`gui-init`/`gui-locales` 扩展；`npm test` 435/435 通过。未做真实 MySQL/PG 的导出/导入端到端（仅 fake client/临时文件/宿主模拟测试）。
 
 **DB 结果**：server 端 `Bun.SQL` 结果归一化为 `{ columns, rows, affectedRows, truncated? }` 回传 GUI；server `formatDbResult` 输出文本并截断（`maxChars=65536`、`maxRows=200`）。
 **退出/失败**：SSH 的 `ProcessExit { code?, error?, timedOut, killed }`；`exit.error` 表示 `ssh` 缺失/启动失败 → 明确提示未找到 ssh 客户端。`timedOut` → `timedOut: true`；取消用 `Handle.Kill()`、`dbCancel`、`redisCancel` 或 `s3Cancel`。
@@ -418,20 +432,22 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 | `src/lib/secrets.js` | `SECRET_CHUNK_SIZE=2000`, `chunkSecret`, `joinSecret` | ✅ 测试通过 |
 | `src/lib/schema-sql.js` | `buildSchemaSql(kind, table)`（mysql/postgres，单引号转义） | ✅ 测试通过 |
 | `src/lib/jobs.js` | `createJobStore`, `UNCONNECTED_GRACE_MS=2500`，支持 `ssh_exec/db_query/db_schema/list_connections`；list_connections 为全局动作；未认领取消不残留 | ✅ 测试通过 |
-| `src/lib/db-driver.js` | 内置驱动（`Bun.SQL` 隔离模块）：URL 编码、结果归一化、超时/取消/竞态、错误脱敏、注入 `sqlFactory` 供 Node 测试 | ✅ 测试通过 |
+| `src/lib/db-driver.js` | 内置驱动（`Bun.SQL` 隔离模块）：URL 编码、结果归一化、超时/取消/竞态、错误脱敏、注入 `sqlFactory` 供 Node 测试、`runExport`（MySQL/PG 流式导出、临时文件原子 rename、1 GiB 上限、不覆盖）与 `runImport`（流式逐条执行、遇错即停、取消/超时关闭连接） | ✅ 测试通过 |
+| `src/lib/sql-dump.js` | SQL 导出方言辅助：标识符引用、MySQL 字符串转义/类型 select 表达式（空间/未知类型抛错）、PG `quote_literal`/INSERT、批次切分、header/footer | ✅ 测试通过 |
+| `src/lib/sql-file.js` | 流式 SQL 文件切分器（MySQL/PG 词法、DELIMITER、美元引用、COPY/psql 元命令拒绝）、分类统计、`scanSqlFile` 预检（严格 UTF-8/BOM/1 GiB/64M 字符/错误码不含 SQL 文本） | ✅ 测试通过 |
 | `src/lib/vault-crypto.js` | 账号导出口令加密信封：scrypt N=32768/r=8/p=1 + AES-256-GCM、严格信封校验、大小/口令上限、错误码 BAD_INPUT/BAD_FORMAT/BAD_PASSPHRASE/TOO_LARGE | ✅ 测试通过 |
-| `src/server.js` | 11 个工具（SSH/DB/Redis/S3）+ RPC poll/finish/driverStatus（含 `s3`）/dbRun/dbCancel/redisRun/redisCancel/s3Run/s3Cancel、进度、超时/取消、未认领 2.6s 兜底、结果格式化、cleanup（取消活跃内置查询/Redis/S3 请求） | ✅ 测试通过 |
+| `src/server.js` | 16 个工具（SSH/DB/SQL 文件导出导入/Redis/S3）+ RPC poll/finish/driverStatus（含 `s3`）/operationStart/operationPoll/dbRun/dbCancel/dbImportScan/dbExportRun/dbImportRun/redisRun/redisCancel/s3Run/s3Cancel/ssh*/vault*、进度、超时/取消、未认领 2.6s 兜底、结果格式化（`formatSqlFileOutcome` 不含 SQL 内容）、cleanup（取消活跃内置查询/导出/导入/Redis/S3 请求） | ✅ 测试通过 |
 | `src/index.js` | server 插件入口（`@opencode/plugin`） | ✅ 实测加载 |
 | `gui/plugin.toml` | GUI manifest（id remote-ops、contract 1.22、capabilities secrets/server-rpc、3 stores） | ✅ 测试 + 实测加载 |
-| `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact（含 AWS/S3 凭据与预签名查询参数）、audit、commands（SSH/DB/Redis/S3 校验与目标显示，忽略旧 driver 字段）、schema、parse（含 `formatDbRows`）、vault（导出选择/载荷构造/导入预览与执行计划） | ✅ 测试通过 |
+| `gui/lib/*` | CJS 纯逻辑：secrets（按 UTF-8 字节安全分片）、redact（含 AWS/S3 凭据与预签名查询参数）、audit、commands（SSH/DB/Redis/S3 校验与目标显示，忽略旧 driver 字段；`defaultSqlExportFileName` 生成默认导出文件名）、schema、parse（含 `formatDbRows`）、vault（导出选择/载荷构造/导入预览与执行计划） | ✅ 测试通过 |
 | `gui/app.js` | app 半边引擎：Secrets（含 S3 Secret/Session Token）、known_hosts、连接/隧道、内置驱动同机检查、driverStatus 探测（含 s3/ssh）、内置 `dbRun`/`redisRun`/`s3Run`/`sshProbe`/`sshExec`/`sshTransfer`/`sshTunnel*` 与取消/超时、自动连接探测、审批方式/范围判定与审批 RPC/回退人工、RPC 轮询、确认、审计、contract、清理、账号导入导出（`vaultExport`/`vaultImportDecrypt`/`vaultImportApply`/`vaultImportCancel`、覆盖完整替换与回滚、隧道重映射） | ✅ 宿主模拟测试 + 实测 |
 | `gui/init.js` | window 半边：操作流 / 连接管理双视图面板（搜索、协议与标签筛选、连接卡片）、独立新建/编辑连接弹窗（SSH/MySQL/PostgreSQL/Redis/S3，仅连接字段，无驱动/客户端控件）、标签编辑与建议、连接审批范围与只读说明、官方 Remote Ops 设置页注册与入口（主面板底部/连接管理底部「设置」按钮经 `Layout.OpenSettings("remote-ops")` 直接打开；全局审批方式/范围/模型、已记住授权、审计与保留策略等设置项；不再注册独立设置弹窗）、S3 表单字段、写确认弹窗、命令、路由目录上报、账号导入导出设置分区/导出选择弹窗/口令提示/导入预览与跳过或覆盖策略弹窗 | ✅ 宿主模拟测试 + 真机 UIA 验证（含 S3 类型选项/表单） |
-| `test/*.test.js` | 22 个文件 385 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试、`vault-crypto.test.js` 与 `gui-vault.test.js`） | ✅ 全部通过（`node --test`） |
+| `test/*.test.js` | 26 个文件 435 个测试（含 `ssh-driver.test.js` 真实 ssh2 本地服务端测试、`vault-crypto.test.js` 与 `gui-vault.test.js`、`sql-file.test.js`、`sql-dump.test.js`、`db-export.test.js`、`db-import.test.js`） | ✅ 全部通过（`node --test`） |
 | `README.md` | 安装/使用/安全模型/内置驱动（DB/Redis/S3）/已知限制/实测记录 | ✅ |
 
-**最近一次测试结果**：`tests 385 / pass 385 / fail 0`（2026-12-27，`node --test`）。
+**最近一次测试结果**：`tests 435 / pass 435 / fail 0`（2026-12-29，`node --test`）。
 
-**Git**：当前分支 `feat/s3-support`（Task 1-6 已完成，HEAD 在 Task 7 文档提交前为 `22a058d`；Task 7 修复了真实 Bun 空对象 Range 416 读取回退并补单测，随后提交 S3 文档）。历史 MVP 在 `feat/mvp`/master 并已推送私有仓库；本项目后续只做本地 commit，不 push。
+**Git**：当前分支 `2026-12-29-sql-file-tools`（SQL 文件导出/导入 Task 1-13 已完成：driver `runExport`/`runImport`、RPC、工具注册、8 语言文案、GUI 导出/导入与强制人工审核、回退弹窗隐藏「始终允许」、README 8 语言与 HANDOFF 文档；HEAD 为本次文档提交）。此前 S3 支持在 `feat/s3-support`；历史 MVP 在 `feat/mvp`/master 并已推送私有仓库；本项目后续只做本地 commit，不 push。
 
 ### 未开始 / 待办（建议顺序）
 1. [x] 补 `jobs.js` actions 与宽限测试。
@@ -446,7 +462,8 @@ listener.Cleared.Connect((id) => { /* 提示结束 */ });
 10. [x] 内置数据库驱动（Bun.SQL）：代码、真实信汇 MySQL + SSH 隧道联调完成；系统客户端执行引擎/客户端安装/`network` 能力已彻底移除。剩余：真实写操作确认/只读拒绝（模拟宿主测试覆盖，未对真实库写入）、PostgreSQL 真实服务联调（本机无 PG）。
 11. [x] Redis 支持：驱动/工具/RPC/GUI/自动连接/取消/审计脱敏 + 真实 Bun RESP mock + 运行中 RPC 验证 + Desktop UIA 类型选项验证（172 测试全绿，见 §7.1）。
 12. [x] S3 支持（`feat/s3-support`，Task 1-7）：`s3-driver.js`、server 六工具与 `s3Run`/`s3Cancel` RPC、GUI 连接模型/表单/Secrets/自动探测/执行/确认/只读拒绝/取消/审计脱敏、README/HANDOFF 文档；真实 Bun 1.4.5 + mock S3 HTTP 26 项、运行中 `opencode-cli`（Bun 1.4.4）RPC 13 项、真实 Desktop UIA S3 类型选项/表单验证全部通过；230 测试全绿（见 §7.1）。
-13. [ ] 可选后续：PostgreSQL 真实端到端验证、真实写操作人工确认验证、真实 AWS/S3 兼容服务（MinIO/R2/OSS 等）端到端验证。
+13. [x] SQL 文件导出/导入（`2026-12-29-sql-file-tools`，Task 1-13）：`sql-file.js`/`sql-dump.js`、`db-driver` 的 `runExport`/`runImport`、server 工具 `db_export`/`db_import` 与 RPC `dbImportScan`/`dbExportRun`/`dbImportRun`、GUI 路径解析/预检/强制人工审核/取消/审计、`init.js` 回退弹窗隐藏「始终允许」、8 语言文案、README 8 语言与 HANDOFF 更新；435 测试全绿（26 个文件）。
+14. [ ] 可选后续：PostgreSQL 真实端到端验证、真实写操作人工确认验证、真实 AWS/S3 兼容服务（MinIO/R2/OSS 等）端到端验证。
 
 ---
 
@@ -478,6 +495,7 @@ node --test
 - [ ] 只读命令直接执行并出现在操作流；写命令弹确认；拒绝有记录；只读连接写命令直接拒绝。
 - [x] S3 六工具经 `s3Run` 执行（list/stat/read 文本与二进制范围/write/delete/presign GET·HEAD）；`s3_write`/`s3_delete` 弹确认、只读连接直接拒绝、`s3_presign` 免确认；S3 自动连接 `list` 探测、取消/超时/断开清理、密钥不进 Store/审计/错误（宿主模拟测试 + 真实 Bun mock + 运行中 RPC 验证）。
 - [x] S3 类型下拉/表单字段（Endpoint/Region/Bucket/Access Key ID/Secret Access Key/Session Token/Virtual Hosted Style，无端口/SSH 隧道/驱动控件）真实 Desktop UIA 验证。
+- [x] SQL 文件导出/导入（宿主模拟测试覆盖）：`db_export` 路径解析/默认文件名/只读连接允许/确认/不覆盖/统计与审计无 SQL 内容；`db_import` 预检摘要/预检失败不弹确认/只读连接拒绝/自动审批仍走人工/已记住授权不生效/宿主返回 always 不写记忆且无 `save`/回退弹窗隐藏「始终允许」/失败返回语句序号与行号/取消与超时；SQL 文件内容不进入工具结果、快照、操作流摘要与审计。
 - [ ] 超时 kill 子进程并返回「timed out」；工具取消后下一次 poll 会 kill 子进程。
 - [x] 未连接但已保存的连接：AI 工具调用会自动连接后执行（并发任务共享单次连接探测；DB 隧道会自动连接依赖的 SSH 连接）；连接不存在/GUI 未响应时快速失败并提示。
 - [ ] 操作流按连接/只看写过滤、点开看输出、清空显示只清 UI。

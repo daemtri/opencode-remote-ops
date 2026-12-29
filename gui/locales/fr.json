@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "Contenu du fichier d'export invalide",
   "errors.vaultFailed": "Échec de l'import/export des comptes",
   "errors.vaultImportFailed": "Échec de l'import des comptes : {{detail}}",
-  "errors.vaultFilePickerUnavailable": "Le sélecteur de fichiers n'est pas disponible dans cet environnement"
+  "errors.vaultFilePickerUnavailable": "Le sélecteur de fichiers n'est pas disponible dans cet environnement",
+  "summary.dbExport": "export sql {{path}} ({{scope}}, {{mode}})",
+  "summary.dbExportScopeAll": "base de données entière",
+  "summary.dbExportScopeTables": "tables {{names}}",
+  "summary.dbExportModeBoth": "structure+données",
+  "summary.dbExportModeSchema": "structure uniquement",
+  "summary.dbExportModeData": "données uniquement",
+  "summary.dbImport": "import sql {{path}}",
+  "summary.dbImportDetail": "{{statements}} instructions (CREATE {{create}}, INSERT {{insert}}, ALTER {{alter}}, DROP {{drop}}, TRUNCATE {{truncate}}, DELETE {{delete}}, UPDATE {{update}}, SELECT {{select}}, autres {{other}}) ; {{size}} ; instructions destructives {{risky}}",
+  "confirm.importTitle": "Confirmer l'import du fichier SQL",
+  "confirm.importBody": "La connexion \"{{name}}\" ({{kind}}) demande l'import d'un fichier SQL, qui nécessite une vérification manuelle :\n\n{{summary}}",
+  "confirm.reasonImportManual": "L'import de fichiers SQL nécessite une confirmation manuelle",
+  "op.dbExportResult": "{{tables}} tables / {{rows}} lignes / {{bytes}} exportés vers {{path}}",
+  "op.dbImportResult": "{{executed}}/{{statements}} instructions exécutées, {{affectedRows}} lignes affectées"
 }

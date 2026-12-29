@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "Ungültiger Inhalt der Exportdatei",
   "errors.vaultFailed": "Konto-Import/-Export fehlgeschlagen",
   "errors.vaultImportFailed": "Konten konnten nicht importiert werden: {{detail}}",
-  "errors.vaultFilePickerUnavailable": "Die Dateiauswahl ist in dieser Umgebung nicht verfügbar"
+  "errors.vaultFilePickerUnavailable": "Die Dateiauswahl ist in dieser Umgebung nicht verfügbar",
+  "summary.dbExport": "SQL-Export {{path}} ({{scope}}, {{mode}})",
+  "summary.dbExportScopeAll": "gesamte Datenbank",
+  "summary.dbExportScopeTables": "Tabellen {{names}}",
+  "summary.dbExportModeBoth": "Struktur+Daten",
+  "summary.dbExportModeSchema": "nur Struktur",
+  "summary.dbExportModeData": "nur Daten",
+  "summary.dbImport": "SQL-Import {{path}}",
+  "summary.dbImportDetail": "{{statements}} Anweisungen (CREATE {{create}}, INSERT {{insert}}, ALTER {{alter}}, DROP {{drop}}, TRUNCATE {{truncate}}, DELETE {{delete}}, UPDATE {{update}}, SELECT {{select}}, sonstige {{other}}); {{size}}; destruktive Anweisungen {{risky}}",
+  "confirm.importTitle": "SQL-Dateiimport bestätigen",
+  "confirm.importBody": "Verbindung \"{{name}}\" ({{kind}}) hat den Import einer SQL-Datei angefordert; eine manuelle Prüfung ist erforderlich:\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL-Dateiimporte erfordern eine manuelle Bestätigung",
+  "op.dbExportResult": "{{tables}} Tabellen / {{rows}} Zeilen / {{bytes}} nach {{path}} exportiert",
+  "op.dbImportResult": "{{executed}}/{{statements}} Anweisungen ausgeführt, {{affectedRows}} Zeilen betroffen"
 }

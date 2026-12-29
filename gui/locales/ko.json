@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "내보내기 파일 내용이 잘못되었습니다",
   "errors.vaultFailed": "계정 가져오기/내보내기 실패",
   "errors.vaultImportFailed": "계정 가져오기 실패: {{detail}}",
-  "errors.vaultFilePickerUnavailable": "이 환경에서는 파일을 선택할 수 없습니다"
+  "errors.vaultFilePickerUnavailable": "이 환경에서는 파일을 선택할 수 없습니다",
+  "summary.dbExport": "sql 내보내기 {{path}}({{scope}}, {{mode}})",
+  "summary.dbExportScopeAll": "전체 데이터베이스",
+  "summary.dbExportScopeTables": "테이블 {{names}}",
+  "summary.dbExportModeBoth": "구조+데이터",
+  "summary.dbExportModeSchema": "구조만",
+  "summary.dbExportModeData": "데이터만",
+  "summary.dbImport": "sql 가져오기 {{path}}",
+  "summary.dbImportDetail": "{{statements}}개 문장(CREATE {{create}}, INSERT {{insert}}, ALTER {{alter}}, DROP {{drop}}, TRUNCATE {{truncate}}, DELETE {{delete}}, UPDATE {{update}}, SELECT {{select}}, 기타 {{other}}); {{size}}; 파괴적 문장 {{risky}}개",
+  "confirm.importTitle": "SQL 파일 가져오기 확인",
+  "confirm.importBody": "연결 \"{{name}}\" ({{kind}})에서 SQL 파일 가져오기를 요청했습니다. 수동 검토 확인이 필요합니다:\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL 파일 가져오기는 수동 검토 확인이 필요합니다",
+  "op.dbExportResult": "{{tables}}개 테이블 / {{rows}}개 행 / {{bytes}}를 {{path}}에 내보냈습니다",
+  "op.dbImportResult": "{{executed}}/{{statements}}개 문장을 실행했으며 {{affectedRows}}개 행에 영향을 주었습니다"
 }

@@ -416,5 +416,18 @@
   "errors.vaultPayloadInvalid": "导出文件内容无效",
   "errors.vaultFailed": "账号导入导出失败",
   "errors.vaultImportFailed": "导入账号失败：{{detail}}",
-  "errors.vaultFilePickerUnavailable": "当前环境无法选择文件"
+  "errors.vaultFilePickerUnavailable": "当前环境无法选择文件",
+  "summary.dbExport": "sql 导出 {{path}}（{{scope}}，{{mode}}）",
+  "summary.dbExportScopeAll": "整库",
+  "summary.dbExportScopeTables": "表 {{names}}",
+  "summary.dbExportModeBoth": "结构+数据",
+  "summary.dbExportModeSchema": "仅结构",
+  "summary.dbExportModeData": "仅数据",
+  "summary.dbImport": "sql 导入 {{path}}",
+  "summary.dbImportDetail": "{{statements}} 条语句（CREATE {{create}}，INSERT {{insert}}，ALTER {{alter}}，DROP {{drop}}，TRUNCATE {{truncate}}，DELETE {{delete}}，UPDATE {{update}}，SELECT {{select}}，其他 {{other}}）；{{size}}；破坏性语句 {{risky}} 条",
+  "confirm.importTitle": "确认导入 SQL 文件",
+  "confirm.importBody": "连接「{{name}}」（{{kind}}）请求导入 SQL 文件，必须人工审核确认：\n\n{{summary}}",
+  "confirm.reasonImportManual": "SQL 文件导入必须由人工审核确认",
+  "op.dbExportResult": "已导出 {{tables}} 张表 / {{rows}} 行 / {{bytes}} 到 {{path}}",
+  "op.dbImportResult": "已执行 {{executed}}/{{statements}} 条语句，影响 {{affectedRows}} 行"
 }
