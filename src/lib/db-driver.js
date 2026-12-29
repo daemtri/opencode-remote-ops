@@ -1580,7 +1580,7 @@ ORDER BY t.tgname`,
         for (const row of res.rows) {
           const name = String(row[nameIdx] ?? "");
           const table = String(row[tableIdx] ?? "");
-          if (!name || !table) continue;
+          if (!name || !table || !selectedSet.has(table)) continue;
           triggers.push({
             name,
             table,

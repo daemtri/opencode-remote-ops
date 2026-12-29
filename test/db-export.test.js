@@ -1841,3 +1841,54 @@ test("PostgreSQL export handles subsets, schema-only, data-only, pagination and 
     assert.ok(text.includes('CREATE TABLE "users"'));
   }
 });
+
+test("PostgreSQL export omits triggers on non-exported relations", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "pg-trigger-filter.sql");
+  const base = pgFullConfig();
+  const config = pgFullConfig({
+    tables: {
+      ...base.tables,
+      part: {
+        relkind: "p",
+        columns: [{ name: "id", type: "integer", notNull: true }],
+        pk: [],
+        pages: [],
+      },
+      ext_table: {
+        extension: true,
+        columns: [{ name: "id", type: "integer", notNull: true }],
+        pk: [],
+        pages: [],
+      },
+    },
+    triggers: [
+      ...base.triggers,
+      {
+        name: "trg_part",
+        table: "part",
+        definition:
+          "CREATE TRIGGER trg_part BEFORE INSERT ON part FOR EACH ROW EXECUTE FUNCTION f_before()",
+      },
+      {
+        name: "trg_ext",
+        table: "ext_table",
+        definition:
+          "CREATE TRIGGER trg_ext BEFORE INSERT ON ext_table FOR EACH ROW EXECUTE FUNCTION f_before()",
+      },
+    ],
+  });
+  const fake = makeFakePostgres(config);
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const res = await driver.runExport(
+    pgExportInput({ requestId: "p-trigger-filter", localPath, includeData: false })
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.tables, 2);
+  const text = await readFile(localPath, "utf8");
+  assert.ok(text.includes('DROP TRIGGER IF EXISTS "trg_users" ON "users";'));
+  assert.ok(!text.includes("trg_part"));
+  assert.ok(!text.includes("trg_ext"));
+  assert.ok(!text.includes('"part"'));
+  assert.ok(!text.includes('"ext_table"'));
+});
