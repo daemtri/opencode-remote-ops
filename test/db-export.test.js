@@ -836,3 +836,1008 @@ test("MySQL export supports cancellation, timeout and rejects duplicate requestI
     );
   }
 });
+
+function pgExportInput(overrides = {}) {
+  return {
+    requestId: "p1",
+    kind: "postgres",
+    host: "h",
+    port: 5432,
+    username: "u",
+    password: "pw-secret",
+    database: "app",
+    localPath: "",
+    tables: [],
+    includeSchema: true,
+    includeData: true,
+    timeoutSec: 30,
+    ...overrides,
+  };
+}
+
+function pgFullConfig(overrides = {}) {
+  return {
+    schema: "public",
+    enums: [{ name: "mood", labels: ["happy", "sad"] }],
+    tables: {
+      events: {
+        columns: [
+          { name: "id", type: "integer", notNull: true, identity: "a" },
+          { name: "note", type: "text" },
+        ],
+        pk: ["id"],
+        pages: [[["'1'", "'hello'"]]],
+      },
+      users: {
+        comment: "Users table",
+        columns: [
+          {
+            name: "id",
+            type: "integer",
+            notNull: true,
+            defaultExpr: "nextval('users_id_seq'::regclass)",
+          },
+          { name: "name", type: "text", comment: "User's name" },
+          { name: "mood", type: "mood", typeSchema: "public", typeName: "mood", typeKind: "e" },
+          { name: "meta", type: "jsonb" },
+          {
+            name: "tags",
+            type: "text[]",
+            typeSchema: "pg_catalog",
+            typeName: "_text",
+            typeKind: "b",
+          },
+        ],
+        pk: ["id"],
+        pages: [
+          [
+            ["'1'", "'alice'", "'happy'", "'{\"a\": 1}'", "'{x,y}'"],
+            ["'2'", "'b''ob\\c'", null, null, null],
+          ],
+        ],
+      },
+    },
+    sequences: [
+      {
+        name: "events_id_seq",
+        dataType: "integer",
+        incrementBy: 1,
+        minValue: 1,
+        maxValue: 2147483647,
+        startWith: 1,
+        cacheSize: 1,
+        cycle: false,
+        dependType: "i",
+        ownerTable: "events",
+        ownerColumn: "id",
+        lastValue: 7,
+        isCalled: false,
+      },
+      {
+        name: "users_id_seq",
+        dataType: "integer",
+        incrementBy: 1,
+        minValue: 1,
+        maxValue: 2147483647,
+        startWith: 1,
+        cacheSize: 1,
+        cycle: false,
+        dependType: "a",
+        ownerTable: "users",
+        ownerColumn: "id",
+        lastValue: 42,
+        isCalled: true,
+      },
+    ],
+    functions: [
+      {
+        oid: 10,
+        prokind: "f",
+        name: "f_before",
+        identityArgs: "",
+        definition:
+          'CREATE OR REPLACE FUNCTION "f_before"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$',
+        tableDependent: false,
+      },
+      {
+        oid: 20,
+        prokind: "f",
+        name: "f_after",
+        identityArgs: "integer",
+        definition:
+          'CREATE OR REPLACE FUNCTION "f_after"(integer) RETURNS integer LANGUAGE sql AS $$ SELECT $1 $$',
+        tableDependent: true,
+      },
+      {
+        oid: 30,
+        prokind: "p",
+        name: "p_touch",
+        identityArgs: "",
+        definition:
+          'CREATE OR REPLACE PROCEDURE "p_touch"() LANGUAGE sql AS $$ SELECT 1 $$',
+        tableDependent: true,
+      },
+    ],
+    views: [
+      { name: "mv_users", relkind: "m", definition: " SELECT count(*) AS total FROM users" },
+      { name: "v_users", relkind: "v", definition: " SELECT id, name FROM users" },
+    ],
+    viewDeps: [["mv_users", "v_users"]],
+    triggers: [
+      {
+        name: "trg_users",
+        table: "users",
+        definition:
+          "CREATE TRIGGER trg_users BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION f_before()",
+      },
+    ],
+    constraints: [
+      { table: "events", name: "events_pkey", contype: "p", definition: 'PRIMARY KEY ("id")' },
+      {
+        table: "users",
+        name: "users_group_fkey",
+        contype: "f",
+        definition: 'FOREIGN KEY ("mood") REFERENCES "groups"("name")',
+      },
+      { table: "users", name: "users_pkey", contype: "p", definition: 'PRIMARY KEY ("id")' },
+    ],
+    indexes: [
+      {
+        table: "users",
+        name: "users_name_idx",
+        definition: 'CREATE INDEX users_name_idx ON "public".users USING btree (name)',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function pgExtractLiteral(sql, field) {
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`${escaped}\\s*=\\s*'((?:[^']|'')*)'`).exec(sql);
+  return match ? match[1].replace(/''/g, "'") : "";
+}
+
+function makeFakePostgres(config = {}) {
+  const tables = config.tables || {};
+  const views = config.views || [];
+  const enums = config.enums || [];
+  const sequences = config.sequences || [];
+  const functions = config.functions || [];
+  const triggers = config.triggers || [];
+  const constraints = config.constraints || [];
+  const indexes = config.indexes || [];
+  const viewDeps = config.viewDeps || [];
+  const schema = config.schema || "public";
+  const state = {
+    calls: [],
+    closeCount: 0,
+    closeArgs: [],
+    factoryCount: 0,
+  };
+  const pageCounts = new Map();
+
+  function findView(name) {
+    return views.find((view) => view.name === name);
+  }
+
+  function columnRows(table) {
+    const def = tables[table];
+    if (!def) return [];
+    return (def.columns || []).map((col, index) => ({
+      attnum: index + 1,
+      name: col.name,
+      data_type: col.type ?? col.dataType ?? "text",
+      type_schema: col.typeSchema ?? "pg_catalog",
+      type_name: col.typeName ?? col.type ?? col.dataType ?? "text",
+      type_kind: col.typeKind ?? "b",
+      elem_type_schema: col.elemTypeSchema ?? null,
+      elem_type_name: col.elemTypeName ?? null,
+      elem_type_kind: col.elemTypeKind ?? null,
+      not_null: col.notNull ?? false,
+      identity: col.identity ?? "",
+      generated: col.generated ?? "",
+      default_expr: col.defaultExpr ?? null,
+      collation_name: col.collationName ?? null,
+      comment: col.comment ?? null,
+    }));
+  }
+
+  function handle(sql) {
+    state.calls.push(sql);
+    if (typeof config.fail === "function") {
+      const err = config.fail(sql);
+      if (err) throw err;
+    }
+    if (
+      sql === "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY" ||
+      sql === "COMMIT"
+    ) {
+      return { columns: [], rows: [] };
+    }
+    if (sql === "SELECT current_schema()") {
+      return { columns: ["current_schema"], rows: [[schema]] };
+    }
+    if (sql.includes("FROM pg_attribute a")) {
+      const table = pgExtractLiteral(sql, "c.relname");
+      return { rows: columnRows(table) };
+    }
+    if (sql.includes("pg_enum e")) {
+      const rows = [];
+      for (const item of [...enums].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+        for (const label of item.labels || []) rows.push({ name: item.name, label });
+        if (!(item.labels || []).length) rows.push({ name: item.name, label: null });
+      }
+      return { rows };
+    }
+    if (sql.includes("pg_sequence s")) {
+      const rows = [...sequences]
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .map((seq) => ({
+          name: seq.name,
+          data_type: seq.dataType ?? "bigint",
+          increment_by: seq.incrementBy ?? 1,
+          min_value: seq.minValue ?? 1,
+          max_value: seq.maxValue ?? "9223372036854775807",
+          start_with: seq.startWith ?? 1,
+          cache_size: seq.cacheSize ?? 1,
+          cycle: seq.cycle ?? false,
+          depend_type: seq.dependType ?? null,
+          owner_table: seq.ownerTable ?? null,
+          owner_column: seq.ownerColumn ?? null,
+        }));
+      return { rows };
+    }
+    let match = /^SELECT last_value, is_called FROM "((?:[^"]|"")*)"$/.exec(sql);
+    if (match) {
+      const name = match[1].replace(/""/g, '"');
+      const seq = sequences.find((item) => item.name === name);
+      if (!seq) throw new Error(`unknown sequence: ${name}`);
+      return {
+        columns: ["last_value", "is_called"],
+        rows: [[seq.lastValue ?? "1", seq.isCalled ?? false]],
+      };
+    }
+    if (sql.includes("FROM pg_proc p")) {
+      const rows = [...functions]
+        .sort((a, b) => Number(a.oid) - Number(b.oid))
+        .map((fn) => ({
+          oid: fn.oid,
+          prokind: fn.prokind ?? "f",
+          name: fn.name,
+          identity_args: fn.identityArgs ?? "",
+          definition: fn.definition ?? "",
+          table_dependent: fn.tableDependent ?? false,
+        }));
+      return { rows };
+    }
+    if (sql.includes("FROM pg_rewrite r")) {
+      return {
+        rows: viewDeps.map(([viewName, dependsOn]) => ({
+          view_name: viewName,
+          depends_on: dependsOn,
+        })),
+      };
+    }
+    if (sql.includes("pg_get_viewdef")) {
+      const rows = [...views]
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .map((view) => ({
+          oid: view.oid ?? view.name,
+          name: view.name,
+          relkind: view.relkind ?? "v",
+          definition: view.definition ?? "",
+        }));
+      return { rows };
+    }
+    if (sql.includes("FROM pg_trigger t")) {
+      const rows = [...triggers]
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        .map((trigger) => ({
+          name: trigger.name,
+          table_name: trigger.table,
+          definition: trigger.definition ?? "",
+        }));
+      return { rows };
+    }
+    if (sql.includes("FROM pg_index i")) {
+      const rows = [...indexes]
+        .sort((a, b) =>
+          a.table === b.table
+            ? a.name < b.name
+              ? -1
+              : a.name > b.name
+                ? 1
+                : 0
+            : a.table < b.table
+              ? -1
+              : 1
+        )
+        .map((index) => ({
+          table_name: index.table,
+          index_name: index.name,
+          definition: index.definition ?? "",
+        }));
+      return { rows };
+    }
+    if (sql.includes("FROM pg_constraint con") && sql.includes("array_position(con.conkey")) {
+      const table = pgExtractLiteral(sql, "c.relname");
+      const def = tables[table];
+      return { rows: (def?.pk || []).map((name) => ({ name })) };
+    }
+    if (sql.includes("FROM pg_constraint con")) {
+      const rows = [...constraints]
+        .sort((a, b) =>
+          a.table === b.table
+            ? a.name < b.name
+              ? -1
+              : a.name > b.name
+                ? 1
+                : 0
+            : a.table < b.table
+              ? -1
+              : 1
+        )
+        .map((constraint) => ({
+          table_name: constraint.table,
+          name: constraint.name,
+          contype: constraint.contype,
+          definition: constraint.definition ?? "",
+        }));
+      return { rows };
+    }
+    if (sql.startsWith("SELECT c.relkind AS relkind")) {
+      const name = pgExtractLiteral(sql, "c.relname");
+      const def = tables[name];
+      if (def) {
+        return {
+          rows: [
+            {
+              relkind: def.relkind ?? "r",
+              relispartition: def.relispartition ?? false,
+              comment: def.comment ?? null,
+            },
+          ],
+        };
+      }
+      const view = findView(name);
+      if (view) {
+        return {
+          rows: [{ relkind: view.relkind ?? "v", relispartition: false, comment: null }],
+        };
+      }
+      return { rows: [] };
+    }
+    if (sql.startsWith("SELECT c.relname AS name") && sql.includes("c.relkind = 'r'")) {
+      const rows = Object.keys(tables)
+        .sort()
+        .filter((name) => {
+          const def = tables[name];
+          const relkind = def.relkind ?? "r";
+          return relkind === "r" && !def.relispartition && !def.extension;
+        })
+        .map((name) => ({ name, comment: tables[name].comment ?? null }));
+      return { rows };
+    }
+    if (sql.startsWith("SELECT quote_literal(")) {
+      match = /FROM "((?:[^"]|"")*)"/.exec(sql);
+      const table = match ? match[1].replace(/""/g, '"') : "";
+      const def = tables[table];
+      if (!def) throw new Error(`unknown table in select: ${table}`);
+      const pageIndex = pageCounts.get(table) || 0;
+      pageCounts.set(table, pageIndex + 1);
+      if (typeof config.select === "function") {
+        const custom = config.select(table, pageIndex, sql);
+        if (custom !== undefined) {
+          if (custom && typeof custom.then === "function") {
+            return custom.then((value) =>
+              Array.isArray(value) ? { columns: [], rows: value } : value
+            );
+          }
+          return { columns: [], rows: Array.isArray(custom) ? custom : [] };
+        }
+      }
+      const pages = def.pages || [];
+      return { columns: [], rows: pages[pageIndex] || [] };
+    }
+    throw new Error(`unexpected SQL in fake: ${sql}`);
+  }
+
+  const client = {
+    close(...args) {
+      state.closeCount += 1;
+      state.closeArgs.push(args);
+    },
+    unsafe(sql) {
+      return handle(sql);
+    },
+  };
+  const sqlFactory = (url, connection, timeoutSec) => {
+    state.factoryCount += 1;
+    state.url = url;
+    state.connection = connection;
+    state.timeoutSec = timeoutSec;
+    return client;
+  };
+  return { sqlFactory, state, client };
+}
+
+test("exports PostgreSQL schema, sequences, identity data and objects in order", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "pg-full.sql");
+  const fake = makeFakePostgres(pgFullConfig());
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const base = {
+    host: "h",
+    port: 5432,
+    username: "u",
+    password: "pw-secret",
+    database: "app",
+  };
+  const res = await driver.runExport({
+    requestId: "p1",
+    kind: "postgres",
+    ...base,
+    localPath,
+    tables: [],
+    includeSchema: true,
+    includeData: true,
+    timeoutSec: 30,
+  });
+
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.localPath, localPath);
+  assert.equal(res.tables, 2);
+  assert.equal(res.rows, 3);
+  assert.equal(res.statements, 37);
+  const text = await readFile(localPath, "utf8");
+  assert.equal(res.bytes, Buffer.byteLength(text));
+  assert.match(text, /^-- Remote Ops SQL export\n-- exportedAt: .+\n-- kind: postgres\n/);
+  assert.match(
+    text,
+    /SET statement_timeout = 0;\nSET lock_timeout = 0;\nSET standard_conforming_strings = on;\nSET check_function_bodies = false;\nBEGIN;\n/
+  );
+  assert.ok(text.indexOf("BEGIN;") < text.indexOf('DROP TABLE IF EXISTS "users" CASCADE;'));
+  assert.ok(
+    text.indexOf('DROP MATERIALIZED VIEW IF EXISTS "mv_users" CASCADE;') <
+      text.indexOf('DROP VIEW IF EXISTS "v_users" CASCADE;')
+  );
+  assert.ok(text.includes('DROP FUNCTION IF EXISTS "f_before"() CASCADE;'));
+  assert.ok(text.includes('DROP FUNCTION IF EXISTS "f_after"(integer) CASCADE;'));
+  assert.ok(text.includes('DROP PROCEDURE IF EXISTS "p_touch"() CASCADE;'));
+  assert.ok(
+    text.indexOf('CREATE TYPE "mood" AS ENUM (\'happy\', \'sad\');') <
+      text.indexOf('CREATE TABLE "users"')
+  );
+  assert.ok(
+    text.indexOf(
+      'CREATE SEQUENCE "users_id_seq" AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;'
+    ) < text.indexOf('CREATE TABLE "users"')
+  );
+  assert.match(
+    text,
+    /CREATE TABLE "users" \(\n  "id" integer DEFAULT nextval\('users_id_seq'::regclass\) NOT NULL,\n  "name" text/
+  );
+  assert.match(text, /CREATE TABLE "events" \(\n  "id" integer GENERATED ALWAYS AS IDENTITY/);
+  assert.match(text, /COMMENT ON TABLE "users" IS 'Users table';/);
+  assert.match(text, /COMMENT ON COLUMN "users"\."name" IS 'User''s name';/);
+  assert.match(
+    text,
+    /INSERT INTO "users" \("id", "name", "mood", "meta", "tags"\) VALUES \(/
+  );
+  assert.ok(text.includes("('1', 'alice', 'happy', '{\"a\": 1}', '{x,y}')"));
+  assert.ok(text.includes("('2', 'b''ob\\c', NULL, NULL, NULL)"));
+  assert.match(
+    text,
+    /INSERT INTO "events" \("id", "note"\) OVERRIDING SYSTEM VALUE VALUES \('1', 'hello'\);/
+  );
+  const pkPos = text.indexOf(
+    'ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");'
+  );
+  const indexPos = text.indexOf("CREATE INDEX users_name_idx ON users USING btree (name);");
+  const fkPos = text.indexOf(
+    'ALTER TABLE "users" ADD CONSTRAINT "users_group_fkey" FOREIGN KEY ("mood") REFERENCES "groups"("name");'
+  );
+  assert.ok(pkPos > 0);
+  assert.ok(indexPos > pkPos);
+  assert.ok(fkPos > indexPos);
+  assert.ok(text.includes('ALTER TABLE "events" ADD CONSTRAINT "events_pkey" PRIMARY KEY ("id");'));
+  assert.match(text, /ALTER SEQUENCE "users_id_seq" OWNED BY "users"\."id";/);
+  assert.match(text, /SELECT pg_catalog\.setval\('"users_id_seq"', 42, true\);/);
+  assert.match(text, /SELECT pg_catalog\.setval\('"events_id_seq"', 7, false\);/);
+  assert.ok(!text.includes('CREATE SEQUENCE "events_id_seq"'));
+  assert.ok(!text.includes('DROP SEQUENCE IF EXISTS "events_id_seq"'));
+  assert.ok(!text.includes('ALTER SEQUENCE "events_id_seq" OWNED BY'));
+  assert.ok(
+    text.indexOf('CREATE OR REPLACE FUNCTION "f_before"') < text.indexOf('CREATE TABLE "users"')
+  );
+  const afterPos = text.indexOf('CREATE OR REPLACE FUNCTION "f_after"');
+  assert.ok(afterPos > text.indexOf('CREATE TABLE "users"'));
+  assert.ok(afterPos < pkPos);
+  assert.ok(text.indexOf('CREATE OR REPLACE PROCEDURE "p_touch"') > afterPos);
+  const viewPos = text.indexOf('CREATE VIEW "v_users" AS SELECT id, name FROM users;');
+  const matviewPos = text.indexOf(
+    'CREATE MATERIALIZED VIEW "mv_users" AS SELECT count(*) AS total FROM users WITH NO DATA;'
+  );
+  assert.ok(viewPos > 0);
+  assert.ok(matviewPos > viewPos);
+  assert.ok(text.includes('DROP TRIGGER IF EXISTS "trg_users" ON "users";'));
+  assert.ok(
+    text.indexOf('DROP TRIGGER IF EXISTS "trg_users" ON "users";') > matviewPos
+  );
+  assert.ok(
+    text.includes(
+      "CREATE TRIGGER trg_users BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION f_before();"
+    )
+  );
+  assert.match(text, /COMMIT;\n$/);
+  assert.ok(!text.includes("DEFINER"));
+  assert.ok(!text.includes("pw-secret"));
+  assert.ok(!JSON.stringify(res).includes("pw-secret"));
+
+  const calls = fake.state.calls;
+  assert.ok(calls.includes("SELECT current_schema()"));
+  assert.ok(calls.includes("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"));
+  assert.ok(calls.includes("COMMIT"));
+  assert.ok(fake.state.url.startsWith("postgres://"));
+  assert.equal(fake.state.closeCount, 1);
+  assert.deepEqual(
+    (await readdir(dirname(localPath))).filter((name) => name.includes(".tmp-")),
+    []
+  );
+});
+
+test("PostgreSQL export handles subsets, schema-only, data-only, pagination and unsupported types", async (t) => {
+  const dir = await makeTempDir(t);
+
+  // Subset: only selected base table, its enum/sequence/constraints.
+  {
+    const localPath = join(dir, "pg-subset.sql");
+    const config = pgFullConfig();
+    config.enums.push({ name: "unused_mood", labels: ["x"] });
+    config.indexes = [
+      {
+        table: "users",
+        name: "users_name_idx",
+        definition: "CREATE INDEX users_name_idx ON public.users USING btree (name)",
+      },
+    ];
+    const fake = makeFakePostgres(config);
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-subset", localPath, tables: ["users"] })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 2);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(text.includes('DROP TABLE IF EXISTS "users" CASCADE;'));
+    assert.ok(text.includes('DROP SEQUENCE IF EXISTS "users_id_seq" CASCADE;'));
+    assert.ok(!text.includes("DROP TYPE IF EXISTS"));
+    assert.ok(!text.includes('"events"'));
+    assert.ok(!text.includes('"part"'));
+    assert.ok(text.includes('CREATE TYPE "mood" AS ENUM (\'happy\', \'sad\');'));
+    assert.ok(!text.includes("unused_mood"));
+    assert.ok(text.includes('CREATE SEQUENCE "users_id_seq"'));
+    assert.ok(text.includes('CREATE TABLE "users"'));
+    assert.ok(text.includes('INSERT INTO "users"'));
+    assert.ok(text.includes('ADD CONSTRAINT "users_pkey"'));
+    assert.ok(text.includes('ADD CONSTRAINT "users_group_fkey"'));
+    assert.ok(text.includes("CREATE INDEX users_name_idx ON users USING btree (name);"));
+    assert.ok(text.includes('ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";'));
+    assert.ok(text.includes('SELECT pg_catalog.setval(\'"users_id_seq"\', 42, true);'));
+    assert.ok(!text.includes("f_before"));
+    assert.ok(!text.includes("f_after"));
+    assert.ok(!text.includes("p_touch"));
+    assert.ok(!text.includes("v_users"));
+    assert.ok(!text.includes("mv_users"));
+    assert.ok(!text.includes("trg_users"));
+    assert.ok(!text.includes("DROP VIEW"));
+    assert.ok(!text.includes("DROP FUNCTION"));
+    assert.ok(!text.includes("DROP PROCEDURE"));
+    assert.ok(
+      !fake.state.calls.some(
+        (sql) =>
+          sql.includes("FROM pg_proc") ||
+          sql.includes("pg_get_viewdef") ||
+          sql.includes("FROM pg_rewrite") ||
+          sql.includes("FROM pg_trigger")
+      )
+    );
+    assert.equal(fake.state.closeCount, 1);
+  }
+
+  // Subset enum array usage and enum label escaping.
+  {
+    const localPath = join(dir, "pg-enum-array.sql");
+    const fake = makeFakePostgres({
+      schema: "public",
+      enums: [
+        { name: "mood", labels: ["happy", "sad"] },
+        { name: "odd", labels: ["a'b", "c\\d"] },
+        { name: "unused", labels: ["x"] },
+      ],
+      tables: {
+        posts: {
+          columns: [
+            { name: "id", type: "integer", notNull: true },
+            {
+              name: "moods",
+              type: "mood[]",
+              typeSchema: "public",
+              typeName: "_mood",
+              typeKind: "b",
+              elemTypeSchema: "public",
+              elemTypeName: "mood",
+              elemTypeKind: "e",
+            },
+            {
+              name: "odd_choice",
+              type: "odd",
+              typeSchema: "public",
+              typeName: "odd",
+              typeKind: "e",
+            },
+            { name: "label", type: "text", collationName: "C" },
+            {
+              name: "upper_label",
+              type: "text",
+              generated: "s",
+              defaultExpr: "upper(label)",
+            },
+          ],
+          pk: ["id"],
+          pages: [[["'1'", "'{happy}'", "'a''b'", "'hi'"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-enum", localPath, tables: ["posts"] })
+    );
+    assert.equal(res.ok, true, res.error);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(text.includes('CREATE TYPE "mood" AS ENUM (\'happy\', \'sad\');'));
+    assert.ok(text.includes('CREATE TYPE "odd" AS ENUM (\'a\'\'b\', \'c\\d\');'));
+    assert.ok(!text.includes("unused"));
+    assert.ok(
+      text.includes(
+        '"label" text COLLATE "C",\n  "upper_label" text GENERATED ALWAYS AS (upper(label)) STORED\n'
+      )
+    );
+    assert.ok(
+      text.includes(
+        'INSERT INTO "posts" ("id", "moods", "odd_choice", "label") VALUES (\'1\', \'{happy}\', \'a\'\'b\', \'hi\');'
+      )
+    );
+    assert.ok(!text.includes('INSERT INTO "posts" ("id", "moods", "odd_choice", "label", "upper_label")'));
+  }
+
+  // Subset with an identity column: owned identity sequence is dropped/state-restored, not created.
+  {
+    const localPath = join(dir, "pg-subset-identity.sql");
+    const fake = makeFakePostgres(pgFullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-subset-events", localPath, tables: ["events"] })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 1);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(text.includes('DROP TABLE IF EXISTS "events" CASCADE;'));
+    assert.ok(text.includes('DROP SEQUENCE IF EXISTS "events_id_seq" CASCADE;'));
+    assert.ok(!text.includes('CREATE SEQUENCE "events_id_seq"'));
+    assert.ok(text.includes('CREATE TABLE "events"'));
+    assert.ok(
+      text.includes(
+        'INSERT INTO "events" ("id", "note") OVERRIDING SYSTEM VALUE VALUES (\'1\', \'hello\');'
+      )
+    );
+    assert.ok(text.includes('SELECT pg_catalog.setval(\'"events_id_seq"\', 7, false);'));
+    assert.ok(!text.includes("OWNED BY"));
+    assert.ok(!text.includes("users_id_seq"));
+    assert.ok(!text.includes('"users"'));
+    assert.ok(!text.includes('CREATE TYPE "mood"'));
+  }
+
+  // includeSchema=false: data only, still header/footer.
+  {
+    const localPath = join(dir, "pg-data-only.sql");
+    const fake = makeFakePostgres(pgFullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({
+        requestId: "p-data",
+        localPath,
+        tables: ["users"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 2);
+    assert.equal(res.statements, 7);
+    const text = await readFile(localPath, "utf8");
+    assert.match(text, /^-- Remote Ops SQL export\n/);
+    assert.match(text, /SET statement_timeout = 0;\n/);
+    assert.match(text, /BEGIN;\n/);
+    assert.ok(text.includes('INSERT INTO "users" ("id", "name", "mood", "meta", "tags") VALUES'));
+    assert.match(text, /COMMIT;\n$/);
+    assert.ok(!text.includes("DROP TABLE"));
+    assert.ok(!text.includes("CREATE TABLE"));
+    assert.ok(!text.includes("CREATE TYPE"));
+    assert.ok(!text.includes("CREATE SEQUENCE"));
+    assert.ok(!text.includes("DROP SEQUENCE"));
+    assert.ok(!text.includes("ALTER TABLE"));
+    assert.ok(!text.includes("CREATE INDEX"));
+    assert.ok(!text.includes("CREATE VIEW"));
+    assert.ok(!text.includes("DROP TRIGGER"));
+    assert.ok(!text.includes("COMMENT ON"));
+    assert.ok(!text.includes("OWNED BY"));
+    assert.ok(!text.includes("setval"));
+    assert.ok(
+      !fake.state.calls.some(
+        (sql) =>
+          sql.includes("pg_enum e") ||
+          sql.includes("pg_sequence s") ||
+          sql.includes("FROM pg_proc") ||
+          sql.includes("pg_get_constraintdef") ||
+          sql.includes("pg_get_indexdef") ||
+          sql.includes("pg_get_viewdef") ||
+          sql.includes("FROM pg_rewrite") ||
+          sql.includes("FROM pg_trigger")
+      )
+    );
+  }
+
+  // includeData=false: structure only, still sequence state and objects.
+  {
+    const localPath = join(dir, "pg-schema-only.sql");
+    const fake = makeFakePostgres(pgFullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-schema", localPath, includeData: false })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.tables, 2);
+    assert.equal(res.rows, 0);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(!text.includes("INSERT INTO"));
+    assert.ok(!fake.state.calls.some((sql) => sql.startsWith("SELECT quote_literal(")));
+    assert.ok(text.includes('CREATE TABLE "users"'));
+    assert.ok(text.includes('ALTER TABLE "users" ADD CONSTRAINT "users_pkey"'));
+    assert.ok(text.includes("CREATE INDEX users_name_idx ON users USING btree (name);"));
+    assert.ok(text.includes('SELECT pg_catalog.setval(\'"users_id_seq"\', 42, true);'));
+    assert.ok(text.includes('CREATE VIEW "v_users"'));
+    assert.ok(text.includes('DROP TRIGGER IF EXISTS "trg_users" ON "users";'));
+  }
+
+  // Keyset pagination with a single primary key.
+  {
+    const localPath = join(dir, "pg-keyset.sql");
+    const firstPage = Array.from({ length: 500 }, (_, i) => [
+      `'${i + 1}'`,
+      `'name-${i + 1}'`,
+    ]);
+    const fake = makeFakePostgres({
+      tables: {
+        big: {
+          columns: [
+            { name: "id", type: "integer", notNull: true },
+            { name: "name", type: "text" },
+          ],
+          pk: ["id"],
+          pages: [firstPage, [["'501'", "'last'"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({
+        requestId: "p-keyset",
+        localPath,
+        tables: ["big"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.rows, 501);
+    assert.equal(res.statements, 10);
+    const selects = fake.state.calls.filter((sql) => sql.startsWith("SELECT quote_literal("));
+    assert.equal(selects.length, 2);
+    assert.match(selects[0], /FROM "big" ORDER BY "id" LIMIT 500$/);
+    assert.match(
+      selects[1],
+      /FROM "big" WHERE \("id"\) > \('500'\) ORDER BY "id" LIMIT 500$/
+    );
+    const text = await readFile(localPath, "utf8");
+    assert.equal((text.match(/^INSERT INTO "big"/gm) || []).length, 4);
+  }
+
+  // Keyset pagination with a composite primary key.
+  {
+    const localPath = join(dir, "pg-composite.sql");
+    const firstPage = Array.from({ length: 500 }, (_, i) => [
+      `'${i + 1}'`,
+      `'b${i + 1}'`,
+      `'v${i + 1}'`,
+    ]);
+    const fake = makeFakePostgres({
+      tables: {
+        comp: {
+          columns: [
+            { name: "a", type: "integer", notNull: true },
+            { name: "b", type: "text", notNull: true },
+            { name: "v", type: "text" },
+          ],
+          pk: ["a", "b"],
+          pages: [firstPage, [["'501'", "'b501'", "'last'"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({
+        requestId: "p-composite",
+        localPath,
+        tables: ["comp"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.rows, 501);
+    const selects = fake.state.calls.filter((sql) => sql.startsWith("SELECT quote_literal("));
+    assert.equal(selects.length, 2);
+    assert.match(
+      selects[1],
+      /FROM "comp" WHERE \("a", "b"\) > \('500', 'b500'\) ORDER BY "a", "b" LIMIT 500$/
+    );
+  }
+
+  // Offset pagination for a table without a primary key.
+  {
+    const localPath = join(dir, "pg-offset.sql");
+    const firstPage = Array.from({ length: 500 }, (_, i) => [
+      `'${i + 1}'`,
+      `'n${i + 1}'`,
+    ]);
+    const fake = makeFakePostgres({
+      tables: {
+        nopk: {
+          columns: [
+            { name: "a", type: "integer" },
+            { name: "b", type: "text" },
+          ],
+          pk: [],
+          pages: [firstPage, [["'501'", "'last'"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({
+        requestId: "p-offset",
+        localPath,
+        tables: ["nopk"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.rows, 501);
+    assert.equal(res.statements, 10);
+    const selects = fake.state.calls.filter((sql) => sql.startsWith("SELECT quote_literal("));
+    assert.equal(selects.length, 2);
+    assert.match(selects[0], /FROM "nopk" LIMIT 500 OFFSET 0$/);
+    assert.match(selects[1], /FROM "nopk" LIMIT 500 OFFSET 500$/);
+  }
+
+  // Unsupported user-defined column types fail schema export but allow data-only.
+  {
+    const domainConfig = {
+      schema: "public",
+      tables: {
+        users: {
+          columns: [
+            { name: "id", type: "integer", notNull: true },
+            {
+              name: "col",
+              type: "public.my_domain",
+              typeSchema: "public",
+              typeName: "my_domain",
+              typeKind: "d",
+            },
+          ],
+          pk: ["id"],
+          pages: [[["'1'", "'ok'"]]],
+        },
+      },
+    };
+    const localPath = join(dir, "pg-domain.sql");
+    const fake = makeFakePostgres(domainConfig);
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-domain", localPath, tables: ["users"] })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /不支持的用户定义类型：users\.col/);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+    assert.ok(fake.state.closeCount >= 1);
+
+    const dataPath = join(dir, "pg-domain-data.sql");
+    const fake2 = makeFakePostgres(domainConfig);
+    const driver2 = createDbDriver({ sqlFactory: fake2.sqlFactory });
+    const res2 = await driver2.runExport(
+      pgExportInput({
+        requestId: "p-domain-data",
+        localPath: dataPath,
+        tables: ["users"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res2.ok, true, res2.error);
+    assert.equal(res2.rows, 1);
+    const text2 = await readFile(dataPath, "utf8");
+    assert.ok(text2.includes(`INSERT INTO "users" ("id", "col") VALUES ('1', 'ok');`));
+  }
+
+  // Partitioned tables, missing tables and views are handled as specified.
+  {
+    const config = pgFullConfig();
+    config.tables = {
+      ...config.tables,
+      part: {
+        relkind: "p",
+        columns: [{ name: "id", type: "integer", notNull: true }],
+        pk: [],
+        pages: [],
+      },
+      part_child: {
+        relkind: "r",
+        relispartition: true,
+        columns: [{ name: "id", type: "integer", notNull: true }],
+        pk: [],
+        pages: [],
+      },
+    };
+    for (const [requestId, table, pattern] of [
+      ["p-part", "part", /不支持导出分区表：part/],
+      ["p-part-child", "part_child", /不支持导出分区表：part_child/],
+      ["p-ghost", "ghost", /表不存在：ghost/],
+      ["p-view", "v_users", /不是基础表：v_users/],
+    ]) {
+      const localPath = join(dir, `${requestId}.sql`);
+      const fake = makeFakePostgres(config);
+      const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+      const res = await driver.runExport(
+        pgExportInput({ requestId, localPath, tables: [table] })
+      );
+      assert.equal(res.ok, false, `${table} should fail`);
+      assert.match(res.error, pattern);
+      await assert.rejects(stat(localPath));
+      assert.deepEqual(
+        (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+        []
+      );
+      assert.ok(fake.state.closeCount >= 1);
+    }
+
+    // Whole-db export skips partitioned tables instead of failing.
+    const localPath = join(dir, "pg-skip-partitions.sql");
+    const fake = makeFakePostgres(config);
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      pgExportInput({ requestId: "p-skip", localPath, includeData: false })
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.tables, 2);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(!text.includes('"part"'));
+    assert.ok(!text.includes('"part_child"'));
+    assert.ok(text.includes('CREATE TABLE "users"'));
+  }
+});

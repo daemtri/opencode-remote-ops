@@ -15,6 +15,9 @@ import {
   mysqlExportHeaderStatements,
   mysqlSelectExpression,
   mysqlStringLiteral,
+  postgresExportFooterStatements,
+  postgresExportHeaderStatements,
+  postgresSelectExpression,
   quoteIdentifier,
   stripMysqlDefiner,
   wrapMysqlDelimiter,
@@ -377,6 +380,47 @@ function terminateSqlStatement(sql) {
   return `${body};`;
 }
 
+function postgresSqlLiteral(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function toPgBool(value) {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0 || value === null || value === undefined) return false;
+  const text = String(value).trim().toLowerCase();
+  return text === "t" || text === "true" || text === "1" || text === "yes" || text === "on";
+}
+
+function compareText(a, b) {
+  const left = String(a ?? "");
+  const right = String(b ?? "");
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function stripPostgresSchemaPrefix(definition, schema) {
+  const text = String(definition ?? "");
+  const schemaText = String(schema ?? "");
+  if (!schemaText) return text;
+  const quoted = `${quoteIdentifier("postgres", schemaText)}.`;
+  const plain = `${schemaText}.`;
+  const stripPrefix = (value) => {
+    if (value.startsWith(quoted)) return value.slice(quoted.length);
+    if (value.startsWith(plain)) return value.slice(plain.length);
+    return value;
+  };
+  let out = stripPrefix(text);
+  const match = /\bON\s+/i.exec(out);
+  if (match) {
+    const start = match.index + match[0].length;
+    const rest = out.slice(start);
+    const stripped = stripPrefix(rest);
+    if (stripped !== rest) out = out.slice(0, start) + stripped;
+  }
+  return out;
+}
+
 function sortViewsByDependency(viewNames, edges) {
   const names = Array.from(
     new Set((Array.isArray(viewNames) ? viewNames : []).filter((name) => typeof name === "string" && name.length > 0))
@@ -644,9 +688,6 @@ function createDbDriver(options = {}) {
     if (checked.error) return emptyExportResult({ localPath: checked.localPath, error: checked.error });
     const { requestId, kind, localPath, tables, includeSchema, includeData, timeoutSec, password, url, connection } =
       checked;
-    if (kind !== "mysql") {
-      return emptyExportResult({ localPath, error: "暂不支持导出该数据库类型" });
-    }
     if (active.has(requestId)) return emptyExportResult({ localPath, error: "requestId 正在执行中" });
 
     const stats = { bytes: 0, tables: 0, rows: 0, statements: 0 };
@@ -869,7 +910,7 @@ function createDbDriver(options = {}) {
       });
     }
 
-    async function execSql(sql) {
+    async function execSql(sql, normalize = normalizeExportResult) {
       throwIfAborted();
       if (!client) throw new Error("数据库驱动客户端无效");
       const query = client.unsafe(sql);
@@ -877,7 +918,7 @@ function createDbDriver(options = {}) {
       try {
         const result = await query;
         throwIfAborted();
-        return normalizeExportResult(result);
+        return normalize(result);
       } finally {
         if (currentQuery === query) currentQuery = null;
       }
@@ -1072,6 +1113,803 @@ function createDbDriver(options = {}) {
       }
     }
 
+    async function exportPostgres() {
+      await execSql("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+
+      const schemaRes = await execSql("SELECT current_schema()", normalizeResult);
+      const schemaName = String(schemaRes.rows[0]?.[0] ?? "").trim();
+      if (!schemaName) throw new Error("无法获取当前 schema");
+      const schemaLiteral = postgresSqlLiteral(schemaName);
+      const wholeDb = tables.length === 0;
+      const selectedTables = [];
+      const selectedSet = new Set();
+      const tableComments = new Map();
+
+      if (wholeDb) {
+        const res = await execSql(
+          `SELECT c.relname AS name, obj_description(c.oid, 'pg_class') AS comment
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relkind = 'r'
+  AND NOT c.relispartition
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY c.relname`,
+          normalizeResult
+        );
+        const nameIdx = columnIndex(res.columns, ["name"], 0);
+        const commentIdx = columnIndex(res.columns, ["comment"], 1);
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          if (!name) continue;
+          selectedTables.push(name);
+          selectedSet.add(name);
+          const comment = row[commentIdx];
+          if (comment !== null && comment !== undefined) {
+            tableComments.set(name, String(comment));
+          }
+        }
+      } else {
+        for (const name of tables) {
+          const res = await execSql(
+            `SELECT c.relkind AS relkind, c.relispartition AS relispartition, obj_description(c.oid, 'pg_class') AS comment
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relname = ${postgresSqlLiteral(name)}
+LIMIT 1`,
+            normalizeResult
+          );
+          if (res.rows.length === 0) throw new Error(`表不存在：${name}`);
+          const relkindIdx = columnIndex(res.columns, ["relkind"], 0);
+          const isPartIdx = columnIndex(res.columns, ["relispartition"], 1);
+          const commentIdx = columnIndex(res.columns, ["comment"], 2);
+          const relkind = String(res.rows[0][relkindIdx] ?? "");
+          const relispartition = toPgBool(res.rows[0][isPartIdx]);
+          if (relkind === "p" || relispartition) {
+            throw new Error(`不支持导出分区表：${name}`);
+          }
+          if (relkind !== "r") throw new Error(`不是基础表：${name}`);
+          selectedTables.push(name);
+          selectedSet.add(name);
+          const comment = res.rows[0][commentIdx];
+          if (comment !== null && comment !== undefined) {
+            tableComments.set(name, String(comment));
+          }
+        }
+      }
+
+      const tableColumns = new Map();
+      for (const table of selectedTables) {
+        const res = await execSql(
+          `SELECT a.attnum AS attnum,
+       a.attname AS name,
+       format_type(a.atttypid, a.atttypmod) AS data_type,
+       tn.nspname AS type_schema,
+       t.typname AS type_name,
+       t.typtype AS type_kind,
+       en.nspname AS elem_type_schema,
+       et.typname AS elem_type_name,
+       et.typtype AS elem_type_kind,
+       a.attnotnull AS not_null,
+       a.attidentity AS identity,
+       a.attgenerated AS generated,
+       pg_get_expr(ad.adbin, ad.adrelid) AS default_expr,
+       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE NULL END AS collation_name,
+       col_description(c.oid, a.attnum) AS comment
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_type t ON t.oid = a.atttypid
+JOIN pg_namespace tn ON tn.oid = t.typnamespace
+LEFT JOIN pg_type et ON et.oid = t.typelem AND t.typcategory = 'A'
+LEFT JOIN pg_namespace en ON en.oid = et.typnamespace
+LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+LEFT JOIN pg_collation co ON co.oid = a.attcollation
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relname = ${postgresSqlLiteral(table)}
+  AND a.attnum > 0
+  AND NOT a.attisdropped
+ORDER BY a.attnum`,
+          normalizeResult
+        );
+        const nameIdx = columnIndex(res.columns, ["name", "attname"], 1);
+        const dataTypeIdx = columnIndex(res.columns, ["data_type"], 2);
+        const typeSchemaIdx = columnIndex(res.columns, ["type_schema"], 3);
+        const typeNameIdx = columnIndex(res.columns, ["type_name"], 4);
+        const typeKindIdx = columnIndex(res.columns, ["type_kind"], 5);
+        const elemSchemaIdx = columnIndex(res.columns, ["elem_type_schema"], 6);
+        const elemNameIdx = columnIndex(res.columns, ["elem_type_name"], 7);
+        const elemKindIdx = columnIndex(res.columns, ["elem_type_kind"], 8);
+        const notNullIdx = columnIndex(res.columns, ["not_null"], 9);
+        const identityIdx = columnIndex(res.columns, ["identity"], 10);
+        const generatedIdx = columnIndex(res.columns, ["generated"], 11);
+        const defaultExprIdx = columnIndex(res.columns, ["default_expr"], 12);
+        const collationIdx = columnIndex(res.columns, ["collation_name"], 13);
+        const commentIdx = columnIndex(res.columns, ["comment"], 14);
+        const columns = [];
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          if (!name) continue;
+          const textOrEmpty = (value) =>
+            value === null || value === undefined ? "" : String(value);
+          const nullableText = (value) =>
+            value === null || value === undefined ? null : String(value);
+          columns.push({
+            name,
+            dataType: String(row[dataTypeIdx] ?? ""),
+            typeSchema: textOrEmpty(row[typeSchemaIdx]),
+            typeName: textOrEmpty(row[typeNameIdx]),
+            typeKind: textOrEmpty(row[typeKindIdx]),
+            elemTypeSchema: textOrEmpty(row[elemSchemaIdx]),
+            elemTypeName: textOrEmpty(row[elemNameIdx]),
+            elemTypeKind: textOrEmpty(row[elemKindIdx]),
+            notNull: toPgBool(row[notNullIdx]),
+            identity: textOrEmpty(row[identityIdx]),
+            generated: textOrEmpty(row[generatedIdx]),
+            defaultExpr: nullableText(row[defaultExprIdx]),
+            collationName: textOrEmpty(row[collationIdx]),
+            comment: nullableText(row[commentIdx]),
+          });
+        }
+        tableColumns.set(table, columns);
+      }
+
+      const enumMap = new Map();
+      if (includeSchema) {
+        const res = await execSql(
+          `SELECT t.typname AS name, e.enumlabel AS label
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+JOIN pg_enum e ON e.enumtypid = t.oid
+WHERE n.nspname = ${schemaLiteral}
+  AND t.typtype = 'e'
+ORDER BY t.typname, e.enumsortorder`,
+          normalizeResult
+        );
+        const nameIdx = columnIndex(res.columns, ["name"], 0);
+        const labelIdx = columnIndex(res.columns, ["label"], 1);
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          if (!name) continue;
+          if (!enumMap.has(name)) enumMap.set(name, []);
+          const label = row[labelIdx];
+          if (label !== null && label !== undefined) enumMap.get(name).push(String(label));
+        }
+      }
+
+      const usedEnumNames = new Set();
+      for (const cols of tableColumns.values()) {
+        for (const col of cols) {
+          if (col.typeSchema === schemaName && col.typeKind === "e") {
+            usedEnumNames.add(col.typeName);
+          }
+          if (col.elemTypeSchema === schemaName && col.elemTypeKind === "e") {
+            usedEnumNames.add(col.elemTypeName);
+          }
+        }
+      }
+      const exportedEnumNames = new Set();
+      if (wholeDb) {
+        for (const name of enumMap.keys()) exportedEnumNames.add(name);
+      } else {
+        for (const name of usedEnumNames) {
+          if (enumMap.has(name)) exportedEnumNames.add(name);
+        }
+      }
+      const emittedEnums = Array.from(enumMap.entries())
+        .filter(([name]) => exportedEnumNames.has(name))
+        .map(([name, labels]) => ({ name, labels }));
+
+      if (includeSchema) {
+        for (const table of selectedTables) {
+          for (const col of tableColumns.get(table) || []) {
+            if (col.typeSchema === "pg_catalog") continue;
+            const isEnum =
+              col.typeSchema === schemaName &&
+              col.typeKind === "e" &&
+              exportedEnumNames.has(col.typeName);
+            const isEnumArray =
+              col.elemTypeSchema === schemaName &&
+              col.elemTypeKind === "e" &&
+              exportedEnumNames.has(col.elemTypeName);
+            if (isEnum || isEnumArray) continue;
+            throw new Error(`不支持的用户定义类型：${table}.${col.name}`);
+          }
+        }
+      }
+
+      const tablePk = new Map();
+      if (includeData) {
+        for (const table of selectedTables) {
+          const res = await execSql(
+            `SELECT a.attname AS name
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey)
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relname = ${postgresSqlLiteral(table)}
+  AND con.contype = 'p'
+ORDER BY array_position(con.conkey, a.attnum)`,
+            normalizeResult
+          );
+          const nameIdx = columnIndex(res.columns, ["name"], 0);
+          tablePk.set(
+            table,
+            res.rows.map((row) => String(row[nameIdx] ?? "")).filter((name) => name.length > 0)
+          );
+        }
+      }
+
+      const createSequences = [];
+      const stateSequences = [];
+      if (includeSchema) {
+        const res = await execSql(
+          `SELECT c.relname AS name,
+       format_type(s.seqtypid, NULL) AS data_type,
+       s.seqincrement AS increment_by,
+       s.seqmin AS min_value,
+       s.seqmax AS max_value,
+       s.seqstart AS start_with,
+       s.seqcache AS cache_size,
+       s.seqcycle AS cycle,
+       d.deptype AS depend_type,
+       owner.relname AS owner_table,
+       a.attname AS owner_column
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_sequence s ON s.seqrelid = c.oid
+LEFT JOIN pg_depend d ON d.objid = c.oid
+  AND d.classid = 'pg_class'::regclass
+  AND d.refclassid = 'pg_class'::regclass
+  AND d.deptype IN ('a', 'i')
+LEFT JOIN pg_class owner ON owner.oid = d.refobjid
+LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relkind = 'S'
+ORDER BY c.relname`,
+          normalizeResult
+        );
+        const seqIdx = {
+          name: columnIndex(res.columns, ["name"], 0),
+          dataType: columnIndex(res.columns, ["data_type"], 1),
+          incrementBy: columnIndex(res.columns, ["increment_by"], 2),
+          minValue: columnIndex(res.columns, ["min_value"], 3),
+          maxValue: columnIndex(res.columns, ["max_value"], 4),
+          startWith: columnIndex(res.columns, ["start_with"], 5),
+          cacheSize: columnIndex(res.columns, ["cache_size"], 6),
+          cycle: columnIndex(res.columns, ["cycle"], 7),
+          dependType: columnIndex(res.columns, ["depend_type"], 8),
+          ownerTable: columnIndex(res.columns, ["owner_table"], 9),
+          ownerColumn: columnIndex(res.columns, ["owner_column"], 10),
+        };
+        const allSequences = [];
+        for (const row of res.rows) {
+          const name = String(row[seqIdx.name] ?? "");
+          if (!name) continue;
+          allSequences.push({
+            name,
+            dataType: String(row[seqIdx.dataType] ?? "bigint"),
+            incrementBy: String(row[seqIdx.incrementBy] ?? "1"),
+            minValue: String(row[seqIdx.minValue] ?? "1"),
+            maxValue: String(row[seqIdx.maxValue] ?? ""),
+            startWith: String(row[seqIdx.startWith] ?? "1"),
+            cacheSize: String(row[seqIdx.cacheSize] ?? "1"),
+            cycle: toPgBool(row[seqIdx.cycle]),
+            dependType:
+              row[seqIdx.dependType] === null || row[seqIdx.dependType] === undefined
+                ? ""
+                : String(row[seqIdx.dependType]),
+            ownerTable:
+              row[seqIdx.ownerTable] === null || row[seqIdx.ownerTable] === undefined
+                ? ""
+                : String(row[seqIdx.ownerTable]),
+            ownerColumn:
+              row[seqIdx.ownerColumn] === null || row[seqIdx.ownerColumn] === undefined
+                ? ""
+                : String(row[seqIdx.ownerColumn]),
+            lastValue: "1",
+            isCalled: false,
+          });
+        }
+        for (const seq of allSequences) {
+          if (!wholeDb) {
+            const owned =
+              (seq.dependType === "a" || seq.dependType === "i") &&
+              seq.ownerTable &&
+              selectedSet.has(seq.ownerTable);
+            if (!owned) continue;
+          }
+          stateSequences.push(seq);
+          if (seq.dependType !== "i") createSequences.push(seq);
+        }
+        for (const seq of stateSequences) {
+          const stateRes = await execSql(
+            `SELECT last_value, is_called FROM ${quoteIdentifier("postgres", seq.name)}`,
+            normalizeResult
+          );
+          if (stateRes.rows.length > 0) {
+            const lastValueIdx = columnIndex(stateRes.columns, ["last_value"], 0);
+            const isCalledIdx = columnIndex(stateRes.columns, ["is_called"], 1);
+            const lastValue = stateRes.rows[0][lastValueIdx];
+            seq.lastValue =
+              lastValue === null || lastValue === undefined ? "1" : String(lastValue);
+            seq.isCalled = toPgBool(stateRes.rows[0][isCalledIdx]);
+          }
+        }
+      }
+
+      const functions = [];
+      if (wholeDb && includeSchema) {
+        const res = await execSql(
+          `SELECT p.oid AS oid,
+       p.prokind AS prokind,
+       p.proname AS name,
+       pg_get_function_identity_arguments(p.oid) AS identity_args,
+       pg_get_functiondef(p.oid) AS definition,
+       EXISTS (
+         SELECT 1 FROM pg_depend d
+         JOIN pg_class c ON c.oid = d.refobjid
+         JOIN pg_namespace cn ON cn.oid = c.relnamespace
+         WHERE d.objid = p.oid
+           AND d.deptype IN ('n', 'a')
+           AND cn.nspname = ${schemaLiteral}
+           AND c.relkind IN ('r', 'v', 'm', 'p')
+       ) AS table_dependent
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND p.prokind IN ('f', 'p')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+ORDER BY p.oid`,
+          normalizeResult
+        );
+        const oidIdx = columnIndex(res.columns, ["oid"], 0);
+        const prokindIdx = columnIndex(res.columns, ["prokind"], 1);
+        const nameIdx = columnIndex(res.columns, ["name"], 2);
+        const argsIdx = columnIndex(res.columns, ["identity_args"], 3);
+        const defIdx = columnIndex(res.columns, ["definition"], 4);
+        const depIdx = columnIndex(res.columns, ["table_dependent"], 5);
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          if (!name) continue;
+          functions.push({
+            oid: String(row[oidIdx] ?? ""),
+            prokind: String(row[prokindIdx] ?? "f"),
+            name,
+            identityArgs: String(row[argsIdx] ?? ""),
+            definition: String(row[defIdx] ?? ""),
+            tableDependent: toPgBool(row[depIdx]),
+          });
+        }
+        functions.sort((a, b) => {
+          const na = Number(a.oid);
+          const nb = Number(b.oid);
+          if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+          return compareText(a.oid, b.oid);
+        });
+      }
+
+      const views = [];
+      let orderedViews = [];
+      if (wholeDb && includeSchema) {
+        const res = await execSql(
+          `SELECT c.oid AS oid,
+       c.relname AS name,
+       c.relkind AS relkind,
+       pg_get_viewdef(c.oid, true) AS definition
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND c.relkind IN ('v', 'm')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY c.relname`,
+          normalizeResult
+        );
+        const oidIdx = columnIndex(res.columns, ["oid"], 0);
+        const nameIdx = columnIndex(res.columns, ["name"], 1);
+        const relkindIdx = columnIndex(res.columns, ["relkind"], 2);
+        const defIdx = columnIndex(res.columns, ["definition"], 3);
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          if (!name) continue;
+          views.push({
+            oid: String(row[oidIdx] ?? ""),
+            name,
+            relkind: String(row[relkindIdx] ?? "v"),
+            definition: String(row[defIdx] ?? ""),
+          });
+        }
+        views.sort((a, b) => compareText(a.name, b.name));
+        let viewEdges = [];
+        if (views.length > 0) {
+          try {
+            const depRes = await execSql(
+              `SELECT DISTINCT rv.relname AS view_name, dc.relname AS depends_on
+FROM pg_rewrite r
+JOIN pg_class rv ON rv.oid = r.ev_class
+JOIN pg_namespace rn ON rn.oid = rv.relnamespace
+JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass
+JOIN pg_class dc ON dc.oid = d.refobjid AND d.refclassid = 'pg_class'::regclass
+JOIN pg_namespace dn ON dn.oid = dc.relnamespace
+WHERE rn.nspname = ${schemaLiteral}
+  AND dn.nspname = ${schemaLiteral}
+  AND rv.relkind IN ('v', 'm')
+  AND dc.relkind IN ('v', 'm')
+  AND rv.oid <> dc.oid
+ORDER BY rv.relname, dc.relname`,
+              normalizeResult
+            );
+            const viewIdx = columnIndex(depRes.columns, ["view_name"], 0);
+            const depIdx = columnIndex(depRes.columns, ["depends_on"], 1);
+            viewEdges = depRes.rows.map((row) => [
+              String(row[viewIdx] ?? ""),
+              String(row[depIdx] ?? ""),
+            ]);
+          } catch (e) {
+            if (abortError) throw e;
+            viewEdges = [];
+          }
+        }
+        const orderedNames = sortViewsByDependency(
+          views.map((view) => view.name),
+          viewEdges
+        );
+        const viewByName = new Map(views.map((view) => [view.name, view]));
+        orderedViews = orderedNames.map((name) => viewByName.get(name)).filter(Boolean);
+      }
+
+      const triggers = [];
+      if (wholeDb && includeSchema) {
+        const res = await execSql(
+          `SELECT t.tgname AS name,
+       c.relname AS table_name,
+       pg_get_triggerdef(t.oid) AS definition
+FROM pg_trigger t
+JOIN pg_class c ON c.oid = t.tgrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND NOT t.tgisinternal
+ORDER BY t.tgname`,
+          normalizeResult
+        );
+        const nameIdx = columnIndex(res.columns, ["name"], 0);
+        const tableIdx = columnIndex(res.columns, ["table_name"], 1);
+        const defIdx = columnIndex(res.columns, ["definition"], 2);
+        for (const row of res.rows) {
+          const name = String(row[nameIdx] ?? "");
+          const table = String(row[tableIdx] ?? "");
+          if (!name || !table) continue;
+          triggers.push({
+            name,
+            table,
+            definition: String(row[defIdx] ?? ""),
+          });
+        }
+        triggers.sort((a, b) => compareText(a.name, b.name));
+      }
+
+      const constraints = [];
+      const indexes = [];
+      if (includeSchema) {
+        const constraintRes = await execSql(
+          `SELECT c.relname AS table_name,
+       con.conname AS name,
+       con.contype AS contype,
+       pg_get_constraintdef(con.oid, true) AS definition
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ${schemaLiteral}
+  AND con.contype IN ('p', 'u', 'c', 'f')
+  AND con.conislocal
+  AND con.conparentid = 0
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = con.oid AND d.deptype = 'e')
+ORDER BY c.relname, con.conname`,
+          normalizeResult
+        );
+        const cTableIdx = columnIndex(constraintRes.columns, ["table_name"], 0);
+        const cNameIdx = columnIndex(constraintRes.columns, ["name"], 1);
+        const cTypeIdx = columnIndex(constraintRes.columns, ["contype"], 2);
+        const cDefIdx = columnIndex(constraintRes.columns, ["definition"], 3);
+        for (const row of constraintRes.rows) {
+          const table = String(row[cTableIdx] ?? "");
+          const name = String(row[cNameIdx] ?? "");
+          if (!table || !name || !selectedSet.has(table)) continue;
+          constraints.push({
+            table,
+            name,
+            contype: String(row[cTypeIdx] ?? ""),
+            definition: String(row[cDefIdx] ?? ""),
+          });
+        }
+        constraints.sort(
+          (a, b) => compareText(a.table, b.table) || compareText(a.name, b.name)
+        );
+        const indexRes = await execSql(
+          `SELECT c.relname AS table_name,
+       ic.relname AS index_name,
+       pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class ic ON ic.oid = i.indexrelid
+WHERE n.nspname = ${schemaLiteral}
+  AND NOT i.indisprimary
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = i.indexrelid AND d.deptype = 'e')
+ORDER BY c.relname, ic.relname`,
+          normalizeResult
+        );
+        const iTableIdx = columnIndex(indexRes.columns, ["table_name"], 0);
+        const iNameIdx = columnIndex(indexRes.columns, ["index_name"], 1);
+        const iDefIdx = columnIndex(indexRes.columns, ["definition"], 2);
+        for (const row of indexRes.rows) {
+          const table = String(row[iTableIdx] ?? "");
+          const name = String(row[iNameIdx] ?? "");
+          if (!table || !name || !selectedSet.has(table)) continue;
+          indexes.push({
+            table,
+            name,
+            definition: stripPostgresSchemaPrefix(row[iDefIdx], schemaName),
+          });
+        }
+        indexes.sort((a, b) => compareText(a.table, b.table) || compareText(a.name, b.name));
+      }
+
+      await writeText(exportFileHeaderComment("postgres", new Date().toISOString()) + "\n");
+      for (const statement of postgresExportHeaderStatements()) {
+        await writeText(`${statement}\n`);
+        stats.statements += 1;
+      }
+
+      if (includeSchema) {
+        if (wholeDb) {
+          for (const view of [...orderedViews].reverse()) {
+            const keyword =
+              view.relkind === "m"
+                ? "DROP MATERIALIZED VIEW IF EXISTS"
+                : "DROP VIEW IF EXISTS";
+            await writeText(
+              `${keyword} ${quoteIdentifier("postgres", view.name)} CASCADE;\n`
+            );
+            stats.statements += 1;
+          }
+          for (const fn of functions) {
+            const keyword = fn.prokind === "p" ? "PROCEDURE" : "FUNCTION";
+            await writeText(
+              `DROP ${keyword} IF EXISTS ${quoteIdentifier("postgres", fn.name)}(${fn.identityArgs}) CASCADE;\n`
+            );
+            stats.statements += 1;
+          }
+        }
+        for (const table of selectedTables) {
+          await writeText(
+            `DROP TABLE IF EXISTS ${quoteIdentifier("postgres", table)} CASCADE;\n`
+          );
+          stats.statements += 1;
+        }
+        const dropSequences = wholeDb ? createSequences : stateSequences;
+        for (const seq of dropSequences) {
+          await writeText(
+            `DROP SEQUENCE IF EXISTS ${quoteIdentifier("postgres", seq.name)} CASCADE;\n`
+          );
+          stats.statements += 1;
+        }
+        if (wholeDb) {
+          for (const enumType of emittedEnums) {
+            await writeText(
+              `DROP TYPE IF EXISTS ${quoteIdentifier("postgres", enumType.name)} CASCADE;\n`
+            );
+            stats.statements += 1;
+          }
+        }
+
+        for (const enumType of emittedEnums) {
+          const labels = enumType.labels.map((label) => postgresSqlLiteral(label)).join(", ");
+          await writeText(
+            `CREATE TYPE ${quoteIdentifier("postgres", enumType.name)} AS ENUM (${labels});\n`
+          );
+          stats.statements += 1;
+        }
+
+        for (const seq of createSequences) {
+          const cycle = seq.cycle ? " CYCLE" : "";
+          await writeText(
+            `CREATE SEQUENCE ${quoteIdentifier("postgres", seq.name)} AS ${seq.dataType} INCREMENT BY ${seq.incrementBy} MINVALUE ${seq.minValue} MAXVALUE ${seq.maxValue} START WITH ${seq.startWith} CACHE ${seq.cacheSize}${cycle};\n`
+          );
+          stats.statements += 1;
+        }
+
+        for (const fn of functions.filter((item) => !item.tableDependent)) {
+          await writeText(`${terminateSqlStatement(fn.definition)}\n`);
+          stats.statements += 1;
+        }
+
+        for (const table of selectedTables) {
+          throwIfAborted();
+          stats.tables += 1;
+          const cols = tableColumns.get(table) || [];
+          const lines = cols.map((col) => {
+            let line = `${quoteIdentifier("postgres", col.name)} ${col.dataType}`;
+            if (col.collationName) {
+              line += ` COLLATE ${quoteIdentifier("postgres", col.collationName)}`;
+            }
+            if (col.identity === "a") {
+              line += " GENERATED ALWAYS AS IDENTITY";
+            } else if (col.identity === "d") {
+              line += " GENERATED BY DEFAULT AS IDENTITY";
+            } else if (col.generated === "s") {
+              line += ` GENERATED ALWAYS AS (${col.defaultExpr ?? ""}) STORED`;
+            } else if (col.defaultExpr !== null) {
+              line += ` DEFAULT ${col.defaultExpr}`;
+            }
+            if (col.notNull) line += " NOT NULL";
+            return `  ${line}`;
+          });
+          await writeText(
+            `CREATE TABLE ${quoteIdentifier("postgres", table)} (\n${lines.join(",\n")}\n);\n`
+          );
+          stats.statements += 1;
+          const comment = tableComments.get(table);
+          if (comment !== undefined) {
+            await writeText(
+              `COMMENT ON TABLE ${quoteIdentifier("postgres", table)} IS ${postgresSqlLiteral(comment)};\n`
+            );
+            stats.statements += 1;
+          }
+          for (const col of cols) {
+            if (col.comment === null) continue;
+            await writeText(
+              `COMMENT ON COLUMN ${quoteIdentifier("postgres", table)}.${quoteIdentifier("postgres", col.name)} IS ${postgresSqlLiteral(col.comment)};\n`
+            );
+            stats.statements += 1;
+          }
+        }
+      }
+
+      if (includeData) {
+        for (const table of selectedTables) {
+          throwIfAborted();
+          if (!includeSchema) stats.tables += 1;
+          const allCols = tableColumns.get(table) || [];
+          const cols = allCols.filter((col) => col.generated === "");
+          if (cols.length === 0) continue;
+          const selectList = cols
+            .map((col) => postgresSelectExpression(col.name))
+            .join(", ");
+          const pkNames = tablePk.get(table) || [];
+          const pkIndexes = pkNames.map((name) => cols.findIndex((col) => col.name === name));
+          const useKeyset = pkNames.length > 0 && pkIndexes.every((idx) => idx >= 0);
+          const quotedTable = quoteIdentifier("postgres", table);
+          const pkIdents = pkNames
+            .map((name) => quoteIdentifier("postgres", name))
+            .join(", ");
+          const overridingSystemValue = allCols.some((col) => col.identity === "a");
+          const insertColumns = cols.map((col) => col.name);
+          let offset = 0;
+          let lastPkLiterals = null;
+          for (;;) {
+            throwIfAborted();
+            const sql = useKeyset
+              ? lastPkLiterals === null
+                ? `SELECT ${selectList} FROM ${quotedTable} ORDER BY ${pkIdents} LIMIT ${EXPORT_PAGE_ROWS}`
+                : `SELECT ${selectList} FROM ${quotedTable} WHERE (${pkIdents}) > (${lastPkLiterals.join(", ")}) ORDER BY ${pkIdents} LIMIT ${EXPORT_PAGE_ROWS}`
+              : `SELECT ${selectList} FROM ${quotedTable} LIMIT ${EXPORT_PAGE_ROWS} OFFSET ${offset}`;
+            const page = await execSql(sql);
+            const rows = Array.isArray(page.rows) ? page.rows : [];
+            if (rows.length === 0) break;
+            const values = rows.map((row) =>
+              cols.map((col, index) => {
+                const raw = row && index < row.length ? row[index] : null;
+                return raw === null || raw === undefined ? "NULL" : String(raw);
+              })
+            );
+            const insertStatements = buildInsertStatements(
+              "postgres",
+              table,
+              insertColumns,
+              values,
+              { overridingSystemValue }
+            );
+            for (const statement of insertStatements) {
+              await writeText(`${statement}\n`);
+              stats.statements += 1;
+            }
+            stats.rows += rows.length;
+            if (rows.length < EXPORT_PAGE_ROWS) break;
+            if (useKeyset) {
+              const lastRow = rows[rows.length - 1];
+              lastPkLiterals = pkNames.map((name, index) => {
+                const colIdx = pkIndexes[index];
+                const raw = lastRow && colIdx < lastRow.length ? lastRow[colIdx] : null;
+                return raw === null || raw === undefined ? "NULL" : String(raw);
+              });
+            } else {
+              offset += rows.length;
+            }
+          }
+        }
+      }
+
+      if (wholeDb && includeSchema) {
+        for (const fn of functions.filter((item) => item.tableDependent)) {
+          await writeText(`${terminateSqlStatement(fn.definition)}\n`);
+          stats.statements += 1;
+        }
+      }
+
+      if (includeSchema) {
+        for (const constraint of constraints.filter((item) =>
+          ["p", "u", "c"].includes(item.contype)
+        )) {
+          await writeText(
+            `ALTER TABLE ${quoteIdentifier("postgres", constraint.table)} ADD CONSTRAINT ${quoteIdentifier("postgres", constraint.name)} ${terminateSqlStatement(constraint.definition)}\n`
+          );
+          stats.statements += 1;
+        }
+        for (const index of indexes) {
+          await writeText(
+            `${String(index.definition).trim().replace(/[\s;]+$/u, "")};\n`
+          );
+          stats.statements += 1;
+        }
+        for (const constraint of constraints.filter((item) => item.contype === "f")) {
+          await writeText(
+            `ALTER TABLE ${quoteIdentifier("postgres", constraint.table)} ADD CONSTRAINT ${quoteIdentifier("postgres", constraint.name)} ${terminateSqlStatement(constraint.definition)}\n`
+          );
+          stats.statements += 1;
+        }
+
+        for (const seq of createSequences) {
+          if (seq.dependType !== "a" || !seq.ownerTable || !seq.ownerColumn) continue;
+          await writeText(
+            `ALTER SEQUENCE ${quoteIdentifier("postgres", seq.name)} OWNED BY ${quoteIdentifier("postgres", seq.ownerTable)}.${quoteIdentifier("postgres", seq.ownerColumn)};\n`
+          );
+          stats.statements += 1;
+        }
+        for (const seq of stateSequences) {
+          const seqLiteral = postgresSqlLiteral(quoteIdentifier("postgres", seq.name));
+          await writeText(
+            `SELECT pg_catalog.setval(${seqLiteral}, ${seq.lastValue}, ${seq.isCalled ? "true" : "false"});\n`
+          );
+          stats.statements += 1;
+        }
+
+        if (wholeDb) {
+          for (const view of orderedViews) {
+            const body = String(view.definition ?? "").trim().replace(/[\s;]+$/u, "");
+            const quotedView = quoteIdentifier("postgres", view.name);
+            if (view.relkind === "m") {
+              await writeText(
+                `CREATE MATERIALIZED VIEW ${quotedView} AS ${body} WITH NO DATA;\n`
+              );
+            } else {
+              await writeText(`CREATE VIEW ${quotedView} AS ${body};\n`);
+            }
+            stats.statements += 1;
+          }
+
+          for (const trigger of triggers) {
+            await writeText(
+              `DROP TRIGGER IF EXISTS ${quoteIdentifier("postgres", trigger.name)} ON ${quoteIdentifier("postgres", trigger.table)};\n`
+            );
+            stats.statements += 1;
+            await writeText(`${terminateSqlStatement(trigger.definition)}\n`);
+            stats.statements += 1;
+          }
+        }
+      }
+
+      await execSql("COMMIT");
+      closeClientQuietly();
+      for (const statement of postgresExportFooterStatements()) {
+        await writeText(`${statement}\n`);
+        stats.statements += 1;
+      }
+    }
+
     async function executeExport() {
       try {
         throwIfAborted();
@@ -1107,6 +1945,9 @@ function createDbDriver(options = {}) {
           abort(true);
         }, timeoutMs);
 
+        if (kind === "postgres") {
+          await exportPostgres();
+        } else {
         await execSql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
         await execSql("START TRANSACTION READ ONLY");
 
@@ -1170,6 +2011,7 @@ function createDbDriver(options = {}) {
         for (const statement of mysqlExportFooterStatements()) {
           await writeText(`${statement}\n`);
           stats.statements += 1;
+        }
         }
         throwIfAborted();
         await endStream();
