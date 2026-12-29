@@ -1,13 +1,46 @@
 // Streaming SQL statement splitter and statement classifier for `.sql` files.
 // Pure logic shared by the import scanner, executor and GUI preflight.
 
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+
 export const MAX_SQL_FILE_BYTES = 1024 * 1024 * 1024;
 export const MAX_SQL_STATEMENT_CHARS = 64 * 1024 * 1024;
+
+const READ_CHUNK_BYTES = 64 * 1024;
 
 const STATEMENT_TOO_LARGE_MESSAGE = "SQL 语句超过单条大小上限（64M 字符）";
 const UNSUPPORTED_META_MESSAGE = "不支持 psql 元命令";
 const UNSUPPORTED_COPY_MESSAGE =
   "不支持 PostgreSQL COPY ... FROM stdin 数据块，请使用 INSERT 格式导出（如 pg_dump --inserts）";
+
+const READ_FAILED_MESSAGE = "读取 SQL 文件失败：文件不存在或不是常规文件";
+const FILE_TOO_LARGE_MESSAGE = "SQL 文件超过大小上限（1 GiB）";
+const INVALID_ENCODING_MESSAGE = "SQL 文件必须是合法的 UTF-8 文本且不能包含 NUL 字符";
+const EMPTY_FILE_MESSAGE = "SQL 文件不包含可执行语句";
+const BAD_INPUT_MESSAGE = "SQL 文件参数无效";
+const INTERNAL_MESSAGE = "扫描 SQL 文件失败";
+
+const SCAN_FIXED_MESSAGES = new Map([
+  ["READ_FAILED", READ_FAILED_MESSAGE],
+  ["FILE_TOO_LARGE", FILE_TOO_LARGE_MESSAGE],
+  ["INVALID_ENCODING", INVALID_ENCODING_MESSAGE],
+  ["EMPTY_FILE", EMPTY_FILE_MESSAGE],
+  ["BAD_INPUT", BAD_INPUT_MESSAGE],
+  ["INTERNAL", INTERNAL_MESSAGE],
+]);
+
+const EMPTY_COUNTS = () => ({
+  create: 0,
+  alter: 0,
+  drop: 0,
+  truncate: 0,
+  delete: 0,
+  update: 0,
+  insert: 0,
+  select: 0,
+  other: 0,
+});
 
 export class SqlFileError extends Error {
   constructor(code, message, line = 0) {
@@ -927,4 +960,130 @@ export function createStatementSplitter(kind, options = {}) {
   }
 
   return { push, end };
+}
+
+function normalizeMaxBytes(options) {
+  const maxBytes = options && typeof options === "object" ? options.maxBytes : undefined;
+  if (typeof maxBytes === "number" && Number.isFinite(maxBytes) && maxBytes >= 0) {
+    return maxBytes;
+  }
+  return MAX_SQL_FILE_BYTES;
+}
+
+// Streams the raw file as 64 KiB chunks, validating regular file, size cap,
+// strict UTF-8 and NUL bytes. Yields { text, bytes } so scanners can count
+// raw file bytes (including a stripped BOM) without re-statting the file.
+async function* readSqlFileChunks(filePath, options = {}) {
+  if (typeof filePath !== "string" || filePath.length === 0) {
+    throw new SqlFileError("READ_FAILED", READ_FAILED_MESSAGE);
+  }
+
+  const maxBytes = normalizeMaxBytes(options);
+
+  let info;
+  try {
+    info = await stat(filePath);
+  } catch {
+    throw new SqlFileError("READ_FAILED", READ_FAILED_MESSAGE);
+  }
+  if (!info.isFile()) {
+    throw new SqlFileError("READ_FAILED", READ_FAILED_MESSAGE);
+  }
+  if (info.size > maxBytes) {
+    throw new SqlFileError("FILE_TOO_LARGE", FILE_TOO_LARGE_MESSAGE);
+  }
+
+  const stream = createReadStream(filePath, { highWaterMark: READ_CHUNK_BYTES });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let totalBytes = 0;
+  let firstChunk = true;
+
+  const decode = (data, streaming) => {
+    try {
+      return decoder.decode(data, streaming ? { stream: true } : undefined);
+    } catch {
+      throw new SqlFileError("INVALID_ENCODING", INVALID_ENCODING_MESSAGE);
+    }
+  };
+
+  try {
+    for await (const rawChunk of stream) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        throw new SqlFileError("FILE_TOO_LARGE", FILE_TOO_LARGE_MESSAGE);
+      }
+      let text = decode(chunk, true);
+      if (firstChunk) {
+        firstChunk = false;
+        if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+      }
+      if (text.includes("\u0000")) {
+        throw new SqlFileError("INVALID_ENCODING", INVALID_ENCODING_MESSAGE);
+      }
+      yield { text, bytes: chunk.byteLength };
+    }
+
+    const tail = decode(undefined, false);
+    if (tail.includes("\u0000")) {
+      throw new SqlFileError("INVALID_ENCODING", INVALID_ENCODING_MESSAGE);
+    }
+    if (tail.length > 0) yield { text: tail, bytes: 0 };
+  } catch (err) {
+    if (err instanceof SqlFileError) throw err;
+    throw new SqlFileError("READ_FAILED", READ_FAILED_MESSAGE);
+  } finally {
+    if (!stream.destroyed) stream.destroy();
+  }
+}
+
+export async function* iterateSqlFileText(filePath, options = {}) {
+  for await (const chunk of readSqlFileChunks(filePath, options)) {
+    if (chunk.text.length > 0) yield chunk.text;
+  }
+}
+
+export async function scanSqlFile(filePath, kind, options = {}) {
+  if (typeof filePath !== "string" || filePath.length === 0 || (kind !== "mysql" && kind !== "postgres")) {
+    return { ok: false, code: "BAD_INPUT", error: BAD_INPUT_MESSAGE };
+  }
+
+  const opts = options && typeof options === "object" ? options : {};
+  const counts = EMPTY_COUNTS();
+  let bytes = 0;
+  let statements = 0;
+
+  try {
+    const splitter = createStatementSplitter(kind, { maxStatementChars: opts.maxStatementChars });
+    const collect = (list) => {
+      for (const statement of list) {
+        statements += 1;
+        const category = classifySqlStatement(statement.text);
+        if (Object.prototype.hasOwnProperty.call(counts, category)) {
+          counts[category] += 1;
+        } else {
+          counts.other += 1;
+        }
+      }
+    };
+
+    for await (const chunk of readSqlFileChunks(filePath, { maxBytes: opts.maxBytes })) {
+      bytes += chunk.bytes;
+      collect(splitter.push(chunk.text));
+    }
+    collect(splitter.end());
+
+    if (statements === 0) {
+      return { ok: false, code: "EMPTY_FILE", error: EMPTY_FILE_MESSAGE };
+    }
+
+    const destructive = counts.drop + counts.truncate + counts.delete + counts.alter > 0;
+    return { ok: true, bytes, statements, counts, destructive };
+  } catch (err) {
+    if (err instanceof SqlFileError) {
+      const error = SCAN_FIXED_MESSAGES.get(err.code) || err.message || INTERNAL_MESSAGE;
+      return { ok: false, code: err.code, error };
+    }
+    return { ok: false, code: "INTERNAL", error: INTERNAL_MESSAGE };
+  }
 }
