@@ -22,7 +22,12 @@ import {
   stripMysqlDefiner,
   wrapMysqlDelimiter,
 } from "./sql-dump.js";
-import { MAX_SQL_FILE_BYTES } from "./sql-file.js";
+import {
+  MAX_SQL_FILE_BYTES,
+  SqlFileError,
+  createStatementSplitter,
+  iterateSqlFileText,
+} from "./sql-file.js";
 
 function detectBuiltin(env = globalThis) {
   const bun = env && env.Bun;
@@ -337,6 +342,56 @@ function emptyExportResult(overrides) {
   };
 }
 
+const IMPORT_EMPTY_FILE_MESSAGE = "SQL 文件不包含可执行语句";
+const IMPORT_SCAN_FAILED_MESSAGE = "扫描 SQL 文件失败";
+const IMPORT_FILE_ERROR_MESSAGES = new Map([
+  ["READ_FAILED", "读取 SQL 文件失败：文件不存在或不是常规文件"],
+  ["FILE_TOO_LARGE", "SQL 文件超过大小上限（1 GiB）"],
+  ["INVALID_ENCODING", "SQL 文件必须是合法的 UTF-8 文本且不能包含 NUL 字符"],
+]);
+const IMPORT_SPLITTER_ERROR_CODES = new Set([
+  "UNSUPPORTED_COPY",
+  "UNSUPPORTED_META",
+  "STATEMENT_TOO_LARGE",
+]);
+
+function emptyImportResult(overrides) {
+  return {
+    ok: false,
+    localPath: "",
+    bytes: 0,
+    statements: 0,
+    executed: 0,
+    failedStatement: 0,
+    failedLine: 0,
+    affectedRows: 0,
+    error: "",
+    cancelled: false,
+    timedOut: false,
+    ...(overrides || {}),
+  };
+}
+
+function importFileErrorMessage(error) {
+  if (!(error instanceof SqlFileError)) return null;
+  const fixed = IMPORT_FILE_ERROR_MESSAGES.get(error.code);
+  let base;
+  if (fixed !== undefined) base = fixed;
+  else if (IMPORT_SPLITTER_ERROR_CODES.has(error.code)) base = error.message || IMPORT_SCAN_FAILED_MESSAGE;
+  else if (error.code === "EMPTY_FILE") base = IMPORT_EMPTY_FILE_MESSAGE;
+  else base = IMPORT_SCAN_FAILED_MESSAGE;
+  const line = Number(error.line);
+  return Number.isFinite(line) && line > 0 ? `${base}（第 ${line} 行）` : base;
+}
+
+function resultAffectedRows(result) {
+  if (!result || typeof result !== "object") return 0;
+  if (result.affectedRows !== undefined) return toAffectedRows(result.affectedRows);
+  if (result.rowCount !== undefined) return toAffectedRows(result.rowCount);
+  if (result.count !== undefined) return toAffectedRows(result.count);
+  return 0;
+}
+
 function columnIndex(columns, candidates, fallback) {
   if (Array.isArray(columns)) {
     for (const candidate of candidates) {
@@ -519,6 +574,37 @@ function validateExportInput(input) {
     url,
     connection,
   };
+}
+
+function validateImportInput(input) {
+  const req = input && typeof input === "object" ? input : {};
+  const localPath = typeof req.localPath === "string" ? req.localPath : String(req.localPath ?? "");
+  const requestId = String(req.requestId ?? "").trim();
+  if (!requestId) return { error: "参数无效：requestId 不能为空", localPath };
+  if (!localPath.trim()) return { error: "参数无效：localPath 不能为空", localPath };
+  const timeoutSec = Number(req.timeoutSec);
+  if (!Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 3600) {
+    return { error: "参数无效：timeoutSec 必须是 1..3600 的整数", localPath };
+  }
+  if (req.kind !== "mysql" && req.kind !== "postgres") {
+    return { error: "参数无效：不支持的数据库类型", localPath };
+  }
+  let url;
+  try {
+    url = buildSqlUrl(req);
+  } catch (e) {
+    return { error: "参数无效：" + errorMessage(e), localPath };
+  }
+  const password = String(req.password ?? "");
+  const connection = {
+    kind: req.kind,
+    host: String(req.host ?? "").trim(),
+    port: Number(req.port),
+    username: String(req.username ?? "").trim(),
+    password,
+    database: String(req.database ?? "").trim(),
+  };
+  return { requestId, kind: req.kind, localPath, timeoutSec, password, url, connection };
 }
 
 function createDbDriver(options = {}) {
@@ -2051,6 +2137,217 @@ ORDER BY c.relname, ic.relname`,
     return done;
   }
 
+  async function runImport(input) {
+    const checked = validateImportInput(input);
+    if (checked.error) {
+      return emptyImportResult({ localPath: checked.localPath, error: checked.error });
+    }
+    const { requestId, kind, localPath, timeoutSec, password, url, connection } = checked;
+    if (active.has(requestId)) {
+      return emptyImportResult({ localPath, error: "requestId 正在执行中" });
+    }
+
+    const stats = {
+      bytes: 0,
+      statements: 0,
+      executed: 0,
+      failedStatement: 0,
+      failedLine: 0,
+      affectedRows: 0,
+    };
+    let client = null;
+    let clientClosed = false;
+    let currentQuery = null;
+    let timer = null;
+    let finished = false;
+    let abortError = null;
+    let cancelled = false;
+    let timedOut = false;
+    let resolveDone = null;
+    const done = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+
+    function closeClientQuietly(force) {
+      if (!client || typeof client.close !== "function" || clientClosed) return;
+      clientClosed = true;
+      try {
+        const result = force ? client.close({ timeout: 0 }) : client.close();
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      } catch {
+        if (force) {
+          try {
+            const result = client.close();
+            if (result && typeof result.catch === "function") result.catch(() => {});
+          } catch {
+            // Best-effort cleanup; the import outcome is already known.
+          }
+        }
+      }
+    }
+
+    function cleanupActiveAndTimer() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (active.get(requestId) === entry) active.delete(requestId);
+    }
+
+    function finish(result) {
+      if (finished) return;
+      finished = true;
+      cleanupActiveAndTimer();
+      resolveDone(result);
+    }
+
+    function resultWithStats(overrides) {
+      return emptyImportResult({
+        localPath,
+        bytes: stats.bytes,
+        statements: stats.statements,
+        executed: stats.executed,
+        failedStatement: stats.failedStatement,
+        failedLine: stats.failedLine,
+        affectedRows: stats.affectedRows,
+        ...overrides,
+      });
+    }
+
+    function throwIfAborted() {
+      if (abortError) throw abortError;
+    }
+
+    function abort(asTimedOut) {
+      if (finished || abortError) return false;
+      if (asTimedOut) timedOut = true;
+      else cancelled = true;
+      abortError = new Error(cancelled ? "导入已取消" : "导入超时");
+      const query = currentQuery;
+      currentQuery = null;
+      if (query && typeof query.cancel === "function") {
+        try {
+          query.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      closeClientQuietly(true);
+      finish(resultWithStats({ ok: false, error: "", cancelled, timedOut }));
+      return true;
+    }
+
+    async function executeStatement(statement) {
+      throwIfAborted();
+      if (!client) {
+        const created = sqlFactory(url, connection, timeoutSec);
+        if (!created || typeof created.unsafe !== "function") {
+          throw new Error("数据库驱动客户端无效");
+        }
+        client = created;
+        throwIfAborted();
+      }
+      stats.statements += 1;
+      const index = stats.statements;
+      let result;
+      let query = null;
+      try {
+        query = client.unsafe(statement.text);
+        currentQuery = query;
+        result = await query;
+      } catch (e) {
+        if (currentQuery === query) currentQuery = null;
+        if (abortError) throw abortError;
+        stats.failedStatement = index;
+        stats.failedLine = statement.line;
+        throw e;
+      }
+      if (currentQuery === query) currentQuery = null;
+      throwIfAborted();
+      stats.executed += 1;
+      stats.affectedRows += resultAffectedRows(result);
+    }
+
+    async function executeImport() {
+      let initialFileSize = null;
+      try {
+        const info = await stat(localPath);
+        if (info && info.isFile()) initialFileSize = info.size;
+      } catch {
+        // iterateSqlFileText reports the fixed READ_FAILED error.
+      }
+      try {
+        throwIfAborted();
+        const splitter = createStatementSplitter(kind);
+        for await (const chunk of iterateSqlFileText(localPath)) {
+          throwIfAborted();
+          stats.bytes += Buffer.byteLength(chunk, "utf8");
+          const statements = splitter.push(chunk);
+          for (const statement of statements) {
+            await executeStatement(statement);
+          }
+          throwIfAborted();
+        }
+        throwIfAborted();
+        const tail = splitter.end();
+        for (const statement of tail) {
+          await executeStatement(statement);
+        }
+        throwIfAborted();
+        if (stats.statements === 0) {
+          finish(resultWithStats({ ok: false, error: IMPORT_EMPTY_FILE_MESSAGE }));
+          return;
+        }
+        // iterateSqlFileText strips a leading BOM, so restore the raw file size
+        // once the whole file has been validated and read.
+        if (initialFileSize !== null && initialFileSize > stats.bytes) {
+          stats.bytes = initialFileSize;
+        }
+        closeClientQuietly();
+        finish(resultWithStats({ ok: true, error: "", cancelled: false, timedOut: false }));
+      } catch (e) {
+        if (abortError || finished) return;
+        closeClientQuietly(true);
+        if (abortError || finished) return;
+        const fileError = importFileErrorMessage(e);
+        const error =
+          fileError !== null ? fileError : redactError(errorMessage(e), password).slice(0, 1000);
+        finish(resultWithStats({ ok: false, error, cancelled: false, timedOut: false }));
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (active.get(requestId) === entry) active.delete(requestId);
+        closeClientQuietly();
+      }
+    }
+
+    const entry = {
+      requestId,
+      cancel() {
+        if (finished || abortError) return false;
+        return abort(false);
+      },
+    };
+    active.set(requestId, entry);
+
+    const timeoutMs =
+      options.timeoutMs !== undefined && Number.isFinite(Number(options.timeoutMs))
+        ? Math.max(1, Number(options.timeoutMs))
+        : timeoutSec * 1000;
+    timer = setTimeout(() => {
+      abort(true);
+    }, timeoutMs);
+
+    executeImport().catch((e) => {
+      if (finished || abortError) return;
+      const error = redactError(errorMessage(e), password).slice(0, 1000);
+      finish(resultWithStats({ ok: false, error, cancelled: false, timedOut: false }));
+    });
+    return done;
+  }
+
   function cancelQuery(requestId) {
     const entry = active.get(String(requestId));
     if (!entry) return false;
@@ -2065,7 +2362,7 @@ ORDER BY c.relname, ic.relname`,
     return count;
   }
 
-  return { status, runQuery, runExport, cancelQuery, cancelAll };
+  return { status, runQuery, runExport, runImport, cancelQuery, cancelAll };
 }
 
 export {
