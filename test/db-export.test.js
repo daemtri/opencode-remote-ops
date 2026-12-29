@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, readdir, stat, rm } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createDbDriver } from "../src/lib/db-driver.js";
+import { mysqlStringLiteral } from "../src/lib/sql-dump.js";
 
 function deferred() {
   let resolve;
@@ -463,6 +464,49 @@ test("MySQL export encodes binary, JSON and generated columns", async (t) => {
   assert.ok(text.includes("INSERT INTO `t` (`id`, `b`, `j`) VALUES (1, X'00ff', "));
   assert.ok(!text.includes("`g`"));
   assert.match(text, /VALUES \(1, X'00ff', '\{\\"a\\":\\"x\\'y\\"\}'\);/);
+});
+
+test("MySQL export preserves large JSON object cells without truncation", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "large-json.sql");
+  const bigValue = {
+    items: Array.from({ length: 120 }, (_, i) => `row-${i}-${"x".repeat(12)}`),
+  };
+  const jsonText = JSON.stringify(bigValue);
+  assert.ok(jsonText.length > 2000, `expected JSON > 2000 chars, got ${jsonText.length}`);
+
+  const fake = makeFakeMysql({
+    tables: {
+      docs: {
+        columns: [
+          { name: "id", type: "int", extra: "" },
+          { name: "j", type: "json", extra: "" },
+        ],
+        pk: ["id"],
+        create: "CREATE TABLE `docs` (`id` int NOT NULL, `j` json, PRIMARY KEY (`id`)) ENGINE=InnoDB",
+        pages: [[["1", bigValue]]],
+      },
+    },
+  });
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const res = await driver.runExport(
+    exportInput({
+      requestId: "large-json",
+      password: "pw",
+      localPath,
+      tables: ["docs"],
+      includeSchema: false,
+    })
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.rows, 1);
+  const text = await readFile(localPath, "utf8");
+  assert.ok(!text.includes("…"), "export must not contain truncation ellipsis");
+  assert.ok(
+    text.includes(`INSERT INTO \`docs\` (\`id\`, \`j\`) VALUES (1, ${mysqlStringLiteral(jsonText)});`),
+    "full JSON cell must be present in the generated INSERT"
+  );
+  assert.ok(text.includes("row-119-xxxxxxxxxxxx"));
 });
 
 test("MySQL export paginates with keyset when primary key exists and offset otherwise", async (t) => {

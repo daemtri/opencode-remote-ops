@@ -88,6 +88,38 @@ function normalizeCell(value) {
   return String(value);
 }
 
+// Export rows must round-trip losslessly, so unlike query result cells they
+// are never truncated (large JSON/object values serialize in full).
+function normalizeExportCell(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+  }
+  if (value instanceof Uint8Array) {
+    let hex = "0x";
+    for (let i = 0; i < value.length; i++) {
+      hex += value[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+  if (value instanceof ArrayBuffer) {
+    return normalizeExportCell(new Uint8Array(value));
+  }
+  if (typeof value === "object") {
+    try {
+      const text = JSON.stringify(value);
+      if (typeof text === "string") return text;
+    } catch {
+      // fall through to String
+    }
+  }
+  return String(value);
+}
+
 function toAffectedRows(value) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
@@ -105,7 +137,7 @@ function normalizeColumnMeta(meta) {
   });
 }
 
-function normalizeResult(result) {
+function normalizeResultWith(result, normalize) {
   if (Array.isArray(result)) {
     const metaColumns = normalizeColumnMeta(result.columns);
     const affectedRows = toAffectedRows(
@@ -116,19 +148,19 @@ function normalizeResult(result) {
     if (first && typeof first === "object" && !Array.isArray(first) && !(first instanceof Uint8Array)) {
       const columns = metaColumns.length ? metaColumns : Object.keys(first);
       const rows = result.map((row) =>
-        columns.map((col) => normalizeCell(row && typeof row === "object" ? row[col] : undefined))
+        columns.map((col) => normalize(row && typeof row === "object" ? row[col] : undefined))
       );
       return { columns, rows, affectedRows };
     }
     if (Array.isArray(first)) {
       const rows = result.map((row) =>
-        Array.isArray(row) ? row.map((cell) => normalizeCell(cell)) : [normalizeCell(row)]
+        Array.isArray(row) ? row.map((cell) => normalize(cell)) : [normalize(row)]
       );
       return { columns: metaColumns, rows, affectedRows };
     }
     return {
       columns: metaColumns,
-      rows: result.map((row) => [normalizeCell(row)]),
+      rows: result.map((row) => [normalize(row)]),
       affectedRows,
     };
   }
@@ -150,13 +182,13 @@ function normalizeResult(result) {
       if (first && typeof first === "object" && !Array.isArray(first) && !(first instanceof Uint8Array)) {
         const columns = metaColumns.length ? metaColumns : Object.keys(first);
         const rows = rowsIn.map((row) =>
-          columns.map((col) => normalizeCell(row && typeof row === "object" ? row[col] : undefined))
+          columns.map((col) => normalize(row && typeof row === "object" ? row[col] : undefined))
         );
         return { columns, rows, affectedRows };
       }
       if (Array.isArray(first)) {
         const rows = rowsIn.map((row) =>
-          Array.isArray(row) ? row.map((cell) => normalizeCell(cell)) : [normalizeCell(row)]
+          Array.isArray(row) ? row.map((cell) => normalize(cell)) : [normalize(row)]
         );
         return { columns: metaColumns, rows, affectedRows };
       }
@@ -164,6 +196,14 @@ function normalizeResult(result) {
     return { columns: [], rows: [], affectedRows };
   }
   return { columns: [], rows: [], affectedRows: 0 };
+}
+
+function normalizeResult(result) {
+  return normalizeResultWith(result, normalizeCell);
+}
+
+function normalizeExportResult(result) {
+  return normalizeResultWith(result, normalizeExportCell);
 }
 
 function redactError(message, password) {
@@ -837,7 +877,7 @@ function createDbDriver(options = {}) {
       try {
         const result = await query;
         throwIfAborted();
-        return normalizeResult(result);
+        return normalizeExportResult(result);
       } finally {
         if (currentQuery === query) currentQuery = null;
       }
