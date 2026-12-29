@@ -2132,6 +2132,105 @@ test("SSH transfer confirmations use upload and download wording", async () => {
   }
 });
 
+test("force-manual import confirmation hides always-allow and uses import copy", async () => {
+  const importItem = (jobId) => ({
+    jobId,
+    connectionId: "c1",
+    connectionName: "prod-db",
+    kind: "mysql",
+    action: "db_import",
+    summary: "sql 导入 /ws/dump.sql 3 条语句…",
+    command: "sql 导入 /ws/dump.sql\n3 条语句…",
+    write: true,
+    reason: "SQL 文件导入必须由人工审核确认",
+    forceManual: true,
+  });
+  const host = startWindow({
+    connections: [dbConnection],
+    pendingConfirms: [importItem("job-imp")],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    assert.ok(dialog);
+    let dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认导入 SQL 文件"));
+    assert.match(nodeText(dialogTree), /必须人工审核确认/);
+    assert.match(nodeText(dialogTree), /SQL 文件导入必须由人工审核确认/);
+    assert.equal(findByKey(dialogTree, "write-confirm-icon").props.fill, "status-danger-bg");
+    assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "circle-exclamation");
+    const commandText = findByKey(dialogTree, "write-confirm-command");
+    assert.match(commandText.content, /sql 导入 \/ws\/dump\.sql/);
+    assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "danger");
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await flush();
+    assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
+      { kind: "confirm", payload: { jobId: "job-imp", decision: "reject" } },
+    ]);
+    assert.equal(host.openDialogId, "");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [dbConnection],
+        pendingConfirms: [importItem("job-imp-run")],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认导入 SQL 文件"));
+    assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
+    await flush();
+    const confirms = host.requests.filter((r) => r.kind === "confirm");
+    assert.deepEqual(confirms[confirms.length - 1], {
+      kind: "confirm",
+      payload: { jobId: "job-imp-run", decision: "once" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [dbConnection],
+        pendingConfirms: [
+          {
+            jobId: "job-normal",
+            connectionId: "c1",
+            connectionName: "prod-db",
+            kind: "mysql",
+            action: "db_query",
+            summary: "sql: DELETE FROM users",
+            command: "DELETE FROM users",
+            write: true,
+            forceManual: false,
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认远程写操作"));
+    const alwaysButton = findByKey(dialogTree, "write-confirm-always");
+    assert.ok(alwaysButton);
+    assert.equal(alwaysButton.props.text, "始终允许");
+    const alwaysHint = findByKey(dialogTree, "write-confirm-always-hint");
+    assert.ok(alwaysHint);
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await flush();
+    const allConfirms = host.requests.filter((r) => r.kind === "confirm");
+    assert.deepEqual(allConfirms[allConfirms.length - 1], {
+      kind: "confirm",
+      payload: { jobId: "job-normal", decision: "reject" },
+    });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
 test("operation list right-click menu copies command and output", async () => {
   const operations = [
     makeOperation({
