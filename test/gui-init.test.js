@@ -146,6 +146,8 @@ function createInitHost(options = {}) {
     menuOpens: [],
     menuQueue: [],
     copied: [],
+    utcOffset: options.utcOffset === undefined ? null : options.utcOffset,
+    utcOffsetCalls: [],
     dialogOpens: [],
     dialogCloses: 0,
     openDialogId: "",
@@ -370,6 +372,12 @@ function createInitHost(options = {}) {
     System: {
       CopyText(text) {
         host.copied.push(String(text));
+      },
+      UtcOffset(ms) {
+        host.utcOffsetCalls.push(ms);
+        if (typeof host.utcOffset === "function") return host.utcOffset(ms);
+        if (typeof host.utcOffset === "number") return host.utcOffset;
+        return -new Date(ms).getTimezoneOffset() * 60;
       },
     },
     Workspace: {
@@ -1533,6 +1541,34 @@ test("connection filter labels include the connection type for duplicate names",
         { value: "c-db", label: "信汇 · MySQL" },
       ]
     );
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation stream shows operation times in the computer's local time via System.UtcOffset", async () => {
+  const ts = Date.UTC(2026, 11, 30, 20, 5, 6);
+  const machineOffset = -new Date(ts).getTimezoneOffset() * 60;
+  const offset = machineOffset + 3600;
+  const host = startWindow(
+    {
+      connections: [sshConnection],
+      operations: [makeOperation({ id: "job-local-time", ts })],
+    },
+    { utcOffset: offset }
+  );
+  try {
+    const tree = host.panel.render(view, panelProps);
+    const shifted = new Date(ts + offset * 1000);
+    const pad = (n) => (n < 10 ? "0" + n : String(n));
+    const expected =
+      pad(shifted.getUTCHours()) + ":" + pad(shifted.getUTCMinutes()) + ":" + pad(shifted.getUTCSeconds());
+    const localDate = new Date(ts);
+    const oldLocal =
+      pad(localDate.getHours()) + ":" + pad(localDate.getMinutes()) + ":" + pad(localDate.getSeconds());
+    assert.notEqual(expected, oldLocal);
+    assert.equal(findByKey(tree, "job-local-time-time").content, expected);
+    assert.deepEqual(host.utcOffsetCalls, [ts]);
   } finally {
     cleanupWindow(host);
   }

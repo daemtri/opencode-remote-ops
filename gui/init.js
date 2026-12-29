@@ -425,7 +425,17 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function formatTime(ts) {
     try {
-      const date = new Date(Number(ts) || 0);
+      const ms = Number(ts) || 0;
+      // The GUI plugin runtime's Date does not apply the computer's time zone;
+      // the host reports the local offset for that moment via System.UtcOffset.
+      if (System && typeof System.UtcOffset === "function") {
+        const offsetSec = Number(System.UtcOffset(ms));
+        if (Number.isFinite(offsetSec)) {
+          const date = new Date(ms + offsetSec * 1000);
+          return pad2(date.getUTCHours()) + ":" + pad2(date.getUTCMinutes()) + ":" + pad2(date.getUTCSeconds());
+        }
+      }
+      const date = new Date(ms);
       return pad2(date.getHours()) + ":" + pad2(date.getMinutes()) + ":" + pad2(date.getSeconds());
     } catch (e) {
       return "";
