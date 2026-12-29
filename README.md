@@ -56,7 +56,7 @@ Published on npm: <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` checks for updates on startup; you can also pin a version (for example `opencode-remote-ops@0.9.1`) or update manually with `opencode plugin update`.
+`@latest` checks for updates on startup; you can also pin a version (for example `opencode-remote-ops@0.10.0`) or update manually with `opencode plugin update`.
 
 Or add it directly to `opencode.jsonc`:
 
@@ -211,7 +211,7 @@ gui/
   init.js               window half: panel, connection manager, settings page entry, confirm dialogs
   locales/              zh / zht / en / ja / ko / de / es / fr interface catalogs (follow OpenCode language)
   lib/                  GUI CJS logic (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   unit tests and host simulation tests (435 tests, 26 files)
+test/                   unit tests and host simulation tests (436 tests, 26 files)
 test-support/           test helpers (I18n mock)
 docs/                   design specs and implementation plans
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. SQL file export/import tests cover the streaming splitter/classifier/preflight scanner, dialect dump helpers, driver export/import behavior, RPC/tool validation, and GUI preflight and manual-review gating (including hidden "Always allow" and no remembered grant). Currently `435/435` tests pass. Account import/export tests cover the vault crypto envelope, partial export selection, import preview validation, and host-simulated apply/rollback.
+Tests cover read/write classification, built-in drivers (including real-Bun S3 environment isolation regressions and ssh2 host-key/exec/SFTP/tunnel drivers), RPC validation/redaction, GUI connection model and forms, add/update connection credential prompts, edit-form assist and form save guard, approval approver/scope and model verdict handling, localization and message catalogs, and host-simulated execution/confirmation/cancellation/audit. SQL file export/import tests cover the streaming splitter/classifier/preflight scanner, dialect dump helpers, driver export/import behavior, RPC/tool validation, and GUI preflight and manual-review gating (including hidden "Always allow" and no remembered grant). Currently `436/436` tests pass. Account import/export tests cover the vault crypto envelope, partial export selection, import preview validation, and host-simulated apply/rollback.
 
 ```bash
 node --check src/server.js

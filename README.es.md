@@ -56,7 +56,7 @@ Publicado en npm: <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` comprueba si hay actualizaciones al iniciar OpenCode; también se puede fijar una versión (por ejemplo, `opencode-remote-ops@0.9.1`) o actualizar manualmente con `opencode plugin update`.
+`@latest` comprueba si hay actualizaciones al iniciar OpenCode; también se puede fijar una versión (por ejemplo, `opencode-remote-ops@0.10.0`) o actualizar manualmente con `opencode plugin update`.
 
 También se puede añadir directamente a `opencode.jsonc`:
 
@@ -211,7 +211,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, acceso a la página de configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   pruebas unitarias y pruebas de simulación de host (435 pruebas, 26 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (436 pruebas, 26 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Las pruebas de exportación/importación de archivos SQL cubren el divisor/clasificador/escáner previo en streaming, las ayudas de volcado por dialecto, el comportamiento de exportación/importación del controlador, la validación de RPC/herramientas y el escaneo previo y la puerta de revisión humana de la GUI (incluida la ocultación de "Permitir siempre" y la no memorización). Actualmente pasan `435/435` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre cifrado, la selección de exportación parcial, la validación de la vista previa de importación y la aplicación/reversión simulada en host.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), la validación/redacción de RPC, el modelo de conexiones y formularios de la GUI, el tipo/alcance de aprobación y el procesamiento de veredictos del modelo, la interfaz multilingüe y los catálogos de textos, y la ejecución/confirmación/cancelación/auditoría simuladas en host. Las pruebas de exportación/importación de archivos SQL cubren el divisor/clasificador/escáner previo en streaming, las ayudas de volcado por dialecto, el comportamiento de exportación/importación del controlador, la validación de RPC/herramientas y el escaneo previo y la puerta de revisión humana de la GUI (incluida la ocultación de "Permitir siempre" y la no memorización). Actualmente pasan `436/436` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre cifrado, la selección de exportación parcial, la validación de la vista previa de importación y la aplicación/reversión simulada en host.
 
 ```bash
 node --check src/server.js

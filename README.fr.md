@@ -56,7 +56,7 @@ Publié sur npm : <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` vérifie les mises à jour au démarrage d'OpenCode ; vous pouvez aussi épingler une version (par exemple `opencode-remote-ops@0.9.1`) ou mettre à jour manuellement avec `opencode plugin update`.
+`@latest` vérifie les mises à jour au démarrage d'OpenCode ; vous pouvez aussi épingler une version (par exemple `opencode-remote-ops@0.10.0`) ou mettre à jour manuellement avec `opencode plugin update`.
 
 Ou l'ajouter directement dans `opencode.jsonc` :
 
@@ -211,7 +211,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, accès à la page de paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   tests unitaires et tests de simulation d'hôte (435 tests, 26 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (436 tests, 26 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Les tests d'export/import de fichiers SQL couvrent le découpeur/classificateur/analyseur préalable en streaming, les aides de vidage par dialecte, le comportement d'export/import du pilote, la validation RPC/outils ainsi que la préanalyse et le verrouillage de revue humaine de la GUI (y compris le masquage de « Toujours autoriser » et l'absence de mémorisation). Actuellement, `435/435` tests passent. Les tests d'import/export de comptes couvrent l'enveloppe chiffrée, la sélection d'export partiel, la validation de l'aperçu d'import et l'application/annulation simulée côté hôte.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/masquage RPC, le modèle de connexions et les formulaires de la GUI, le type/la portée d'approbation et le traitement des verdicts du modèle, l'interface multilingue et les catalogues de textes, ainsi que l'exécution/confirmation/annulation/audit simulées côté hôte. Les tests d'export/import de fichiers SQL couvrent le découpeur/classificateur/analyseur préalable en streaming, les aides de vidage par dialecte, le comportement d'export/import du pilote, la validation RPC/outils ainsi que la préanalyse et le verrouillage de revue humaine de la GUI (y compris le masquage de « Toujours autoriser » et l'absence de mémorisation). Actuellement, `436/436` tests passent. Les tests d'import/export de comptes couvrent l'enveloppe chiffrée, la sélection d'export partiel, la validation de l'aperçu d'import et l'application/annulation simulée côté hôte.
 
 ```bash
 node --check src/server.js

@@ -56,7 +56,7 @@
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` 会在 OpenCode 启动时自动检查更新；也可以固定版本（如 `opencode-remote-ops@0.9.1`）或通过 `opencode plugin update` 手动更新。
+`@latest` 会在 OpenCode 启动时自动检查更新；也可以固定版本（如 `opencode-remote-ops@0.10.0`）或通过 `opencode plugin update` 手动更新。
 
 也可以直接写入 `opencode.jsonc`：
 
@@ -211,7 +211,7 @@ gui/
   init.js               window 半边：面板、连接管理、设置页入口、确认弹窗
   locales/              zh / zht / en / ja / ko / de / es / fr 界面文案（跟随 OpenCode 语言设置）
   lib/                  GUI CJS 纯逻辑（secrets/redact/audit/commands/schema/parse/messages/vault）
-test/                   单元测试与宿主模拟测试（435 个测试，26 个文件）
+test/                   单元测试与宿主模拟测试（436 个测试，26 个文件）
 test-support/           测试辅助（I18n 模拟）
 docs/                   设计规格与实现计划
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。SQL 文件导出/导入测试覆盖流式切分/分类/预检扫描、方言导出辅助、驱动导出/导入行为、RPC/工具校验以及 GUI 预检与人工审核门禁（含隐藏「始终允许」与不写入记忆）。当前 `435/435` 测试通过。 账号导入导出测试覆盖加密信封、部分导出选择、导入预览校验以及宿主模拟的应用/回滚。
+测试覆盖读写分类、内置驱动（含真实 Bun S3 环境隔离回归和 ssh2 主机密钥/执行/SFTP/隧道驱动）、RPC 校验/脱敏、GUI 连接模型与表单、审批方式/范围与模型结果处理、多语言界面与文案、宿主模拟执行/确认/取消/审计等。SQL 文件导出/导入测试覆盖流式切分/分类/预检扫描、方言导出辅助、驱动导出/导入行为、RPC/工具校验以及 GUI 预检与人工审核门禁（含隐藏「始终允许」与不写入记忆）。当前 `436/436` 测试通过。 账号导入导出测试覆盖加密信封、部分导出选择、导入预览校验以及宿主模拟的应用/回滚。
 
 ```bash
 node --check src/server.js
