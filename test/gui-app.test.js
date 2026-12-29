@@ -8323,10 +8323,10 @@ test("db_export handles default filename, remembered approval, read-only connect
         pending.resolve({
           ok: false,
           localPath: pending.input.localPath,
-          bytes: 0,
-          tables: 0,
-          rows: 0,
-          statements: 0,
+          bytes: 700,
+          tables: 1,
+          rows: 1,
+          statements: 2,
           error: "",
           cancelled: true,
           timedOut: false,
@@ -8595,6 +8595,10 @@ test("db_export handles default filename, remembered approval, read-only connect
     );
     assert.equal(cancelFinish.input.result.action, "db_export");
     assert.equal(cancelFinish.input.result.localPath, "/tmp/cancel.sql");
+    assert.equal(cancelFinish.input.result.bytes, 700);
+    assert.equal(cancelFinish.input.result.tables, 1);
+    assert.equal(cancelFinish.input.result.rows, 1);
+    assert.equal(cancelFinish.input.result.statements, 2);
     assert.equal(cancelFinish.input.result.cancelled, true);
     assert.equal(cancelFinish.input.result.timedOut, false);
     assert.equal(cancelFinish.input.result.exitCode, null);
@@ -9629,6 +9633,12 @@ test("db_import scan failure, execution failure, cancel and timeout are handled"
     );
     assert.equal(runCancelFinish.input.result.action, "db_import");
     assert.equal(runCancelFinish.input.result.localPath, "/ws/run-cancel.sql");
+    assert.equal(runCancelFinish.input.result.bytes, 200);
+    assert.equal(runCancelFinish.input.result.statements, 5);
+    assert.equal(runCancelFinish.input.result.executed, 1);
+    assert.equal(runCancelFinish.input.result.affectedRows, 3);
+    assert.equal(runCancelFinish.input.result.failedStatement, 0);
+    assert.equal(runCancelFinish.input.result.failedLine, 0);
     assert.equal(runCancelFinish.input.result.cancelled, true);
     assert.equal(runCancelFinish.input.result.timedOut, false);
     assert.equal(runCancelFinish.input.result.exitCode, null);

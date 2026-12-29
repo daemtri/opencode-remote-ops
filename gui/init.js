@@ -3609,7 +3609,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.box({ key: "write-confirm-footer-divider", w: "full", h: 1, opacity: 0.6, fill: "border-weak" }),
       ui.col(
         { key: "write-confirm-footer", w: "full", px: 18, py: 12, gap: 8 },
-        [
+        kids([
           current.allowRemember === false
             ? null
             : ui.text(t("confirm.alwaysHint"), {
@@ -3620,7 +3620,7 @@ module.exports = plugin.defineWindow((ctx) => {
               }),
           ui.row(
             { key: "write-confirm-actions", w: "full", gap: 8, align: "center" },
-            [
+            kids([
               ui.button({
                 key: "write-confirm-copy",
                 text: t("common.copyCommand"),
@@ -3662,9 +3662,9 @@ module.exports = plugin.defineWindow((ctx) => {
                   settleWriteConfirm("once");
                 }),
               }),
-            ]
+            ])
           ),
-        ]
+        ])
       ),
     ]);
   }

@@ -2900,12 +2900,22 @@ test("dbExportRun and dbImportRun validate inputs, normalize driver results and 
     cancelAll: () => 0,
     runExport: async (input) => {
       calls.push(["export", input]);
-      if (input.localPath.includes("throw")) throw new Error("boom pw-secret");
+      if (input.localPath.includes("throw")) {
+        if (input.localPath.includes("long")) {
+          throw new Error("x".repeat(2000) + " pw-secret");
+        }
+        throw new Error("boom pw-secret");
+      }
       return { ok: true, localPath: input.localPath, bytes: 12, tables: 1, rows: 2, statements: 3, error: "", cancelled: false, timedOut: false };
     },
     runImport: async (input) => {
       calls.push(["import", input]);
-      if (input.localPath.includes("throw")) throw new Error("boom pw-secret");
+      if (input.localPath.includes("throw")) {
+        if (input.localPath.includes("long")) {
+          throw new Error("y".repeat(2000) + " pw-secret");
+        }
+        throw new Error("boom pw-secret");
+      }
       return { ok: false, localPath: input.localPath, bytes: 5, statements: 2, executed: 1, failedStatement: 2, failedLine: 3, affectedRows: 1, error: "syntax err", cancelled: false, timedOut: false };
     },
   };
@@ -2925,6 +2935,14 @@ test("dbExportRun and dbImportRun validate inputs, normalize driver results and 
   assert.equal(thrown.ok, false);
   assert.match(thrown.error, /SQL 导出失败/);
   assert.ok(!thrown.error.includes("pw-secret"));
+  const longExportThrow = await rpc.handlers.dbExportRun(
+    { ...base, localPath: "/tmp/long-throw.sql" },
+    {}
+  );
+  assert.equal(longExportThrow.ok, false);
+  assert.equal(longExportThrow.error.length, 1000);
+  assert.match(longExportThrow.error, /^SQL 导出失败：x/);
+  assert.ok(!longExportThrow.error.includes("pw-secret"));
   const imp = await rpc.handlers.dbImportRun({ ...base, localPath: "/tmp/in.sql" }, {});
   assert.equal(imp.failedStatement, 2);
   assert.equal(imp.failedLine, 3);
@@ -3033,6 +3051,14 @@ test("dbExportRun and dbImportRun validate inputs, normalize driver results and 
     cancelled: false,
     timedOut: false,
   });
+  const longImportThrow = await rpc.handlers.dbImportRun(
+    { ...base, localPath: "/tmp/long-throw-in.sql" },
+    {}
+  );
+  assert.equal(longImportThrow.ok, false);
+  assert.equal(longImportThrow.error.length, 1000);
+  assert.match(longImportThrow.error, /^SQL 导入失败：y/);
+  assert.ok(!longImportThrow.error.includes("pw-secret"));
 
   // Non-boolean / out-of-range driver fields are normalized to fixed types.
   fake.runExport = async () => ({
@@ -3508,7 +3534,16 @@ test("db_export tool validates inputs, queues a read-only confirmed job and form
     assert.equal(
       (await tool.execute({ connectionId: "c1", includeSchema: "yes" }, makeToolContext().context))
         .content,
-      "error: includeSchema 与 includeData 至少一个为 true。"
+      "error: includeSchema 必须是布尔值。"
+    );
+    assert.equal(
+      (
+        await tool.execute(
+          { connectionId: "c1", includeData: 1 },
+          makeToolContext().context
+        )
+      ).content,
+      "error: includeData 必须是布尔值。"
     );
     assert.equal(
       (await tool.execute({ connectionId: "c1", timeoutSec: 0 }, makeToolContext().context)).content,

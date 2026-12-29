@@ -3000,7 +3000,9 @@ export async function createRemoteOps(ctx, options = {}) {
         };
       } catch (e) {
         const message = "SQL 导出失败：" + (e && e.message ? e.message : String(e));
-        return emptySqlExportResult({ error: redactError(message, validation.value.password) });
+        return emptySqlExportResult({
+          error: redactError(message, validation.value.password).slice(0, 1000),
+        });
       }
     },
     async dbImportRun(input) {
@@ -3025,7 +3027,9 @@ export async function createRemoteOps(ctx, options = {}) {
         };
       } catch (e) {
         const message = "SQL 导入失败：" + (e && e.message ? e.message : String(e));
-        return emptySqlImportResult({ error: redactError(message, validation.value.password) });
+        return emptySqlImportResult({
+          error: redactError(message, validation.value.password).slice(0, 1000),
+        });
       }
     },
     async redisRun(input) {
@@ -3919,13 +3923,13 @@ export async function createRemoteOps(ctx, options = {}) {
         let includeData = true;
         if (data.includeSchema !== undefined) {
           if (typeof data.includeSchema !== "boolean") {
-            return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+            return { content: "error: includeSchema 必须是布尔值。" };
           }
           includeSchema = data.includeSchema;
         }
         if (data.includeData !== undefined) {
           if (typeof data.includeData !== "boolean") {
-            return { content: "error: includeSchema 与 includeData 至少一个为 true。" };
+            return { content: "error: includeData 必须是布尔值。" };
           }
           includeData = data.includeData;
         }

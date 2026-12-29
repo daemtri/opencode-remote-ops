@@ -169,7 +169,7 @@ executed: <executed>
 `tables` 非空时：只导出这些基础表（校验存在且为 BASE TABLE，否则报错「表不存在：<name>」/「不是基础表：<name>」）；只输出这些表的 `DROP/CREATE` + 数据 + 它们的索引/约束（已含在 `SHOW CREATE TABLE` 内）；不导出视图/例程/触发器/事件。`includeSchema=false` 时只写数据（不写 DROP/CREATE，不导出视图/例程/触发器/事件）；`includeData=false` 时只写结构，跳过数据段。
 
 **MySQL 数据导出**：
-- 列清单来自 `information_schema.COLUMNS`（按 `ORDINAL_POSITION`），**显式列出列名**；跳过生成列（`EXTRA` 包含 `GENERATED`，如 `VIRTUAL GENERATED`/`STORED GENERATED`）——它们不出现在 INSERT 列表里。
+- 列清单来自 `information_schema.COLUMNS`（按 `ORDINAL_POSITION`），**显式列出列名**；跳过生成列（`EXTRA` 匹配 `/\b(VIRTUAL|STORED)\s+GENERATED\b/i`，即 `VIRTUAL GENERATED`/`STORED GENERATED`）——它们不出现在 INSERT 列表里；`DEFAULT_GENERATED` 仅表示表达式默认值（如 `DEFAULT CURRENT_TIMESTAMP`），不是生成列，必须保留在列清单中。
 - 分页：若表有主键（`information_schema.STATISTICS` / `SHOW KEYS` 中 `Key_name='PRIMARY'` 按 `Seq_in_index`），按主键列做 keyset 分页：`SELECT <exprs> FROM \`t\` WHERE (<pk...>) > (<上一页最后一行 pk 字面量>) ORDER BY <pk...> LIMIT <EXPORT_PAGE_ROWS>`（首页无 WHERE）；无主键表退回 `ORDER BY` 无（保持服务器自然顺序）`LIMIT/OFFSET` 分页（文档注明无主键大表性能较差/并发下顺序不保证；导出在 RR 只读事务中执行）。
 - 列表达式选择（避免驱动二进制/精度/时区损失）：
   - 二进制类型（`binary`,`varbinary`,`tinyblob`,`blob`,`mediumblob`,`longblob`）：`HEX(\`c\`)` → 字面量 `X'<hex>'`（空串 `X''`）。
@@ -194,10 +194,10 @@ executed: <executed>
    - Enum 类型（整库）：`DROP TYPE IF EXISTS "name" CASCADE;`。
    - 子集导出：只对本子集表执行 `DROP TABLE IF EXISTS "t" CASCADE;` 与所属序列 `DROP SEQUENCE IF EXISTS ...`；**不 DROP enum 类型**（避免 CASCADE 删除其它未导出表的列）；enum 创建时若目标库已存在会失败，文档注明子集导入到已有同名 enum 的库时需先手动处理。
 3. Enum 类型（整库：当前 schema `pg_type.typtype='e'` 且非隐式数组类型；子集：只含所选表列使用到的 enum 类型；按名称）：`CREATE TYPE "name" AS ENUM ('label', ...);`（label 字符串转义）。
-4. 函数/过程（仅整库 + `includeSchema`）：当前 schema 内 `pg_proc.prokind IN ('f','p')` 且非扩展成员（`NOT EXISTS pg_depend.deptype='e'`）。按 `pg_depend` 判断是否依赖表/视图等稍后创建的对象：无依赖的（按 oid 排序）在表之前输出 `pg_get_functiondef(oid)`（确保结尾 `;`）；依赖表的函数延后到表创建之后（步骤 8）。
+4. 函数/过程（仅整库 + `includeSchema`）：当前 schema 内 `pg_proc.prokind IN ('f','p')` 且非扩展成员（`NOT EXISTS pg_depend.deptype='e'`）。按 `pg_depend` 判断是否依赖稍后创建的关系：同时检查 `refclassid = 'pg_class'::regclass` 且关系 `relkind IN ('r','p','v','m')`，以及 `refclassid = 'pg_type'::regclass` 且 `pg_type.typrelid` 指向这些关系（表/视图行类型依赖）；无依赖的（按 oid 排序）在表之前输出 `pg_get_functiondef(oid)`（确保结尾 `;`）；依赖表/分区表的函数延后到表创建之后（步骤 8）；依赖视图/物化视图（含其行类型）的函数延后到视图创建之后（步骤 11 之后、触发器之前）。
 5. 序列（整库：当前 schema 全部非 identity 序列；子集：仅所选表拥有的序列）：`CREATE SEQUENCE "seq" AS <format_type(seqtypid)> INCREMENT BY ... MINVALUE ... MAXVALUE ... START WITH ... CACHE ... [CYCLE];`（参数取自 `pg_sequence` 目录；必须可往返）。导出时读取 `SELECT last_value, is_called FROM "seq"` 记录状态。identity 列拥有（`pg_depend.deptype='i'`）的序列不单独 `CREATE`（由 identity 自动创建），只记录状态用于末尾 `setval`。
 6. 基础表（整库：当前 schema 下 `pg_class.relkind='r'` 且非分区、非扩展成员；子集：给定名存在且为普通表，否则报错），按名称排序：
-   - 列定义（`pg_attribute.attnum > 0 AND NOT attisdropped`）：`format_type(atttypid, atttypmod)`；`NOT NULL`；`GENERATED ALWAYS/BY DEFAULT AS IDENTITY`（`attidentity`）；生成列 `GENERATED ALWAYS AS (<pg_get_expr(adbin, adrelid)>) STORED`（`attgenerated='s'`）；非生成列默认值 `DEFAULT <pg_get_expr(adbin, adrelid)>`；非默认 collation 时追加 `COLLATE "..."`；列注释导出为 `COMMENT ON COLUMN`。
+   - 列定义（`pg_attribute.attnum > 0 AND NOT attisdropped`）：`format_type(atttypid, atttypmod)`；`NOT NULL`；`GENERATED ALWAYS/BY DEFAULT AS IDENTITY`（`attidentity`）；生成列 `GENERATED ALWAYS AS (<pg_get_expr(adbin, adrelid)>) STORED`（`attgenerated='s'`）或 `GENERATED ALWAYS AS (<pg_get_expr(adbin, adrelid)>) VIRTUAL`（`attgenerated='v'`，PostgreSQL 18）；非生成列默认值 `DEFAULT <pg_get_expr(adbin, adrelid)>`；非默认 collation 时追加 `COLLATE "..."`；列注释导出为 `COMMENT ON COLUMN`；零列的表输出 `CREATE TABLE "t" ();`。
    - 用户自定义列类型检测：列类型位于 `pg_catalog` 之外且不是本 schema 已导出的 enum（含 enum 数组）→ 报错「不支持的用户定义类型: <table>.<column>」。
    - 表注释导出为 `COMMENT ON TABLE`。
    - 表只有列定义（主键/唯一/检查/外键/索引之后添加，见顺序）。
@@ -208,13 +208,13 @@ executed: <executed>
    - 若表有 `attidentity='a'`（GENERATED ALWAYS AS IDENTITY）列，INSERT 加 `OVERRIDING SYSTEM VALUE`（仅此时加）。
    - 分页同 MySQL：有主键（`pg_constraint.contype='p'`，列顺序按 `conkey`）用 keyset：`WHERE ("pk1","pk2") > (..., ...) ORDER BY "pk1","pk2" LIMIT EXPORT_PAGE_ROWS`；主键列也用 `quote_literal` 表达式取回字面量用于下一页条件；无主键表 `LIMIT/OFFSET`。
    - 语句：`INSERT INTO "t" ("c1", ...) [OVERRIDING SYSTEM VALUE] VALUES (...),(...);`，批次上限同 MySQL。
-8. 表相关函数/过程（步骤 4 延后的、依赖表的函数，按 oid 排序）：`pg_get_functiondef(oid)`。
+8. 表相关函数/过程（步骤 4 延后的、仅依赖表/分区表（含其行类型）的函数，按 oid 排序）：`pg_get_functiondef(oid)`。
 9. 约束与索引（`includeSchema`）：
    - 主键、唯一、CHECK、外键：来自 `pg_constraint`（`contype IN ('p','u','c','f')`，排除扩展成员/继承约束 `conislocal AND conparentid = 0`），按类型顺序执行：先非外键（p/u/c），后外键（f）；每条 `ALTER TABLE "t" ADD CONSTRAINT "name" <pg_get_constraintdef(oid, true)>;`。
    - 非约束索引：`pg_index` 中非 `indisprimary` 且不被任何约束作为 `conindid` 引用的索引，`pg_get_indexdef(indexrelid)`（去掉已知 schema 前缀使对象在当前 schema 创建）+ `;`。
    -（若 `includeData=false` 也在建表后添加约束/索引。）
 10. 序列归属与状态：serial 序列（`deptype='a'`）输出 `ALTER SEQUENCE "seq" OWNED BY "t"."col";`；对步骤 5 记录的每个序列输出 `SELECT pg_catalog.setval('"seq"', <last_value>, <is_called>);`。
-11. 视图/物化视图（整库 + `includeSchema`）：当前 schema `pg_class.relkind IN ('v','m')` 非扩展成员，按依赖拓扑排序（`pg_rewrite`/`pg_depend` 推导被引用对象；环/不确定时按名称）；`CREATE VIEW "v" AS <pg_get_viewdef(oid, true)>;` / `CREATE MATERIALIZED VIEW "v" AS <pg_get_viewdef(oid, true)> WITH NO DATA;`（物化视图只导出定义，不导出数据）。
+11. 视图/物化视图（整库 + `includeSchema`）：当前 schema `pg_class.relkind IN ('v','m')` 非扩展成员，按依赖拓扑排序（`pg_rewrite`/`pg_depend` 推导被引用对象；环/不确定时按名称）；`CREATE VIEW "v" AS <pg_get_viewdef(oid, true)>;` / `CREATE MATERIALIZED VIEW "v" AS <pg_get_viewdef(oid, true)> WITH NO DATA;`（物化视图只导出定义，不导出数据）；随后输出依赖视图/物化视图（含其行类型）的函数/过程（按 oid 排序）。
 12. 触发器（整库 + `includeSchema`）：`pg_trigger` 中当前 schema 表上的非内部触发器（`NOT tgisinternal`），`DROP TRIGGER IF EXISTS ... ON ...` + `pg_get_triggerdef(oid)` + `;`，按名称排序；放在数据/函数/视图之后。
 13. Footer：`COMMIT;`。
 

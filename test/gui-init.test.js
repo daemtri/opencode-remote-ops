@@ -2164,6 +2164,13 @@ test("force-manual import confirmation hides always-allow and uses import copy",
     assert.match(commandText.content, /sql 导入 \/ws\/dump\.sql/);
     assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
     assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    for (const node of allNodes(dialogTree)) {
+      if (!Array.isArray(node.children)) continue;
+      assert.ok(
+        node.children.every((child) => child !== null && child !== undefined),
+        `null child in ${node.props && node.props.key}`
+      );
+    }
     assert.equal(findByKey(dialogTree, "write-confirm-run").props.variant, "danger");
     findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
     await flush();

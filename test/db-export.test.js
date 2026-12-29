@@ -435,11 +435,13 @@ test("MySQL export encodes binary, JSON and generated columns", async (t) => {
           { name: "b", type: "blob", extra: "" },
           { name: "j", type: "json", extra: "" },
           { name: "g", type: "int", extra: "VIRTUAL GENERATED" },
+          { name: "s", type: "int", extra: "STORED GENERATED" },
+          { name: "created_at", type: "timestamp", extra: "DEFAULT_GENERATED" },
         ],
         pk: ["id"],
         create:
-          "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `b` blob,\n  `j` json,\n  `g` int GENERATED ALWAYS AS (`id` + 1) VIRTUAL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB",
-        pages: [[["1", "00ff", { a: "x'y" }]]],
+          "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `b` blob,\n  `j` json,\n  `g` int GENERATED ALWAYS AS (`id` + 1) VIRTUAL,\n  `s` int GENERATED ALWAYS AS (`id` * 2) STORED,\n  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB",
+        pages: [[["1", "00ff", { a: "x'y" }, "2026-01-29 12:34:56"]]],
       },
     },
   });
@@ -459,11 +461,20 @@ test("MySQL export encodes binary, JSON and generated columns", async (t) => {
   const text = await readFile(localPath, "utf8");
   const selectCall = fake.state.calls.find((sql) => sql.startsWith("SELECT CAST(`id` AS CHAR)"));
   assert.ok(selectCall);
-  assert.match(selectCall, /^SELECT CAST\(`id` AS CHAR\), HEX\(`b`\), `j` FROM `t`/);
+  assert.match(
+    selectCall,
+    /^SELECT CAST\(`id` AS CHAR\), HEX\(`b`\), `j`, CAST\(`created_at` AS CHAR\) FROM `t`/
+  );
   assert.match(selectCall, /ORDER BY `id` LIMIT 500$/);
-  assert.ok(text.includes("INSERT INTO `t` (`id`, `b`, `j`) VALUES (1, X'00ff', "));
+  assert.ok(
+    text.includes(
+      "INSERT INTO `t` (`id`, `b`, `j`, `created_at`) VALUES (1, X'00ff', "
+    )
+  );
   assert.ok(!text.includes("`g`"));
-  assert.match(text, /VALUES \(1, X'00ff', '\{\\"a\\":\\"x\\'y\\"\}'\);/);
+  assert.ok(!text.includes("`s`"));
+  assert.ok(text.includes("'2026-01-29 12:34:56'"));
+  assert.match(text, /VALUES \(1, X'00ff', '\{\\"a\\":\\"x\\'y\\"\}', '2026-01-29 12:34:56'\);/);
 });
 
 test("MySQL export preserves large JSON object cells without truncation", async (t) => {
@@ -957,6 +968,16 @@ function pgFullConfig(overrides = {}) {
           'CREATE OR REPLACE PROCEDURE "p_touch"() LANGUAGE sql AS $$ SELECT 1 $$',
         tableDependent: true,
       },
+      {
+        oid: 40,
+        prokind: "f",
+        name: "f_after_view",
+        identityArgs: "",
+        definition:
+          'CREATE OR REPLACE FUNCTION "f_after_view"() RETURNS SETOF v_users LANGUAGE sql AS $$ SELECT * FROM v_users $$',
+        tableDependent: false,
+        viewDependent: true,
+      },
     ],
     views: [
       { name: "mv_users", relkind: "m", definition: " SELECT count(*) AS total FROM users" },
@@ -1108,6 +1129,7 @@ function makeFakePostgres(config = {}) {
           identity_args: fn.identityArgs ?? "",
           definition: fn.definition ?? "",
           table_dependent: fn.tableDependent ?? false,
+          view_dependent: fn.viewDependent ?? false,
         }));
       return { rows };
     }
@@ -1289,7 +1311,7 @@ test("exports PostgreSQL schema, sequences, identity data and objects in order",
   assert.equal(res.localPath, localPath);
   assert.equal(res.tables, 2);
   assert.equal(res.rows, 3);
-  assert.equal(res.statements, 37);
+  assert.equal(res.statements, 39);
   const text = await readFile(localPath, "utf8");
   assert.equal(res.bytes, Buffer.byteLength(text));
   assert.match(text, /^-- Remote Ops SQL export\n-- exportedAt: .+\n-- kind: postgres\n/);
@@ -1361,10 +1383,18 @@ test("exports PostgreSQL schema, sequences, identity data and objects in order",
   );
   assert.ok(viewPos > 0);
   assert.ok(matviewPos > viewPos);
+  const viewFunctionPos = text.indexOf('CREATE OR REPLACE FUNCTION "f_after_view"');
+  assert.ok(viewFunctionPos > matviewPos);
+  assert.ok(viewFunctionPos < text.indexOf('DROP TRIGGER IF EXISTS "trg_users" ON "users";'));
   assert.ok(text.includes('DROP TRIGGER IF EXISTS "trg_users" ON "users";'));
   assert.ok(
     text.indexOf('DROP TRIGGER IF EXISTS "trg_users" ON "users";') > matviewPos
   );
+  const functionsQuery = fake.state.calls.find((sql) => sql.includes("FROM pg_proc p"));
+  assert.ok(functionsQuery);
+  assert.match(functionsQuery, /refclassid = 'pg_class'::regclass/);
+  assert.match(functionsQuery, /refclassid = 'pg_type'::regclass/);
+  assert.match(functionsQuery, /t\.typrelid/);
   assert.ok(
     text.includes(
       "CREATE TRIGGER trg_users BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION f_before();"
@@ -1891,4 +1921,49 @@ test("PostgreSQL export omits triggers on non-exported relations", async (t) => 
   assert.ok(!text.includes("trg_ext"));
   assert.ok(!text.includes('"part"'));
   assert.ok(!text.includes('"ext_table"'));
+});
+
+test("PostgreSQL export emits virtual generated columns and zero-column tables", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "pg-virtual-empty.sql");
+  const fake = makeFakePostgres({
+    tables: {
+      empty: {
+        columns: [],
+        pk: [],
+        pages: [],
+      },
+      virt: {
+        columns: [
+          { name: "id", type: "integer", notNull: true },
+          { name: "label", type: "text" },
+          {
+            name: "virt_label",
+            type: "text",
+            generated: "v",
+            defaultExpr: "lower(label)",
+          },
+        ],
+        pk: ["id"],
+        pages: [[["'1'", "'Hi'"]]],
+      },
+    },
+  });
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const res = await driver.runExport(
+    pgExportInput({ requestId: "p-virt-empty", localPath })
+  );
+  assert.equal(res.ok, true, res.error);
+  const text = await readFile(localPath, "utf8");
+  assert.ok(text.includes("CREATE TABLE \"empty\" ();"));
+  assert.ok(!text.includes("CREATE TABLE \"empty\" (\n\n);"));
+  assert.ok(
+    text.includes(
+      '"virt_label" text GENERATED ALWAYS AS (lower(label)) VIRTUAL\n'
+    )
+  );
+  assert.ok(!text.includes('"virt_label" text DEFAULT'));
+  assert.ok(
+    text.includes('INSERT INTO "virt" ("id", "label") VALUES (\'1\', \'Hi\');')
+  );
 });

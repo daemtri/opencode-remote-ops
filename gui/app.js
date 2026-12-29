@@ -2137,7 +2137,7 @@ module.exports = plugin.defineApp((ctx) => {
     bump(true);
   }
 
-  async function finalizeCancelled(job, sql) {
+  async function finalizeCancelled(job, sql, stats) {
     const op = job.op;
     const reason = job.cancelReason || t("errors.cancelled");
     const durationMs = op.startedAt > 0 ? Math.max(0, System.Now() - op.startedAt) : 0;
@@ -2190,19 +2190,16 @@ module.exports = plugin.defineApp((ctx) => {
         error: reason,
         result: s3ErrorResult(job, errorForResult, null, op, { cancelled: true }),
       });
-    } else if (job.action === "db_export") {
+    } else if (job.action === "db_export" || job.action === "db_import") {
+      const extra =
+        stats && typeof stats === "object"
+          ? { ...stats, cancelled: true }
+          : { cancelled: true };
       await finalizeJob(job, {
         status: "cancelled",
         exitCode: null,
         error: reason,
-        result: sqlFileErrorResult(job, errorForResult, { cancelled: true }),
-      });
-    } else if (job.action === "db_import") {
-      await finalizeJob(job, {
-        status: "cancelled",
-        exitCode: null,
-        error: reason,
-        result: sqlFileErrorResult(job, errorForResult, { cancelled: true }),
+        result: sqlFileErrorResult(job, errorForResult, extra),
       });
     } else {
       await finalizeJob(job, {
@@ -4373,10 +4370,6 @@ module.exports = plugin.defineApp((ctx) => {
         job.builtinKind = "";
       }
     }
-    if (job.cancelRequested || (res && res.cancelled === true)) {
-      await finalizeCancelled(job);
-      return;
-    }
     const r = res && typeof res === "object" ? res : {};
     const stats = {
       bytes: Number(r.bytes) || 0,
@@ -4384,6 +4377,10 @@ module.exports = plugin.defineApp((ctx) => {
       rows: Number(r.rows) || 0,
       statements: Number(r.statements) || 0,
     };
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job, "", stats);
+      return;
+    }
     if (r.timedOut === true) {
       await finalizeJob(job, {
         status: "timeout",
@@ -4519,10 +4516,6 @@ module.exports = plugin.defineApp((ctx) => {
         job.builtinKind = "";
       }
     }
-    if (job.cancelRequested || (res && res.cancelled === true)) {
-      await finalizeCancelled(job);
-      return;
-    }
     const r = res && typeof res === "object" ? res : {};
     const stats = {
       bytes: Number(r.bytes) || 0,
@@ -4532,6 +4525,10 @@ module.exports = plugin.defineApp((ctx) => {
       failedLine: Number(r.failedLine) || 0,
       affectedRows: Number(r.affectedRows) || 0,
     };
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job, "", stats);
+      return;
+    }
     if (r.timedOut === true) {
       await finalizeJob(job, {
         status: "timeout",
