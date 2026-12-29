@@ -649,7 +649,7 @@ test("dbImportScan validates path/kind and reports scan results", async () => {
 ```
 
 同时更新现有测试（本任务只加 RPC 方法，不加工具）：
-- `setup registers fourteen tools and the remoteops RPC` 保持名称与 14 个工具列表不变，但 RPC methods 断言列表加 `"dbExportRun"`（`dbCancel` 后）、`"dbImportRun"`、`"dbImportScan"`（`dbRun` 前按字母序：dbCancel, dbExportRun, dbImportRun, dbImportScan, dbRun），共 24 个。
+- `setup registers fourteen tools and the remoteops RPC` 保持名称与 14 个工具列表不变，但 RPC methods 断言列表加 `"dbExportRun"`（`dbCancel` 后）、`"dbImportRun"`、`"dbImportScan"`（`dbRun` 前按字母序：dbCancel, dbExportRun, dbImportRun, dbImportScan, dbRun），共 25 个（既有 22 + 新增 3）。
 - 在 `operationStart` 测试中确认新方法被允许（上面的 `dbImportScan` 测试覆盖）。
 
 - [ ] **Step 2: Run tests to verify failure**
@@ -690,7 +690,7 @@ git commit -m "feat: add SQL file RPC methods"
 - [ ] **Step 1: Write failing tests**：
   - `test/jobs.test.js` 追加 test `db_export and db_import are supported actions`（`store.add({action:"db_export",...})`/`db_import`，poll 返回对应 action，`complete` 正常）。
   - `test/server.test.js`：
-    - 更新注册测试：名称改为 `registers sixteen tools and the remoteops RPC`；tools 列表加 `"db_export"`、`"db_import"`（排序后位于 db_query 前）；methods 保持 Task 7 已更新的 24 个。
+    - 更新注册测试：名称改为 `registers sixteen tools and the remoteops RPC`；tools 列表加 `"db_export"`、`"db_import"`（排序后位于 db_query 前）；methods 保持 Task 7 已更新的 25 个。
     - 追加 `db_export tool validates inputs, queues a read-only confirmed job and formats export results`：
       - `makeToolContext()`；调用 `tools.get("db_export").execute({ connectionId:"c1", tables:["users","users"], localPath:"/tmp/x.sql", includeSchema:true, includeData:true, timeoutSec:30 }, context)`；poll 取 `req`：`req.action === "db_export"`、`req.connectionId === "c1"`、`req.needsConfirm === true`、`req.meta.readOnly === true`、`req.payload` 为 `{ localPath:"/tmp/x.sql", tables:["users"], includeSchema:true, includeData:true, timeoutSec:30 }`；finish 返回 `{ action:"db_export", localPath:"/tmp/x.sql", bytes:34, tables:1, rows:2, statements:3, error:"", cancelled:false, timedOut:false }`；content 精确匹配 `"status: ok\nfile: /tmp/x.sql\nbytes: 34\ntables: 1\nrows: 2\nstatements: 3"`。
       - 默认值：`{ connectionId:"c1" }` → payload `{ localPath:"", tables:[], includeSchema:true, includeData:true, timeoutSec:600 }`。
