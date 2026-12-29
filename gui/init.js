@@ -3937,32 +3937,71 @@ module.exports = plugin.defineWindow((ctx) => {
     return "";
   }
 
+  function latestOperation(op) {
+    const snap = apiNow();
+    const list = snap && Array.isArray(snap.operations) ? snap.operations : null;
+    if (!list) return op;
+    return list.find((item) => item && item.id === op.id) || null;
+  }
+
+  function confirmCancelOperation(op) {
+    if (!op || op.status !== "running") return;
+    const sendCancel = () => {
+      const latest = latestOperation(op);
+      if (!latest || latest.status !== "running") return;
+      send("cancelOperation", { id: latest.id });
+    };
+    if (op.write !== true) {
+      sendCancel();
+      return;
+    }
+    task.spawn(async () => {
+      let ok = false;
+      try {
+        ok = await Dialog.ConfirmAsync({
+          title: t("confirm.cancelOperationTitle"),
+          body: t("confirm.cancelOperationBody"),
+          confirmLabel: t("confirm.cancelOperationConfirm"),
+          destructive: true,
+        });
+      } catch (e) {
+        ok = false;
+      }
+      if (ok) sendCancel();
+    });
+  }
+
   function openOperationMenu(op, ev) {
     if (!Menu || typeof Menu.OpenAsync !== "function") return;
     const x = ev && typeof ev.x === "number" ? ev.x : undefined;
     const y = ev && typeof ev.y === "number" ? ev.y : undefined;
     const command = operationCommandText(op);
     const result = operationResultText(op);
+    const items = [];
+    if (op.status === "running") {
+      items.push({ id: "cancel-operation", title: t("op.cancel"), icon: "stop" });
+    }
+    items.push(
+      {
+        id: "copy-command",
+        title: t("common.copyCommand"),
+        icon: "copy",
+        enabled: !!command,
+      },
+      {
+        id: "copy-output",
+        title: t("common.copyOutput"),
+        icon: "copy",
+        enabled: !!result,
+      }
+    );
     task.spawn(async () => {
       try {
         const picked = await Menu.OpenAsync({
           x,
           y,
           label: t("op.menuLabel"),
-          items: [
-            {
-              id: "copy-command",
-              title: t("common.copyCommand"),
-              icon: "copy",
-              enabled: !!command,
-            },
-            {
-              id: "copy-output",
-              title: t("common.copyOutput"),
-              icon: "copy",
-              enabled: !!result,
-            },
-          ],
+          items,
         });
         if (!picked) return;
         const snap = apiNow();
@@ -3970,6 +4009,10 @@ module.exports = plugin.defineWindow((ctx) => {
           snap && Array.isArray(snap.operations)
             ? snap.operations.find((item) => item && item.id === op.id) || op
             : op;
+        if (picked === "cancel-operation") {
+          confirmCancelOperation(latest);
+          return;
+        }
         if (picked === "copy-command") copyText(operationCommandText(latest));
         else if (picked === "copy-output") copyText(operationResultText(latest));
       } catch (e) {
@@ -4053,11 +4096,13 @@ module.exports = plugin.defineWindow((ctx) => {
     );
 
     // Only the header toggles the row, so selecting text in the output below
-    // never collapses it.
+    // never collapses it. The cancel button is a sibling of that clickable
+    // header so pressing it never toggles the row.
     const headCol = ui.col(
       {
         key: op.id + "-toggle",
-        w: "full",
+        grow: 1,
+        minW: 0,
         gap: 4,
         px: 10,
         py: 8,
@@ -4073,8 +4118,29 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.row({ key: op.id + "-meta", w: "full", gap: 6, align: "center", wrap: true }, meta),
       ]
     );
+    const headRow = ui.row(
+      { key: op.id + "-head-row", w: "full", gap: 4, align: "center", minW: 0 },
+      kids([
+        headCol,
+        op.status === "running"
+          ? ui.iconButton({
+              key: op.id + "-cancel",
+              icon: "stop",
+              label: t("op.cancel"),
+              help: t("op.cancel"),
+              size: "small",
+              variant: "ghost",
+              color: "status-danger",
+              mr: 6,
+              onPress: view.Handler(() => {
+                confirmCancelOperation(op);
+              }),
+            })
+          : null,
+      ])
+    );
 
-    const parts = [headCol];
+    const parts = [headRow];
     if (expanded) {
       parts.push(
         ui.col({ key: op.id + "-detail", w: "full", gap: 6, px: 10, pb: 10 }, kids([

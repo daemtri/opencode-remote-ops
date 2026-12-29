@@ -2340,8 +2340,91 @@ test("operation list right-click menu copies command and output", async () => {
     findByKey(tree, "job-menu-c-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
     await flush();
     const lastSpec = host.menuOpens[host.menuOpens.length - 1];
+    assert.deepEqual(
+      lastSpec.items.find((item) => item.id === "cancel-operation"),
+      { id: "cancel-operation", title: "终止操作", icon: "stop" }
+    );
     assert.equal(lastSpec.items.find((item) => item.id === "copy-output").enabled, false);
     assert.equal(host.copied.length, 3);
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("operation stream cancels running operations with a button and menu, confirming writes", async () => {
+  const baseOps = [
+    makeOperation({ id: "job-cancel-read", status: "running", exitCode: null, readOnly: true, write: false }),
+    makeOperation({ id: "job-cancel-write", status: "running", exitCode: null, readOnly: false, write: true }),
+    makeOperation({ id: "job-cancel-done", status: "ok" }),
+    makeOperation({ id: "job-cancel-wait", status: "waiting_confirm", exitCode: null }),
+  ];
+  const host = startWindow({ connections: [sshConnection], operations: baseOps });
+  try {
+    let tree = host.panel.render(view, panelProps);
+    assert.ok(findByKey(tree, "job-cancel-read-cancel"));
+    assert.ok(findByKey(tree, "job-cancel-write-cancel"));
+    assert.equal(findByKey(tree, "job-cancel-done-cancel"), null);
+    assert.equal(findByKey(tree, "job-cancel-wait-cancel"), null);
+
+    // The cancel button is a sibling of the clickable header, not nested inside it.
+    const readRow = findByKey(tree, "job-cancel-read-row");
+    const readToggle = findByKey(tree, "job-cancel-read-toggle");
+    const readCancel = findByKey(tree, "job-cancel-read-cancel");
+    assert.ok(allNodes(readRow).includes(readCancel));
+    assert.equal(allNodes(readToggle).includes(readCancel), false);
+
+    // Read operation cancels directly without a confirmation dialog.
+    readCancel.props.onPress({ kind: "press" });
+    assert.equal(host.confirmCalls.length, 0);
+    assert.deepEqual(
+      host.requests.filter((r) => r.kind === "cancelOperation").map((r) => r.payload),
+      [{ id: "job-cancel-read" }]
+    );
+
+    // Write operation asks first; declining sends nothing.
+    host.confirmQueue.push(false);
+    findByKey(tree, "job-cancel-write-cancel").props.onPress({ kind: "press" });
+    await flush();
+    assert.equal(host.confirmCalls.length, 1);
+    assert.equal(host.confirmCalls[0].title, "终止操作？");
+    assert.equal(host.confirmCalls[0].confirmLabel, "终止");
+    assert.equal(host.confirmCalls[0].destructive, true);
+    assert.match(host.confirmCalls[0].body, /不会回滚/);
+    assert.equal(host.requests.filter((r) => r.kind === "cancelOperation").length, 1);
+
+    // Confirming sends the request; a stale confirmation after finish sends nothing.
+    host.confirmQueue.push(true);
+    findByKey(tree, "job-cancel-write-cancel").props.onPress({ kind: "press" });
+    await flush();
+    assert.deepEqual(
+      host.requests.filter((r) => r.kind === "cancelOperation").map((r) => r.payload),
+      [{ id: "job-cancel-read" }, { id: "job-cancel-write" }]
+    );
+    host.confirmQueue.push(true);
+    findByKey(tree, "job-cancel-write-cancel").props.onPress({ kind: "press" });
+    host.setSnapshot(
+      makeSnapshot(host, {
+        connections: [sshConnection],
+        operations: [makeOperation({ id: "job-cancel-write", status: "ok" })],
+      })
+    );
+    await flush();
+    assert.equal(host.requests.filter((r) => r.kind === "cancelOperation").length, 2);
+    host.setSnapshot(makeSnapshot(host, { connections: [sshConnection], operations: baseOps }));
+
+    // Context menu: running op has the item and picking it cancels; finished op has no item.
+    host.menuQueue.push(null);
+    tree = host.panel.render(view, panelProps);
+    findByKey(tree, "job-cancel-done-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
+    await flush();
+    assert.equal(host.menuOpens[host.menuOpens.length - 1].items.some((i) => i.id === "cancel-operation"), false);
+
+    host.menuQueue.push("cancel-operation");
+    tree = host.panel.render(view, panelProps);
+    findByKey(tree, "job-cancel-read-row").props.onContextMenu({ kind: "context-menu", x: 1, y: 2 });
+    await flush();
+    assert.ok(host.menuOpens[host.menuOpens.length - 1].items.some((i) => i.id === "cancel-operation"));
+    assert.equal(host.requests.filter((r) => r.kind === "cancelOperation").length, 3);
   } finally {
     cleanupWindow(host);
   }
