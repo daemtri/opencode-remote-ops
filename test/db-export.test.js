@@ -1,0 +1,794 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile, readdir, stat, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createDbDriver } from "../src/lib/db-driver.js";
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function makeTempDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), "remote-ops-db-export-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function extractQuotedName(sql, column) {
+  const re = new RegExp(`${column} = '([^']*)'`);
+  const match = re.exec(sql);
+  return match ? match[1] : "";
+}
+
+function makeFakeMysql(config = {}) {
+  const tables = config.tables || {};
+  const views = config.views || {};
+  const routines = config.routines || [];
+  const triggers = config.triggers || {};
+  const events = config.events || {};
+  const viewDeps = config.viewDeps || [];
+  const state = {
+    calls: [],
+    closeCount: 0,
+    closeArgs: [],
+    factoryCount: 0,
+  };
+  const pageCounts = new Map();
+
+  function handle(sql) {
+    state.calls.push(sql);
+    if (typeof config.fail === "function") {
+      const err = config.fail(sql);
+      if (err) throw err;
+    }
+    if (
+      sql === "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ" ||
+      sql === "START TRANSACTION READ ONLY" ||
+      sql === "COMMIT"
+    ) {
+      return { columns: [], rows: [] };
+    }
+    if (
+      sql.startsWith(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'"
+      )
+    ) {
+      return { columns: ["TABLE_NAME"], rows: Object.keys(tables).sort().map((name) => [name]) };
+    }
+    if (
+      sql.startsWith(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = "
+      )
+    ) {
+      const name = extractQuotedName(sql, "TABLE_NAME");
+      const exists =
+        Object.prototype.hasOwnProperty.call(tables, name) ||
+        Object.prototype.hasOwnProperty.call(views, name);
+      return { columns: ["TABLE_NAME"], rows: exists ? [[name]] : [] };
+    }
+    if (sql.includes("FROM information_schema.COLUMNS")) {
+      const name = extractQuotedName(sql, "TABLE_NAME");
+      const def = tables[name] || { columns: [] };
+      return {
+        columns: ["COLUMN_NAME", "DATA_TYPE", "EXTRA"],
+        rows: (def.columns || []).map((col) => [col.name, col.type, col.extra || ""]),
+      };
+    }
+    if (sql.includes("FROM information_schema.STATISTICS")) {
+      const name = extractQuotedName(sql, "TABLE_NAME");
+      const def = tables[name] || {};
+      return { columns: ["COLUMN_NAME"], rows: (def.pk || []).map((col) => [col]) };
+    }
+    let match = /^SHOW CREATE TABLE `((?:[^`]|``)+)`$/.exec(sql);
+    if (match) {
+      const name = match[1].replace(/``/g, "`");
+      const def = tables[name];
+      if (!def) throw new Error(`unknown table: ${name}`);
+      return { columns: ["Table", "Create Table"], rows: [[name, def.create]] };
+    }
+    if (sql.startsWith("SELECT TABLE_NAME FROM information_schema.VIEWS")) {
+      return { columns: ["TABLE_NAME"], rows: Object.keys(views).sort().map((name) => [name]) };
+    }
+    if (sql.includes("FROM information_schema.VIEW_TABLE_USAGE")) {
+      return { columns: ["VIEW_NAME", "TABLE_NAME"], rows: viewDeps };
+    }
+    match = /^SHOW CREATE VIEW `((?:[^`]|``)+)`$/.exec(sql);
+    if (match) {
+      const name = match[1].replace(/``/g, "`");
+      const create = views[name];
+      if (create === undefined) throw new Error(`unknown view: ${name}`);
+      return {
+        columns: ["View", "Create View", "character_set_client", "collation_connection"],
+        rows: [[name, create, "utf8mb4", "utf8mb4_general_ci"]],
+      };
+    }
+    if (sql.startsWith("SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES")) {
+      return {
+        columns: ["ROUTINE_TYPE", "ROUTINE_NAME"],
+        rows: routines.map((routine) => [routine.type, routine.name]),
+      };
+    }
+    match = /^SHOW CREATE (PROCEDURE|FUNCTION) `((?:[^`]|``)+)`$/.exec(sql);
+    if (match) {
+      const routineType = match[1];
+      const name = match[2].replace(/``/g, "`");
+      const routine = routines.find((item) => item.type === routineType && item.name === name);
+      if (!routine) throw new Error(`unknown routine: ${name}`);
+      const createColumn = routineType === "FUNCTION" ? "Create Function" : "Create Procedure";
+      return {
+        columns: [
+          routineType === "FUNCTION" ? "Function" : "Procedure",
+          "sql_mode",
+          createColumn,
+          "character_set_client",
+          "collation_connection",
+          "Database Collation",
+        ],
+        rows: [[name, "", routine.create, "utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci"]],
+      };
+    }
+    if (sql.startsWith("SELECT TRIGGER_NAME FROM information_schema.TRIGGERS")) {
+      return {
+        columns: ["TRIGGER_NAME"],
+        rows: Object.keys(triggers).sort().map((name) => [name]),
+      };
+    }
+    match = /^SHOW CREATE TRIGGER `((?:[^`]|``)+)`$/.exec(sql);
+    if (match) {
+      const name = match[1].replace(/``/g, "`");
+      const create = triggers[name];
+      if (create === undefined) throw new Error(`unknown trigger: ${name}`);
+      return {
+        columns: [
+          "Trigger",
+          "sql_mode",
+          "SQL Original Statement",
+          "character_set_client",
+          "collation_connection",
+          "Database Collation",
+          "Created",
+        ],
+        rows: [[name, "", create, "utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci", "2026-01-01 00:00:00"]],
+      };
+    }
+    if (sql.startsWith("SELECT EVENT_NAME FROM information_schema.EVENTS")) {
+      return { columns: ["EVENT_NAME"], rows: Object.keys(events).sort().map((name) => [name]) };
+    }
+    match = /^SHOW CREATE EVENT `((?:[^`]|``)+)`$/.exec(sql);
+    if (match) {
+      const name = match[1].replace(/``/g, "`");
+      const create = events[name];
+      if (create === undefined) throw new Error(`unknown event: ${name}`);
+      return {
+        columns: [
+          "Event",
+          "sql_mode",
+          "time_zone",
+          "Create Event",
+          "character_set_client",
+          "collation_connection",
+          "Database Collation",
+        ],
+        rows: [[name, "", "SYSTEM", create, "utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci"]],
+      };
+    }
+    if (sql.startsWith("SELECT ")) {
+      const tableMatch = /FROM `((?:[^`]|``)+)`/.exec(sql);
+      const table = tableMatch ? tableMatch[1].replace(/``/g, "`") : "";
+      if (table && Object.prototype.hasOwnProperty.call(tables, table)) {
+        const pageIndex = pageCounts.get(table) || 0;
+        pageCounts.set(table, pageIndex + 1);
+        if (typeof config.select === "function") {
+          const custom = config.select(table, pageIndex, sql);
+          if (custom !== undefined) {
+            if (custom && typeof custom.then === "function") {
+              return custom.then((value) =>
+                Array.isArray(value) ? { columns: [], rows: value } : value
+              );
+            }
+            return { columns: [], rows: Array.isArray(custom) ? custom : [] };
+          }
+        }
+        const pages = tables[table].pages || [];
+        return { columns: [], rows: pages[pageIndex] || [] };
+      }
+    }
+    throw new Error(`unexpected SQL in fake: ${sql}`);
+  }
+
+  const client = {
+    close(...args) {
+      state.closeCount += 1;
+      state.closeArgs.push(args);
+    },
+    unsafe(sql) {
+      return handle(sql);
+    },
+  };
+  const sqlFactory = (url, connection, timeoutSec) => {
+    state.factoryCount += 1;
+    state.url = url;
+    state.timeoutSec = timeoutSec;
+    return client;
+  };
+  return { sqlFactory, state, client };
+}
+
+const USERS_CREATE =
+  "CREATE TABLE `users` (\n" +
+  "  `id` int NOT NULL,\n" +
+  "  `name` varchar(255) DEFAULT NULL,\n" +
+  "  PRIMARY KEY (`id`)\n" +
+  ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+
+function fullConfig(overrides = {}) {
+  return {
+    tables: {
+      users: {
+        columns: [
+          { name: "id", type: "int", extra: "" },
+          { name: "name", type: "varchar", extra: "" },
+        ],
+        pk: ["id"],
+        create: USERS_CREATE,
+        pages: [[["1", "a'b\\c"], ["2", "bob"]]],
+      },
+    },
+    views: {
+      v_users:
+        "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v_users` AS select `id`,`name` from `users`",
+    },
+    viewDeps: [["v_users", "users"]],
+    routines: [
+      {
+        type: "PROCEDURE",
+        name: "p_clean",
+        create:
+          "CREATE DEFINER=`root`@`localhost` PROCEDURE `p_clean`()\nBEGIN\n  DELETE FROM `users` WHERE `name` = 'x';\nEND",
+      },
+    ],
+    triggers: {
+      trg_u:
+        "CREATE DEFINER=`root`@`localhost` TRIGGER `trg_u` BEFORE INSERT ON `users` FOR EACH ROW SET NEW.name = TRIM(NEW.name)",
+    },
+    events: {
+      ev_clean:
+        "CREATE DEFINER=`root`@`localhost` EVENT `ev_clean` ON SCHEDULE EVERY 1 DAY DO DELETE FROM `users` WHERE id < 0",
+    },
+    ...overrides,
+  };
+}
+
+function exportInput(overrides = {}) {
+  return {
+    requestId: "e1",
+    kind: "mysql",
+    host: "h",
+    port: 3306,
+    username: "u",
+    password: "pw-secret",
+    database: "app",
+    localPath: "",
+    tables: [],
+    includeSchema: true,
+    includeData: true,
+    timeoutSec: 30,
+    ...overrides,
+  };
+}
+
+test("exports MySQL schema, data, views, routines, triggers and events atomically", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "nested", "export.sql");
+  const fake = makeFakeMysql(fullConfig());
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const res = await driver.runExport(exportInput({ requestId: "e1", localPath }));
+
+  assert.equal(res.ok, true);
+  assert.equal(res.localPath, localPath);
+  assert.equal(res.tables, 1);
+  assert.equal(res.rows, 2);
+  assert.equal(res.statements, 21);
+  const text = await readFile(localPath, "utf8");
+  assert.equal(res.bytes, Buffer.byteLength(text));
+  assert.match(text, /^-- Remote Ops SQL export\n-- exportedAt: .+\n-- kind: mysql\n/);
+  assert.match(text, /SET NAMES utf8mb4;\n/);
+  assert.match(text, /DROP TABLE IF EXISTS `users`;\nCREATE TABLE `users`/);
+  assert.match(text, /INSERT INTO `users` \(`id`, `name`\) VALUES \(1, 'a\\'b\\\\c'\),\(2, 'bob'\);/);
+  assert.match(text, /DROP VIEW IF EXISTS `v_users`;/);
+  assert.match(text, /CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_users`/);
+  assert.ok(!text.includes("DEFINER="));
+  assert.match(text, /DELIMITER ;;\nCREATE PROCEDURE `p_clean`/);
+  assert.match(
+    text,
+    /SET UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS;\nSET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS;\nSET SQL_MODE=@OLD_SQL_MODE;\n$/
+  );
+  assert.ok(!text.includes("pw-secret"));
+
+  const calls = fake.state.calls;
+  assert.ok(calls.includes("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"));
+  assert.ok(calls.includes("START TRANSACTION READ ONLY"));
+  assert.ok(calls.includes("COMMIT"));
+  assert.ok(calls.includes("SHOW CREATE TABLE `users`"));
+  assert.ok(calls.includes("SHOW CREATE VIEW `v_users`"));
+  assert.ok(calls.includes("SHOW CREATE PROCEDURE `p_clean`"));
+  assert.ok(calls.includes("SHOW CREATE TRIGGER `trg_u`"));
+  assert.ok(calls.includes("SHOW CREATE EVENT `ev_clean`"));
+  assert.deepEqual(
+    (await readdir(dirname(localPath))).filter((name) => name.includes(".tmp-")),
+    []
+  );
+  assert.ok(!JSON.stringify(res).includes("pw-secret"));
+  assert.equal(fake.state.closeCount, 1);
+});
+
+test("MySQL export honors tables subset and schema/data combination flags", async (t) => {
+  const dir = await makeTempDir(t);
+
+  // Subset: only the selected base table, no views/routines/triggers/events.
+  {
+    const localPath = join(dir, "subset.sql");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "subset",
+        password: "pw",
+        localPath,
+        tables: ["users"],
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 2);
+    assert.equal(res.statements, 13);
+    const text = await readFile(localPath, "utf8");
+    assert.match(text, /DROP TABLE IF EXISTS `users`;/);
+    assert.match(text, /INSERT INTO `users`/);
+    assert.ok(!text.includes("v_users"));
+    assert.ok(!text.includes("p_clean"));
+    assert.ok(!text.includes("trg_u"));
+    assert.ok(!text.includes("ev_clean"));
+    assert.ok(
+      !fake.state.calls.some(
+        (sql) =>
+          sql.includes("information_schema.VIEWS") ||
+          sql.includes("information_schema.ROUTINES") ||
+          sql.includes("information_schema.TRIGGERS") ||
+          sql.includes("information_schema.EVENTS")
+      )
+    );
+  }
+
+  // includeData=false: structure only (whole database), still header/footer/objects.
+  {
+    const localPath = join(dir, "schema-only.sql");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "schema-only",
+        password: "pw",
+        localPath,
+        includeData: false,
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 0);
+    assert.equal(res.statements, 20);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(!text.includes("INSERT INTO"));
+    assert.match(text, /^-- Remote Ops SQL export\n/);
+    assert.match(text, /DROP TABLE IF EXISTS `users`;\nCREATE TABLE `users`/);
+    assert.match(text, /SET SQL_MODE=@OLD_SQL_MODE;\n$/);
+    assert.ok(text.includes("DROP VIEW IF EXISTS `v_users`;"));
+    assert.ok(!fake.state.calls.some((sql) => sql.includes("information_schema.COLUMNS")));
+  }
+
+  // includeSchema=false: data only (whole database), still header/footer.
+  {
+    const localPath = join(dir, "data-only.sql");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "data-only",
+        password: "pw",
+        localPath,
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.tables, 1);
+    assert.equal(res.rows, 2);
+    assert.equal(res.statements, 11);
+    const text = await readFile(localPath, "utf8");
+    assert.ok(text.includes("-- Remote Ops SQL export"));
+    assert.ok(!text.includes("DROP TABLE"));
+    assert.ok(!text.includes("CREATE TABLE"));
+    assert.ok(!text.includes("DROP VIEW"));
+    assert.ok(!text.includes("DELIMITER"));
+    assert.match(
+      text,
+      /INSERT INTO `users` \(`id`, `name`\) VALUES \(1, 'a\\'b\\\\c'\),\(2, 'bob'\);/
+    );
+    assert.match(text, /SET FOREIGN_KEY_CHECKS=0;\n/);
+    assert.ok(!fake.state.calls.some((sql) => sql.startsWith("SHOW CREATE")));
+  }
+});
+
+test("MySQL export encodes binary, JSON and generated columns", async (t) => {
+  const dir = await makeTempDir(t);
+  const localPath = join(dir, "types.sql");
+  const fake = makeFakeMysql({
+    tables: {
+      t: {
+        columns: [
+          { name: "id", type: "int", extra: "" },
+          { name: "b", type: "blob", extra: "" },
+          { name: "j", type: "json", extra: "" },
+          { name: "g", type: "int", extra: "VIRTUAL GENERATED" },
+        ],
+        pk: ["id"],
+        create:
+          "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `b` blob,\n  `j` json,\n  `g` int GENERATED ALWAYS AS (`id` + 1) VIRTUAL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB",
+        pages: [[["1", "00ff", { a: "x'y" }]]],
+      },
+    },
+  });
+  const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+  const res = await driver.runExport(
+    exportInput({
+      requestId: "types",
+      password: "pw",
+      localPath,
+      tables: ["t"],
+      includeSchema: false,
+    })
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.rows, 1);
+  assert.equal(res.statements, 11); // 7 header + 1 insert + 3 footer
+  const text = await readFile(localPath, "utf8");
+  const selectCall = fake.state.calls.find((sql) => sql.startsWith("SELECT CAST(`id` AS CHAR)"));
+  assert.ok(selectCall);
+  assert.match(selectCall, /^SELECT CAST\(`id` AS CHAR\), HEX\(`b`\), `j` FROM `t`/);
+  assert.match(selectCall, /ORDER BY `id` LIMIT 500$/);
+  assert.ok(text.includes("INSERT INTO `t` (`id`, `b`, `j`) VALUES (1, X'00ff', "));
+  assert.ok(!text.includes("`g`"));
+  assert.match(text, /VALUES \(1, X'00ff', '\{\\"a\\":\\"x\\'y\\"\}'\);/);
+});
+
+test("MySQL export paginates with keyset when primary key exists and offset otherwise", async (t) => {
+  const dir = await makeTempDir(t);
+  const firstPage = Array.from({ length: 500 }, (_, i) => [String(i + 1), `n${i + 1}`]);
+
+  // Keyset pagination for a table with a primary key.
+  {
+    const localPath = join(dir, "keyset.sql");
+    const fake = makeFakeMysql({
+      tables: {
+        big: {
+          columns: [
+            { name: "id", type: "int", extra: "" },
+            { name: "name", type: "varchar", extra: "" },
+          ],
+          pk: ["id"],
+          create:
+            "CREATE TABLE `big` (`id` int NOT NULL, `name` varchar(255), PRIMARY KEY (`id`)) ENGINE=InnoDB",
+          pages: [firstPage, [["501", "last"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "keyset",
+        password: "pw",
+        localPath,
+        tables: ["big"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.rows, 501);
+    assert.equal(res.statements, 14); // 7 header + 4 inserts + 3 footer
+    const selects = fake.state.calls.filter((sql) => sql.startsWith("SELECT CAST(`id` AS CHAR)"));
+    assert.equal(selects.length, 2);
+    assert.match(selects[0], /FROM `big` ORDER BY `id` LIMIT 500$/);
+    assert.match(selects[1], /FROM `big` WHERE \(`id`\) > \(500\) ORDER BY `id` LIMIT 500$/);
+    const text = await readFile(localPath, "utf8");
+    assert.equal((text.match(/^INSERT INTO `big`/gm) || []).length, 4);
+  }
+
+  // Offset pagination for a table without a primary key.
+  {
+    const localPath = join(dir, "offset.sql");
+    const fake = makeFakeMysql({
+      tables: {
+        nopk: {
+          columns: [
+            { name: "a", type: "int", extra: "" },
+            { name: "b", type: "varchar", extra: "" },
+          ],
+          pk: [],
+          create: "CREATE TABLE `nopk` (`a` int, `b` varchar(255)) ENGINE=InnoDB",
+          pages: [firstPage, [["501", "last"]]],
+        },
+      },
+    });
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "offset",
+        password: "pw",
+        localPath,
+        tables: ["nopk"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.rows, 501);
+    assert.equal(res.statements, 14);
+    const selects = fake.state.calls.filter((sql) => sql.startsWith("SELECT CAST(`a` AS CHAR)"));
+    assert.equal(selects.length, 2);
+    assert.match(selects[0], /LIMIT 500 OFFSET 0$/);
+    assert.match(selects[1], /LIMIT 500 OFFSET 500$/);
+  }
+});
+
+test("MySQL export rejects existing target, bad tables, spatial columns and cleans up on errors", async (t) => {
+  const dir = await makeTempDir(t);
+
+  // Existing target is never touched and the DB is not contacted.
+  {
+    const localPath = join(dir, "existing.sql");
+    await writeFile(localPath, "keep-me", "utf8");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({ requestId: "exists", localPath })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /目标文件已存在/);
+    assert.equal(await readFile(localPath, "utf8"), "keep-me");
+    assert.equal(fake.state.factoryCount, 0);
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+  }
+
+  // Missing table.
+  {
+    const localPath = join(dir, "ghost.sql");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({ requestId: "ghost", password: "pw", localPath, tables: ["ghost"] })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /表不存在：ghost/);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+    assert.equal(fake.state.closeCount, 1);
+  }
+
+  // View requested as a table.
+  {
+    const localPath = join(dir, "view.sql");
+    const fake = makeFakeMysql(fullConfig());
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({ requestId: "view", password: "pw", localPath, tables: ["v_users"] })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /不是基础表：v_users/);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+  }
+
+  // Spatial column fails data export but allows schema-only export.
+  {
+    const geoConfig = fullConfig({
+      tables: {
+        users: {
+          columns: [
+            { name: "id", type: "int", extra: "" },
+            { name: "g", type: "geometry", extra: "" },
+          ],
+          pk: ["id"],
+          create:
+            "CREATE TABLE `users` (`id` int NOT NULL, `g` geometry NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB",
+          pages: [],
+        },
+      },
+    });
+    const localPath = join(dir, "geo.sql");
+    const fake = makeFakeMysql(geoConfig);
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({ requestId: "geo", password: "pw", localPath, tables: ["users"] })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /不支持导出的列类型：users\.g \(geometry\)/);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+
+    const okPath = join(dir, "geo-schema.sql");
+    const fake2 = makeFakeMysql(geoConfig);
+    const driver2 = createDbDriver({ sqlFactory: fake2.sqlFactory });
+    const okRes = await driver2.runExport(
+      exportInput({
+        requestId: "geo-ok",
+        password: "pw",
+        localPath: okPath,
+        tables: ["users"],
+        includeData: false,
+      })
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.rows, 0);
+    assert.equal(okRes.statements, 12); // 7 header + drop + create + 3 footer
+    const text = await readFile(okPath, "utf8");
+    assert.ok(!text.includes("INSERT INTO"));
+    assert.match(text, /DROP TABLE IF EXISTS `users`;\nCREATE TABLE `users`/);
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+  }
+
+  // Client/database error is redacted and temp files are cleaned up.
+  {
+    const localPath = join(dir, "boom.sql");
+    const fake = makeFakeMysql(
+      fullConfig({
+        fail: (sql) => (sql.startsWith("SHOW CREATE TABLE") ? new Error("boom pw-secret") : null),
+      })
+    );
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const res = await driver.runExport(
+      exportInput({ requestId: "boom", localPath, tables: ["users"] })
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.error, /\[REDACTED\]/);
+    assert.ok(!res.error.includes("pw-secret"));
+    assert.ok(!JSON.stringify(res).includes("pw-secret"));
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+    assert.ok(fake.state.closeCount >= 1);
+  }
+});
+
+test("MySQL export supports cancellation, timeout and rejects duplicate requestId", async (t) => {
+  const dir = await makeTempDir(t);
+
+  // Cancellation of a pending page query.
+  {
+    const localPath = join(dir, "cancel.sql");
+    const started = deferred();
+    const fake = makeFakeMysql(
+      fullConfig({
+        select: (table) => {
+          if (table === "users") {
+            started.resolve();
+            return new Promise(() => {});
+          }
+          return undefined;
+        },
+      })
+    );
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const promise = driver.runExport(
+      exportInput({
+        requestId: "e2",
+        password: "pw",
+        localPath,
+        tables: ["users"],
+      })
+    );
+    await started.promise;
+    assert.equal(driver.cancelQuery("e2"), true);
+    const res = await promise;
+    assert.equal(res.ok, false);
+    assert.equal(res.cancelled, true);
+    assert.equal(res.timedOut, false);
+    assert.equal(res.statements, 9); // 7 header + drop + create before pending page
+    assert.ok(fake.state.closeCount >= 1);
+    assert.ok(fake.state.closeArgs.some((args) => args[0] && args[0].timeout === 0));
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+    assert.equal(driver.cancelQuery("e2"), false);
+  }
+
+  // Timeout via options.timeoutMs.
+  {
+    const localPath = join(dir, "timeout.sql");
+    const fake = makeFakeMysql(
+      fullConfig({
+        select: () => new Promise(() => {}),
+      })
+    );
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory, timeoutMs: 10 });
+    const res = await driver.runExport(
+      exportInput({
+        requestId: "e-timeout",
+        password: "pw",
+        localPath,
+        tables: ["users"],
+        includeSchema: false,
+      })
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, true);
+    assert.equal(res.cancelled, false);
+    assert.ok(fake.state.closeCount >= 1);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+  }
+
+  // Duplicate requestId is rejected while running; cancelAll covers exports.
+  {
+    const localPath = join(dir, "dup.sql");
+    const started = deferred();
+    const fake = makeFakeMysql(
+      fullConfig({
+        select: (table) => {
+          if (table === "users") {
+            started.resolve();
+            return new Promise(() => {});
+          }
+          return undefined;
+        },
+      })
+    );
+    const driver = createDbDriver({ sqlFactory: fake.sqlFactory });
+    const input = exportInput({
+      requestId: "dup",
+      password: "pw",
+      localPath,
+      tables: ["users"],
+      includeSchema: false,
+    });
+    const first = driver.runExport(input);
+    await started.promise;
+    const second = await driver.runExport(input);
+    assert.equal(second.ok, false);
+    assert.equal(second.error, "requestId 正在执行中");
+    assert.equal(driver.cancelAll(), 1);
+    const firstRes = await first;
+    assert.equal(firstRes.ok, false);
+    assert.equal(firstRes.cancelled, true);
+    assert.equal(driver.cancelAll(), 0);
+    await assert.rejects(stat(localPath));
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.includes(".tmp-")),
+      []
+    );
+  }
+});
