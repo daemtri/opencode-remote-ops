@@ -119,25 +119,35 @@ test("scanSqlFile reports fixed error codes without leaking SQL text", async () 
     const missing = await scanSqlFile(join(dir, "nope.sql"), "mysql");
     assert.equal(missing.ok, false);
     assert.equal(missing.code, "READ_FAILED");
+    assert.equal(missing.error, "读取 SQL 文件失败：文件不存在或不是常规文件");
     const empty = join(dir, "empty.sql");
     await writeFile(empty, "-- only comment\n\n", "utf8");
-    assert.equal((await scanSqlFile(empty, "mysql")).code, "EMPTY_FILE");
+    const emptyRes = await scanSqlFile(empty, "mysql");
+    assert.equal(emptyRes.code, "EMPTY_FILE");
+    assert.equal(emptyRes.error, "SQL 文件不包含可执行语句");
     const bad = join(dir, "bad.sql");
     await writeFile(bad, Buffer.from([0x53, 0x45, 0x4c, 0x45, 0x43, 0x54, 0x20, 0xc3, 0x28]));
-    assert.equal((await scanSqlFile(bad, "mysql")).code, "INVALID_ENCODING");
+    const badRes = await scanSqlFile(bad, "mysql");
+    assert.equal(badRes.code, "INVALID_ENCODING");
+    assert.equal(badRes.error, "SQL 文件必须是合法的 UTF-8 文本且不能包含 NUL 字符");
     const nul = join(dir, "nul.sql");
     await writeFile(nul, Buffer.from("SELECT 1;\u0000", "utf8"));
-    assert.equal((await scanSqlFile(nul, "mysql")).code, "INVALID_ENCODING");
+    const nulRes = await scanSqlFile(nul, "mysql");
+    assert.equal(nulRes.code, "INVALID_ENCODING");
+    assert.equal(nulRes.error, "SQL 文件必须是合法的 UTF-8 文本且不能包含 NUL 字符");
     const copy = join(dir, "copy.sql");
     await writeFile(copy, "COPY public.t (a) FROM stdin;\nsecret_data_row\n\\.\n", "utf8");
     const copied = await scanSqlFile(copy, "postgres");
     assert.equal(copied.ok, false);
     assert.equal(copied.code, "UNSUPPORTED_COPY");
+    assert.equal(copied.error, "不支持 PostgreSQL COPY ... FROM stdin 数据块，请使用 INSERT 格式导出（如 pg_dump --inserts）（第 1 行）");
     assert.ok(!copied.error.includes("secret_data_row"));
+    assert.ok(!copied.error.includes("COPY public.t"));
     const bigPath = join(dir, "big.sql");
     await writeFile(bigPath, "SELECT 1;\n" + "x".repeat(20), "utf8");
     const big = await scanSqlFile(bigPath, "mysql", { maxBytes: 10 });
     assert.equal(big.code, "FILE_TOO_LARGE");
+    assert.equal(big.error, "SQL 文件超过大小上限（1 GiB）");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -198,13 +208,15 @@ test("scanSqlFile handles bad input, meta commands, statement limits and untermi
     const metaRes = await scanSqlFile(meta, "postgres");
     assert.equal(metaRes.ok, false);
     assert.equal(metaRes.code, "UNSUPPORTED_META");
-    assert.equal(metaRes.error, "不支持 psql 元命令");
+    assert.equal(metaRes.error, "不支持 psql 元命令（第 2 行）");
+    assert.ok(!metaRes.error.includes("secret_db"));
 
     const large = join(dir, "large.sql");
     await writeFile(large, "SELECT 1234567890;", "utf8");
     const largeRes = await scanSqlFile(large, "mysql", { maxStatementChars: 5 });
     assert.equal(largeRes.code, "STATEMENT_TOO_LARGE");
-    assert.equal(largeRes.error, "SQL 语句超过单条大小上限（64M 字符）");
+    assert.equal(largeRes.error, "SQL 语句超过单条大小上限（64M 字符）（第 1 行）");
+    assert.ok(!largeRes.error.includes("1234567890"));
 
     const tail = join(dir, "tail.sql");
     await writeFile(tail, "/*!40101 SET NAMES utf8mb4 */;\nWITH x AS (SELECT 1) SELECT * FROM x", "utf8");

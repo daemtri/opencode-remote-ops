@@ -1081,7 +1081,8 @@ export async function scanSqlFile(filePath, kind, options = {}) {
     return { ok: true, bytes, statements, counts, destructive };
   } catch (err) {
     if (err instanceof SqlFileError) {
-      const error = SCAN_FIXED_MESSAGES.get(err.code) || err.message || INTERNAL_MESSAGE;
+      const base = SCAN_FIXED_MESSAGES.get(err.code) || err.message || INTERNAL_MESSAGE;
+      const error = err.line > 0 ? `${base}（第 ${err.line} 行）` : base;
       return { ok: false, code: err.code, error };
     }
     return { ok: false, code: "INTERNAL", error: INTERNAL_MESSAGE };
