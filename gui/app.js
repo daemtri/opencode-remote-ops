@@ -190,6 +190,12 @@ module.exports = plugin.defineApp((ctx) => {
     return String(Math.random()).replace(/[^0-9]/g, "") + String(++idCounter);
   }
 
+  function randomHex4() {
+    return Math.floor(Math.random() * 0x10000)
+      .toString(16)
+      .padStart(4, "0");
+  }
+
   const clientId = "remote-ops-app-" + safeRandomId();
 
   function logWarn(message) {
@@ -227,6 +233,38 @@ module.exports = plugin.defineApp((ctx) => {
     return joinPath(String(dir), raw);
   }
 
+  function prepareSqlFilePath(action, payload, dir) {
+    if (!payload || typeof payload !== "object") return "";
+    const workspaceDir = String(dir || "");
+    if (action === "db_export") {
+      const raw = typeof payload.localPath === "string" ? payload.localPath : "";
+      if (raw) {
+        const validationError = commands.validateLocalPath(raw);
+        if (validationError) return validationError;
+        const resolved = resolveTransferLocalPath(raw, workspaceDir);
+        if (!resolved) return t("errors.localPathWorkspaceRequired");
+        payload.localPath = resolved;
+        return "";
+      }
+      if (!workspaceDir) return t("errors.localPathWorkspaceRequired");
+      payload.localPath = joinPath(
+        workspaceDir,
+        commands.defaultSqlExportFileName(System.Now(), randomHex4())
+      );
+      return "";
+    }
+    if (action === "db_import") {
+      const raw = String(payload.localPath ?? "");
+      const validationError = commands.validateLocalPath(raw);
+      if (validationError) return validationError;
+      const resolved = resolveTransferLocalPath(raw, workspaceDir);
+      if (!resolved) return t("errors.localPathWorkspaceRequired");
+      payload.localPath = resolved;
+      return "";
+    }
+    return "";
+  }
+
   function collapse(text, max) {
     const value = String(text === undefined || text === null ? "" : text)
       .replace(/\s+/g, " ")
@@ -234,6 +272,20 @@ module.exports = plugin.defineApp((ctx) => {
     const limit = max || 200;
     if (value.length <= limit) return value;
     return value.slice(0, limit - 1) + "…";
+  }
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return "0 B";
+    if (n < 1024) return String(Math.round(n)) + " B";
+    const units = ["KiB", "MiB", "GiB"];
+    let value = n;
+    let index = -1;
+    while (value >= 1024 && index < units.length - 1) {
+      value /= 1024;
+      index += 1;
+    }
+    return value.toFixed(1) + " " + units[index];
   }
 
   function appendCapped(previous, chunk) {
@@ -1855,6 +1907,30 @@ module.exports = plugin.defineApp((ctx) => {
         ? "schema: " + collapse(p.table, 80)
         : t("summary.schemaListAll");
     }
+    if (action === "db_export") {
+      const tables = Array.isArray(p.tables) ? p.tables : [];
+      const names =
+        tables
+          .slice(0, 5)
+          .map((item) => String(item))
+          .join(t("common.listSeparator")) + (tables.length > 5 ? "…" : "");
+      const scope = tables.length
+        ? t("summary.dbExportScopeTables", { names })
+        : t("summary.dbExportScopeAll");
+      const includeSchema = p.includeSchema !== false;
+      const includeData = p.includeData !== false;
+      const mode =
+        includeSchema && includeData
+          ? t("summary.dbExportModeBoth")
+          : includeSchema
+            ? t("summary.dbExportModeSchema")
+            : t("summary.dbExportModeData");
+      return t("summary.dbExport", {
+        path: collapse(p.localPath, 180),
+        scope,
+        mode,
+      });
+    }
     if (action === "redis_command") {
       const args = Array.isArray(p.args) ? p.args.map((item) => String(item)) : [];
       return "redis: " + collapse(args.join(" "), 180);
@@ -2110,6 +2186,13 @@ module.exports = plugin.defineApp((ctx) => {
         error: reason,
         result: s3ErrorResult(job, errorForResult, null, op, { cancelled: true }),
       });
+    } else if (job.action === "db_export") {
+      await finalizeJob(job, {
+        status: "cancelled",
+        exitCode: null,
+        error: reason,
+        result: sqlFileErrorResult(job, errorForResult, { cancelled: true }),
+      });
     } else {
       await finalizeJob(job, {
         status: "cancelled",
@@ -2140,6 +2223,28 @@ module.exports = plugin.defineApp((ctx) => {
       timedOut: ex.timedOut === true,
       cancelled: ex.cancelled === true,
       error: message || "",
+    };
+  }
+
+  function sqlFileErrorResult(job, message, extra) {
+    const ex = extra || {};
+    const payload = job && job.payload && typeof job.payload === "object" ? job.payload : {};
+    return {
+      action: job ? job.action : "",
+      localPath: String(payload.localPath || ""),
+      bytes: 0,
+      tables: 0,
+      rows: 0,
+      statements: 0,
+      executed: 0,
+      failedStatement: 0,
+      failedLine: 0,
+      affectedRows: 0,
+      exitCode: null,
+      cancelled: false,
+      timedOut: false,
+      error: message || "",
+      ...ex,
     };
   }
 
@@ -3174,6 +3279,10 @@ module.exports = plugin.defineApp((ctx) => {
     }
     if (jobs.has(id)) return;
     const payload = req.payload && typeof req.payload === "object" ? { ...req.payload } : {};
+    const sqlPathError =
+      action === "db_export" || action === "db_import"
+        ? prepareSqlFilePath(action, payload, dir || "")
+        : "";
     if ((action === "ssh_upload" || action === "ssh_download") && payload.localPath !== undefined) {
       const resolved = resolveTransferLocalPath(payload.localPath, dir || "");
       if (resolved) payload.localPath = resolved;
@@ -3213,6 +3322,8 @@ module.exports = plugin.defineApp((ctx) => {
       builtinRequestId: "",
       builtinKind: "",
       builtinCancelSent: false,
+      forceManual: false,
+      importScan: null,
     };
     jobs.set(id, job);
     trimOperations();
@@ -3248,7 +3359,10 @@ module.exports = plugin.defineApp((ctx) => {
       return;
     }
     if (
-      (job.action === "db_query" || job.action === "db_schema") &&
+      (job.action === "db_query" ||
+        job.action === "db_schema" ||
+        job.action === "db_export" ||
+        job.action === "db_import") &&
       conn.kind !== "mysql" &&
       conn.kind !== "postgres"
     ) {
@@ -3273,6 +3387,17 @@ module.exports = plugin.defineApp((ctx) => {
       op.status = "error";
       op.error = msg;
       finalizeJob(job, { status: "error", exitCode: null, error: msg, result: { error: msg } });
+      return;
+    }
+    if (sqlPathError) {
+      op.status = "error";
+      op.error = sqlPathError;
+      finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: sqlPathError,
+        result: sqlFileErrorResult(job, sqlPathError),
+      });
       return;
     }
     const settings = readSettings();
@@ -3536,6 +3661,7 @@ module.exports = plugin.defineApp((ctx) => {
         } else if (job.action === "redis_command") await executeRedisJob(job);
         else if (job.action.startsWith("s3_")) await executeS3Job(job);
         else if (job.action === "db_query" || job.action === "db_schema") await executeDbJob(job);
+        else if (job.action === "db_export") await executeDbExportJob(job);
         else {
           const msg = t("errors.unsupportedOperation");
           await finalizeJob(job, {
@@ -3571,7 +3697,9 @@ module.exports = plugin.defineApp((ctx) => {
               ? redisErrorResult(job, msg, null, job.op, { cancelled })
               : job.action.startsWith("s3_")
                 ? s3ErrorResult(job, msg, null, job.op, { cancelled })
-                : dbErrorResult(job, msg, null, job.op, { cancelled });
+                : job.action === "db_export"
+                  ? sqlFileErrorResult(job, msg, { cancelled })
+                  : dbErrorResult(job, msg, null, job.op, { cancelled });
         await finalizeJob(job, {
           status: cancelled ? "cancelled" : "error",
           exitCode: null,
@@ -4065,6 +4193,154 @@ module.exports = plugin.defineApp((ctx) => {
         error: "",
         ...(r.truncated === true ? { truncated: true } : {}),
       },
+    });
+  }
+
+  async function executeDbExportJob(job) {
+    const op = job.op;
+    const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+    const localPath = String(payload.localPath || "");
+    const failEarly = async (msg) => {
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: sqlFileErrorResult(job, msg),
+      });
+    };
+    const conn = readConnections().find((c) => c.id === job.connectionId);
+    if (!conn) {
+      await failEarly(t("errors.connectionDeletedGeneric"));
+      return;
+    }
+    if (job.cancelRequested) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const ready = await ensureConnectionReady(job);
+    if (job.cancelRequested || ready === "__cancelled__") {
+      await finalizeCancelled(job);
+      return;
+    }
+    if (ready) {
+      await failEarly(ready);
+      return;
+    }
+    const rt = runtime.get(job.connectionId);
+    if (!rt || rt.status !== "connected" || !rt.secrets) {
+      await failEarly(t("errors.connectionNotOpen"));
+      return;
+    }
+    if (job.cancelRequested) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const timeoutSec = Math.max(1, Number(payload.timeoutSec) || 600);
+    let effective = conn;
+    if (conn.sshTunnel) {
+      if (!rt.tunnel || !rt.tunnelPort) {
+        await failEarly(t("errors.sshTunnelNotRunning"));
+        return;
+      }
+      effective = { ...conn, dbHost: "127.0.0.1", dbPort: rt.tunnelPort };
+    }
+    const requestId = "db-" + job.id + "-" + safeRandomId().slice(0, 8);
+    job.builtinKind = "db";
+    job.builtinRequestId = requestId;
+    let res;
+    try {
+      res = await rpcLongOperation(
+        "dbExportRun",
+        {
+          requestId,
+          kind: conn.kind,
+          host: effective.dbHost,
+          port: Number(effective.dbPort || (conn.kind === "postgres" ? 5432 : 3306)),
+          username: conn.dbUser,
+          password: rt.secrets.dbPassword || "",
+          database: conn.dbName,
+          localPath,
+          tables: Array.isArray(payload.tables) ? payload.tables : [],
+          includeSchema: payload.includeSchema !== false,
+          includeData: payload.includeData !== false,
+          timeoutSec,
+        },
+        job.dir,
+        timeoutSec
+      );
+    } catch (e) {
+      if (job.cancelRequested) {
+        await finalizeCancelled(job);
+      } else {
+        await failEarly(errorText(e));
+      }
+      return;
+    } finally {
+      if (job.builtinRequestId === requestId) {
+        job.builtinRequestId = "";
+        job.builtinKind = "";
+      }
+    }
+    if (job.cancelRequested || (res && res.cancelled === true)) {
+      await finalizeCancelled(job);
+      return;
+    }
+    const r = res && typeof res === "object" ? res : {};
+    const stats = {
+      bytes: Number(r.bytes) || 0,
+      tables: Number(r.tables) || 0,
+      rows: Number(r.rows) || 0,
+      statements: Number(r.statements) || 0,
+    };
+    if (r.timedOut === true) {
+      await finalizeJob(job, {
+        status: "timeout",
+        exitCode: null,
+        error: "",
+        result: sqlFileErrorResult(job, "", { ...stats, timedOut: true }),
+      });
+      return;
+    }
+    if (r.error) {
+      const msg = String(r.error);
+      op.status = "error";
+      op.error = msg;
+      await finalizeJob(job, {
+        status: "error",
+        exitCode: null,
+        error: msg,
+        result: sqlFileErrorResult(job, msg, stats),
+      });
+      return;
+    }
+    const result = {
+      action: "db_export",
+      localPath,
+      bytes: stats.bytes,
+      tables: stats.tables,
+      rows: stats.rows,
+      statements: stats.statements,
+      exitCode: 0,
+      cancelled: false,
+      timedOut: false,
+      error: "",
+    };
+    op.stdout = appendCapped(
+      "",
+      t("op.dbExportResult", {
+        tables: stats.tables,
+        rows: stats.rows,
+        bytes: formatByteSize(stats.bytes),
+        path: localPath,
+      })
+    );
+    await finalizeJob(job, {
+      status: "ok",
+      exitCode: 0,
+      error: "",
+      result,
     });
   }
 
@@ -5380,7 +5656,9 @@ module.exports = plugin.defineApp((ctx) => {
 
   function cancelMethodForOperation(method) {
     if (method === "sshExec" || method === "sshTransfer") return "sshCancel";
-    if (method === "dbRun") return "dbCancel";
+    if (method === "dbRun" || method === "dbExportRun" || method === "dbImportRun") {
+      return "dbCancel";
+    }
     if (method === "redisRun") return "redisCancel";
     if (method === "s3Run") return "s3Cancel";
     return "";

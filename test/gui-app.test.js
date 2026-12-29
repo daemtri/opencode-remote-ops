@@ -93,6 +93,9 @@ function createHost(options = {}) {
       dbCancelCalls: [],
       dbRunHandler: null,
       dbCancelHandler: null,
+      dbExportRunHandler: null,
+      dbImportRunHandler: null,
+      dbImportScanHandler: null,
       redisCancelCalls: [],
       redisRunHandler: null,
       redisCancelHandler: null,
@@ -411,7 +414,17 @@ function createHost(options = {}) {
       if (method === "operationStart") {
         const data = input || {};
         const base = String(data.method || "");
-        const allowed = ["sshExec", "sshTransfer", "dbRun", "redisRun", "s3Run", "permissionAssert"];
+        const allowed = [
+          "sshExec",
+          "sshTransfer",
+          "dbRun",
+          "dbExportRun",
+          "dbImportRun",
+          "dbImportScan",
+          "redisRun",
+          "s3Run",
+          "permissionAssert",
+        ];
         host.rpc.calls.push({ method, input: clone(input), options: clone(opts) || null });
         if (!allowed.includes(base)) {
           const output = { ok: false, error: "unsupported async operation" };
@@ -550,6 +563,57 @@ function createHost(options = {}) {
           typeof host.rpc.dbCancelHandler === "function"
             ? await host.rpc.dbCancelHandler(input, opts, host)
             : { ok: true };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "dbExportRun") {
+        const output =
+          typeof host.rpc.dbExportRunHandler === "function"
+            ? await host.rpc.dbExportRunHandler(input, opts, host)
+            : {
+                ok: false,
+                localPath: "",
+                bytes: 0,
+                tables: 0,
+                rows: 0,
+                statements: 0,
+                error: "unexpected dbExportRun",
+                cancelled: false,
+                timedOut: false,
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "dbImportRun") {
+        const output =
+          typeof host.rpc.dbImportRunHandler === "function"
+            ? await host.rpc.dbImportRunHandler(input, opts, host)
+            : {
+                ok: false,
+                localPath: "",
+                bytes: 0,
+                statements: 0,
+                executed: 0,
+                failedStatement: 0,
+                failedLine: 0,
+                affectedRows: 0,
+                error: "unexpected dbImportRun",
+                cancelled: false,
+                timedOut: false,
+              };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "dbImportScan") {
+        const output =
+          typeof host.rpc.dbImportScanHandler === "function"
+            ? await host.rpc.dbImportScanHandler(input, opts, host)
+            : {
+                ok: false,
+                bytes: 0,
+                statements: 0,
+                counts: {},
+                destructive: false,
+                code: "INTERNAL",
+                error: "unexpected dbImportScan",
+              };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       if (method === "redisRun") {
@@ -8038,5 +8102,678 @@ test("vaultImport errors, stale requests, cancel, busy and apply-time cancel gua
     host.beforeSecretSet = null;
   } finally {
     cleanupHost(host);
+  }
+});
+
+test("db_export resolves paths, confirms under normal policy and executes export", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    const exportCalls = [];
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.dbExportRunHandler = (input) => {
+      exportCalls.push(input);
+      return {
+        ok: true,
+        localPath: input.localPath,
+        bytes: 2048,
+        tables: 1,
+        rows: 2,
+        statements: 3,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+      };
+    };
+    host.latest.request("saveConnection", {
+      name: "builtin-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "s3cretpw",
+      sshTunnel: "",
+    });
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const current = host.latest.connections.find((item) => item.id === conn.id);
+      return current && current.status === "connected";
+    });
+
+    host.slowPollDirs = { "<default>": 400 };
+    host.latest.request("watchDirectory", { directory: "/ws" });
+    await waitFor(() =>
+      host.rpc.pollCalls.some((call) => call.options && call.options.directory === "/ws")
+    );
+
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-1",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: {
+          localPath: "backup/out.sql",
+          tables: ["users"],
+          includeSchema: true,
+          includeData: true,
+          timeoutSec: 45,
+        },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((item) => item.jobId === "job-export-1"));
+    const confirm = host.latest.pendingConfirms.find((item) => item.jobId === "job-export-1");
+    assert.match(confirm.summary, /sql 导出 \/ws\/backup\/out\.sql（表 users，结构\+数据）/);
+    assert.match(confirm.command, /sql 导出 \/ws\/backup\/out\.sql（表 users，结构\+数据）/);
+    assert.equal(exportCalls.length, 0);
+    host.latest.request("confirm", { jobId: "job-export-1", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === "job-export-1"));
+
+    assert.equal(exportCalls.length, 1);
+    const call = exportCalls[0];
+    assert.equal(call.localPath, "/ws/backup/out.sql");
+    assert.deepEqual(call.tables, ["users"]);
+    assert.equal(call.includeSchema, true);
+    assert.equal(call.includeData, true);
+    assert.equal(call.timeoutSec, 45);
+    assert.equal(call.host, "db.local");
+    assert.equal(call.port, 3306);
+    assert.equal(call.username, "app");
+    assert.equal(call.password, "s3cretpw");
+    assert.equal(call.database, "app");
+    assert.equal(call.kind, "mysql");
+    assert.match(call.requestId, /^db-job-export-1-/);
+
+    const finish = host.rpc.finishCalls.find((item) => item.input.id === "job-export-1");
+    assert.deepEqual(finish.input.result, {
+      action: "db_export",
+      localPath: "/ws/backup/out.sql",
+      bytes: 2048,
+      tables: 1,
+      rows: 2,
+      statements: 3,
+      exitCode: 0,
+      cancelled: false,
+      timedOut: false,
+      error: "",
+    });
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-export-1" && op.status === "ok")
+    );
+    const op = host.latest.operations.find((item) => item.id === "job-export-1");
+    assert.equal(op.status, "ok");
+    assert.equal(op.write, false);
+    assert.equal(op.readOnly, true);
+    assert.match(op.output, /已导出 1 张表 \/ 2 行 \/ 2\.0 KiB 到 \/ws\/backup\/out\.sql/);
+    assert.match(op.summary, /sql 导出 \/ws\/backup\/out\.sql（表 users，结构\+数据）/);
+    const audit = host.storeValues.audit.find((entry) => entry.id === "job-export-1");
+    assert.equal(audit.status, "ok");
+    assert.equal(audit.tool, "db_export");
+    assert.ok(!JSON.stringify(host.latest).includes("s3cretpw"));
+    assert.ok(!JSON.stringify(host.storeValues).includes("s3cretpw"));
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("db_export handles default filename, remembered approval, read-only connections and failures", async () => {
+  const host = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    const mysqlPayload = (extra = {}) => ({
+      name: "builtin-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "s3cretpw",
+      sshTunnel: "",
+      ...extra,
+    });
+    const exportCalls = [];
+    let exportMode = "ok";
+    let pendingExport = null;
+    host.rpc.dbRunHandler = () => ({
+      columns: ["1"],
+      rows: [["1"]],
+      affectedRows: 0,
+      error: "",
+      cancelled: false,
+      timedOut: false,
+    });
+    host.rpc.dbExportRunHandler = (input) => {
+      exportCalls.push(input);
+      if (exportMode === "error") {
+        return {
+          ok: false,
+          localPath: input.localPath,
+          bytes: 10,
+          tables: 0,
+          rows: 0,
+          statements: 0,
+          error: "permission denied",
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      if (exportMode === "timeout") {
+        return {
+          ok: false,
+          localPath: input.localPath,
+          bytes: 0,
+          tables: 0,
+          rows: 0,
+          statements: 0,
+          error: "",
+          cancelled: false,
+          timedOut: true,
+        };
+      }
+      if (exportMode === "hang") {
+        return new Promise((resolve) => {
+          pendingExport = { input, resolve };
+        });
+      }
+      return {
+        ok: true,
+        localPath: input.localPath,
+        bytes: 2048,
+        tables: 1,
+        rows: 2,
+        statements: 3,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+      };
+    };
+    host.rpc.dbCancelHandler = (input) => {
+      if (pendingExport && pendingExport.input.requestId === input.requestId) {
+        const pending = pendingExport;
+        pendingExport = null;
+        pending.resolve({
+          ok: false,
+          localPath: pending.input.localPath,
+          bytes: 0,
+          tables: 0,
+          rows: 0,
+          statements: 0,
+          error: "",
+          cancelled: true,
+          timedOut: false,
+        });
+      }
+      return { ok: true };
+    };
+
+    host.latest.request("saveConnection", mysqlPayload());
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("connect", { id: conn.id });
+    await waitFor(() => {
+      const current = host.latest.connections.find((item) => item.id === conn.id);
+      return current && current.status === "connected";
+    });
+
+    host.slowPollDirs = { "<default>": 400 };
+    host.latest.request("watchDirectory", { directory: "/ws" });
+    await waitFor(() =>
+      host.rpc.pollCalls.some((call) => call.options && call.options.directory === "/ws")
+    );
+
+    // Omitted localPath gets a generated workspace filename under /ws.
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-default",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: {},
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-export-default")
+    );
+    const defaultConfirm = host.latest.pendingConfirms.find(
+      (item) => item.jobId === "job-export-default"
+    );
+    const defaultPathMatch = defaultConfirm.summary.match(
+      /\/ws\/db-export-\d{8}-\d{6}-[0-9a-f]{4}\.sql/
+    );
+    assert.ok(defaultPathMatch);
+    assert.match(
+      defaultConfirm.summary,
+      /sql 导出 \/ws\/db-export-\d{8}-\d{6}-[0-9a-f]{4}\.sql（整库，结构\+数据）/
+    );
+    assert.equal(exportCalls.length, 0);
+    host.latest.request("confirm", { jobId: "job-export-default", allow: true });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((item) => item.input.id === "job-export-default")
+    );
+    const defaultFinish = host.rpc.finishCalls.find(
+      (item) => item.input.id === "job-export-default"
+    );
+    assert.equal(defaultFinish.input.result.localPath, defaultPathMatch[0]);
+    assert.equal(defaultFinish.input.result.exitCode, 0);
+    const defaultCall = exportCalls.find((call) => call.localPath === defaultPathMatch[0]);
+    assert.ok(defaultCall);
+    assert.deepEqual(defaultCall.tables, []);
+    assert.equal(defaultCall.includeSchema, true);
+    assert.equal(defaultCall.includeData, true);
+    assert.equal(defaultCall.timeoutSec, 600);
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-export-default" && op.status === "ok")
+    );
+    const defaultOp = host.latest.operations.find((op) => op.id === "job-export-default");
+    assert.ok(
+      defaultOp.output.includes("已导出 1 张表 / 2 行 / 2.0 KiB 到 " + defaultPathMatch[0])
+    );
+
+    // Remembered read approval starts the export without prompting again.
+    host.stores.approvals.Set([
+      {
+        key: conn.id + "|db_export|read",
+        connectionId: conn.id,
+        tool: "db_export",
+        write: false,
+        createdAt: 1,
+      },
+    ]);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-remembered",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: {
+          localPath: "dump.sql",
+          tables: ["t1", "t2", "t3", "t4", "t5", "t6"],
+          includeSchema: true,
+          includeData: false,
+          timeoutSec: 30,
+        },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((item) => item.input.id === "job-export-remembered")
+    );
+    assert.equal(
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-export-remembered"),
+      false
+    );
+    const rememberedCall = exportCalls.find((call) => call.localPath === "/ws/dump.sql");
+    assert.ok(rememberedCall);
+    assert.deepEqual(rememberedCall.tables, ["t1", "t2", "t3", "t4", "t5", "t6"]);
+    assert.equal(rememberedCall.includeSchema, true);
+    assert.equal(rememberedCall.includeData, false);
+    assert.equal(rememberedCall.timeoutSec, 30);
+    await waitFor(() =>
+      host.latest.operations.some(
+        (op) => op.id === "job-export-remembered" && op.status === "ok"
+      )
+    );
+    const rememberedOp = host.latest.operations.find(
+      (op) => op.id === "job-export-remembered"
+    );
+    assert.match(
+      rememberedOp.summary,
+      /sql 导出 \/ws\/dump\.sql（表 t1；t2；t3；t4；t5…，仅结构）/
+    );
+    const rememberedAudit = host.storeValues.audit.find(
+      (entry) => entry.id === "job-export-remembered"
+    );
+    assert.equal(rememberedAudit.status, "ok");
+    assert.equal(rememberedAudit.approvalSource, "remembered");
+    host.stores.approvals.Set([]);
+
+    // Exports are read-only operations and remain allowed on read-only connections.
+    host.latest.request(
+      "saveConnection",
+      mysqlPayload({ name: "readonly-db", readOnly: true, dbPassword: "ropw" })
+    );
+    await waitFor(() => host.latest.connections.length === 2);
+    const roConn = host.latest.connections.find((item) => item.name === "readonly-db");
+    assert.equal(roConn.readOnly, true);
+    host.latest.request("connect", { id: roConn.id });
+    await waitFor(() => {
+      const current = host.latest.connections.find((item) => item.id === roConn.id);
+      return current && current.status === "connected";
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-ro",
+        action: "db_export",
+        connectionId: roConn.id,
+        payload: { localPath: "ro.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => host.latest.pendingConfirms.some((item) => item.jobId === "job-export-ro"));
+    host.latest.request("confirm", { jobId: "job-export-ro", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === "job-export-ro"));
+    const roFinish = host.rpc.finishCalls.find((item) => item.input.id === "job-export-ro");
+    assert.equal(roFinish.input.result.error, "");
+    assert.equal(roFinish.input.result.exitCode, 0);
+    const roCall = exportCalls.find((call) => call.localPath === "/ws/ro.sql");
+    assert.ok(roCall);
+    assert.equal(roCall.password, "ropw");
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-export-ro" && op.status === "ok")
+    );
+
+    // RPC error results keep stats and report an error operation.
+    exportMode = "error";
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-fail",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: { localPath: "/tmp/fail.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-export-fail")
+    );
+    host.latest.request("confirm", { jobId: "job-export-fail", allow: true });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((item) => item.input.id === "job-export-fail")
+    );
+    const failFinish = host.rpc.finishCalls.find((item) => item.input.id === "job-export-fail");
+    assert.equal(failFinish.input.result.action, "db_export");
+    assert.equal(failFinish.input.result.localPath, "/tmp/fail.sql");
+    assert.equal(failFinish.input.result.bytes, 10);
+    assert.equal(failFinish.input.result.tables, 0);
+    assert.equal(failFinish.input.result.rows, 0);
+    assert.equal(failFinish.input.result.statements, 0);
+    assert.equal(failFinish.input.result.exitCode, null);
+    assert.equal(failFinish.input.result.cancelled, false);
+    assert.equal(failFinish.input.result.timedOut, false);
+    assert.equal(failFinish.input.result.error, "permission denied");
+    await waitFor(() =>
+      host.latest.operations.some((op) => op.id === "job-export-fail" && op.status === "error")
+    );
+    const failOp = host.latest.operations.find((op) => op.id === "job-export-fail");
+    assert.equal(failOp.error, "permission denied");
+    const failAudit = host.storeValues.audit.find((entry) => entry.id === "job-export-fail");
+    assert.equal(failAudit.status, "error");
+    assert.match(failAudit.error, /permission denied/);
+
+    // Timed out exports map to the timeout state.
+    exportMode = "timeout";
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-timeout",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: { localPath: "/tmp/slow.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-export-timeout")
+    );
+    host.latest.request("confirm", { jobId: "job-export-timeout", allow: true });
+    await waitFor(() =>
+      host.rpc.finishCalls.some((item) => item.input.id === "job-export-timeout")
+    );
+    const timeoutFinish = host.rpc.finishCalls.find(
+      (item) => item.input.id === "job-export-timeout"
+    );
+    assert.equal(timeoutFinish.input.result.action, "db_export");
+    assert.equal(timeoutFinish.input.result.localPath, "/tmp/slow.sql");
+    assert.equal(timeoutFinish.input.result.timedOut, true);
+    assert.equal(timeoutFinish.input.result.cancelled, false);
+    assert.equal(timeoutFinish.input.result.exitCode, null);
+    assert.equal(timeoutFinish.input.result.error, "");
+    await waitFor(() =>
+      host.latest.operations.some(
+        (op) => op.id === "job-export-timeout" && op.status === "timeout"
+      )
+    );
+    const timeoutOp = host.latest.operations.find((op) => op.id === "job-export-timeout");
+    assert.equal(timeoutOp.error, "");
+
+    // Cancelling a running export sends dbCancel and finalizes as cancelled.
+    exportMode = "hang";
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-export-cancel",
+        action: "db_export",
+        connectionId: conn.id,
+        payload: { localPath: "/tmp/cancel.sql", timeoutSec: 30 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-export-cancel")
+    );
+    host.latest.request("confirm", { jobId: "job-export-cancel", allow: true });
+    await waitFor(() => pendingExport !== null);
+    const cancelRequestId = pendingExport.input.requestId;
+    host.rpc.cancelSet.add("job-export-cancel");
+    await waitFor(() =>
+      host.rpc.finishCalls.some((item) => item.input.id === "job-export-cancel")
+    );
+    const cancelFinish = host.rpc.finishCalls.find(
+      (item) => item.input.id === "job-export-cancel"
+    );
+    assert.equal(cancelFinish.input.result.action, "db_export");
+    assert.equal(cancelFinish.input.result.localPath, "/tmp/cancel.sql");
+    assert.equal(cancelFinish.input.result.cancelled, true);
+    assert.equal(cancelFinish.input.result.timedOut, false);
+    assert.equal(cancelFinish.input.result.exitCode, null);
+    assert.equal(cancelFinish.input.result.error, "");
+    assert.ok(
+      host.rpc.dbCancelCalls.some((call) => call.input.requestId === cancelRequestId)
+    );
+    await waitFor(() =>
+      host.latest.operations.some(
+        (op) => op.id === "job-export-cancel" && op.status === "cancelled"
+      )
+    );
+    const cancelOp = host.latest.operations.find((op) => op.id === "job-export-cancel");
+    assert.equal(cancelOp.error, "已取消");
+  } finally {
+    cleanupHost(host);
+  }
+
+  const bare = start({
+    platform: "windows",
+    driverStatusResponse: {
+      builtin: true,
+      mysql: true,
+      postgres: true,
+      runtime: "bun",
+      version: "1.4.4",
+    },
+  });
+  try {
+    bare.latest.request("saveConnection", {
+      name: "builtin-db",
+      kind: "mysql",
+      readOnly: false,
+      dbHost: "db.local",
+      dbPort: "3306",
+      dbName: "app",
+      dbUser: "app",
+      dbPassword: "s3cretpw",
+      sshTunnel: "",
+    });
+    await waitFor(() => bare.latest.connections.length === 1);
+    const dbConn = bare.latest.connections[0];
+    bare.latest.request("saveConnection", {
+      name: "cache",
+      kind: "redis",
+      readOnly: false,
+      dbHost: "redis.local",
+      dbPort: "6379",
+      dbName: "0",
+      dbUser: "",
+      dbPassword: "",
+      sshTunnel: "",
+    });
+    await waitFor(() => bare.latest.connections.length === 2);
+    const redisConn = bare.latest.connections.find((item) => item.kind === "redis");
+
+    // Relative paths and omitted paths without a workspace fail before confirmation/RPC.
+    bare.rpc.incoming.push(
+      makeReq({
+        id: "job-export-no-ws",
+        action: "db_export",
+        connectionId: dbConn.id,
+        payload: { localPath: "out.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() => bare.rpc.finishCalls.some((item) => item.input.id === "job-export-no-ws"));
+    const noWsFinish = bare.rpc.finishCalls.find((item) => item.input.id === "job-export-no-ws");
+    assert.equal(noWsFinish.input.result.action, "db_export");
+    assert.equal(noWsFinish.input.result.localPath, "out.sql");
+    assert.equal(noWsFinish.input.result.error, "相对本地路径需要当前会话工作区目录");
+    assert.equal(noWsFinish.input.result.bytes, 0);
+    assert.equal(noWsFinish.input.result.tables, 0);
+    assert.equal(noWsFinish.input.result.rows, 0);
+    assert.equal(noWsFinish.input.result.statements, 0);
+    assert.equal(noWsFinish.input.result.exitCode, null);
+    assert.equal(noWsFinish.input.result.cancelled, false);
+    assert.equal(noWsFinish.input.result.timedOut, false);
+    await waitFor(() =>
+      bare.latest.operations.some((op) => op.id === "job-export-no-ws" && op.status === "error")
+    );
+    const noWsOp = bare.latest.operations.find((op) => op.id === "job-export-no-ws");
+    assert.equal(noWsOp.error, "相对本地路径需要当前会话工作区目录");
+    assert.equal(bare.rpc.calls.some((call) => call.method === "dbExportRun"), false);
+    assert.equal(
+      bare.latest.pendingConfirms.some((item) => item.jobId === "job-export-no-ws"),
+      false
+    );
+
+    bare.rpc.incoming.push(
+      makeReq({
+        id: "job-export-no-ws-default",
+        action: "db_export",
+        connectionId: dbConn.id,
+        payload: {},
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      bare.rpc.finishCalls.some((item) => item.input.id === "job-export-no-ws-default")
+    );
+    const noWsDefault = bare.rpc.finishCalls.find(
+      (item) => item.input.id === "job-export-no-ws-default"
+    );
+    assert.equal(noWsDefault.input.result.localPath, "");
+    assert.equal(noWsDefault.input.result.error, "相对本地路径需要当前会话工作区目录");
+    assert.equal(bare.rpc.calls.some((call) => call.method === "dbExportRun"), false);
+
+    // Non-database connections are rejected for both SQL file tools.
+    bare.rpc.incoming.push(
+      makeReq({
+        id: "job-export-redis",
+        action: "db_export",
+        connectionId: redisConn.id,
+        payload: { localPath: "/tmp/x.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: true },
+      })
+    );
+    await waitFor(() =>
+      bare.rpc.finishCalls.some((item) => item.input.id === "job-export-redis")
+    );
+    const redisMismatch = bare.rpc.finishCalls.find(
+      (item) => item.input.id === "job-export-redis"
+    );
+    assert.equal(
+      redisMismatch.input.result.error,
+      "连接类型不匹配：该连接是 redis 连接，不能执行 SQL 查询或查看表结构。"
+    );
+    await waitFor(() =>
+      bare.latest.operations.some((op) => op.id === "job-export-redis" && op.status === "error")
+    );
+
+    bare.rpc.incoming.push(
+      makeReq({
+        id: "job-import-redis",
+        action: "db_import",
+        connectionId: redisConn.id,
+        payload: { localPath: "/tmp/x.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      bare.rpc.finishCalls.some((item) => item.input.id === "job-import-redis")
+    );
+    const importMismatch = bare.rpc.finishCalls.find(
+      (item) => item.input.id === "job-import-redis"
+    );
+    assert.equal(
+      importMismatch.input.result.error,
+      "连接类型不匹配：该连接是 redis 连接，不能执行 SQL 查询或查看表结构。"
+    );
+
+    // db_import path resolution is shared; missing workspace fails before preflight.
+    bare.rpc.incoming.push(
+      makeReq({
+        id: "job-import-no-ws",
+        action: "db_import",
+        connectionId: dbConn.id,
+        payload: { localPath: "dump.sql", timeoutSec: 20 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      bare.rpc.finishCalls.some((item) => item.input.id === "job-import-no-ws")
+    );
+    const importNoWs = bare.rpc.finishCalls.find(
+      (item) => item.input.id === "job-import-no-ws"
+    );
+    assert.equal(importNoWs.input.result.action, "db_import");
+    assert.equal(importNoWs.input.result.localPath, "dump.sql");
+    assert.equal(importNoWs.input.result.error, "相对本地路径需要当前会话工作区目录");
+    assert.equal(bare.rpc.calls.some((call) => call.method === "dbImportRun"), false);
+    assert.equal(bare.rpc.calls.some((call) => call.method === "dbImportScan"), false);
+  } finally {
+    cleanupHost(bare);
   }
 });
