@@ -3395,7 +3395,7 @@ module.exports = plugin.defineWindow((ctx) => {
         reason: String(item.reason || "").trim(),
         command,
         summary: String(item.summary || ""),
-        allowRemember: !forceManual && item.allowAlways === true,
+        allowRemember: item.allowAlways === true,
         resolve,
       };
       rev.Fire();

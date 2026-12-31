@@ -2102,7 +2102,7 @@ test("SSH transfer confirmations use upload and download wording", async () => {
   }
 });
 
-test("force-manual import confirmation hides always-allow and uses import copy", async () => {
+test("import confirmation uses import copy and honors allowAlways", async () => {
   const importItem = (jobId) => ({
     jobId,
     connectionId: "c1",
@@ -2114,6 +2114,7 @@ test("force-manual import confirmation hides always-allow and uses import copy",
     write: true,
     reason: "SQL 文件导入必须由人工审核确认",
     forceManual: true,
+    allowAlways: true,
   });
   const host = startWindow({
     connections: [dbConnection],
@@ -2132,8 +2133,8 @@ test("force-manual import confirmation hides always-allow and uses import copy",
     assert.equal(findByKey(dialogTree, "write-confirm-icon-glyph").props.name, "circle-exclamation");
     const commandText = findByKey(dialogTree, "write-confirm-command");
     assert.match(commandText.content, /sql 导入 \/ws\/dump\.sql/);
-    assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
-    assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-always").props.text, "始终允许");
+    assert.ok(findByKey(dialogTree, "write-confirm-always-hint"));
     for (const node of allNodes(dialogTree)) {
       if (!Array.isArray(node.children)) continue;
       assert.ok(
@@ -2159,8 +2160,8 @@ test("force-manual import confirmation hides always-allow and uses import copy",
     await new Promise((resolve) => setTimeout(resolve, 150));
     dialogTree = dialog.render(view, {});
     assert.ok(findByText(dialogTree, "确认导入 SQL 文件"));
-    assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
-    assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    assert.ok(findByKey(dialogTree, "write-confirm-always"));
+    assert.ok(findByKey(dialogTree, "write-confirm-always-hint"));
     findByKey(dialogTree, "write-confirm-run").props.onPress({ kind: "press" });
     await flush();
     const confirms = host.requests.filter((r) => r.kind === "confirm");

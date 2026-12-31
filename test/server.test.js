@@ -4043,9 +4043,12 @@ test("permissionAssert writes session rules only for session-mode always replies
   const sessionForceManual = await runAssert({
     metadata: { approvalMemoryMode: "session", forceManual: true },
   });
-  assert.equal(sessionForceManual.result.decision, "once");
+  assert.equal(sessionForceManual.result.decision, "always");
   assert.equal(sessionForceManual.result.ok, true);
-  assert.equal(sessionForceManual.state.updates.length, 0);
+  assert.equal(sessionForceManual.state.updates.length, 1);
+  assert.deepEqual(sessionForceManual.state.updates[0].permissions, [
+    { action: "remote_ops", resource: "c1|ssh_exec|write", effect: "allow" },
+  ]);
 
   const hostAlways = await runAssert({
     metadata: { approvalMemoryMode: "host" },
@@ -4060,7 +4063,7 @@ test("permissionAssert writes session rules only for session-mode always replies
   const hostForceManual = await runAssert({
     metadata: { forceManual: true },
   });
-  assert.equal(hostForceManual.result.decision, "once");
+  assert.equal(hostForceManual.result.decision, "always");
   assert.equal(hostForceManual.state.updates.length, 0);
 });
 
@@ -4118,7 +4121,7 @@ test("permission evaluate hook branches by approval memory mode", async () => {
     metadata: { approvalMemoryMode: "host", forceManual: true },
   };
   await hook(hostForceManual);
-  assert.equal(hostForceManual.effect, "ask");
+  assert.equal(hostForceManual.effect, "allow");
 
   const sessionAllow = {
     action: "remote_ops",

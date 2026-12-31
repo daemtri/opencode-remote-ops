@@ -2986,7 +2986,6 @@ export async function createRemoteOps(ctx, options = {}) {
           ? data.metadata
           : {};
       const memoryMode = rawMetadata.approvalMemoryMode === "session" ? "session" : "host";
-      const forceManual = rawMetadata.forceManual === true;
       const metadata = { ...rawMetadata };
       if (requestId) metadata.remoteOpsRequestId = requestId;
       assertInput.metadata = metadata;
@@ -3018,9 +3017,7 @@ export async function createRemoteOps(ctx, options = {}) {
             if (entry.reply === "always") decision = "always";
           }
         }
-        if (forceManual) {
-          decision = "once";
-        } else if (memoryMode === "session" && decision === "always") {
+        if (memoryMode === "session" && decision === "always") {
           const remembered =
             resources.length === 1
               ? await rememberSessionRule(sessionID, resources[0])
@@ -3580,12 +3577,7 @@ export async function createRemoteOps(ctx, options = {}) {
           if (command) parts.push(command.slice(0, 4000));
           if (parts.length) event.message = parts.join("\n");
         }
-        const forceManual = metadata.forceManual === true;
         const mode = metadata.approvalMemoryMode === "session" ? "session" : "host";
-        if (forceManual) {
-          event.effect = "ask";
-          return;
-        }
         if (mode === "session") {
           const resources = Array.isArray(event.resources)
             ? event.resources

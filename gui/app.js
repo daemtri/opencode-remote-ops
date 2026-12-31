@@ -358,7 +358,6 @@ module.exports = plugin.defineApp((ctx) => {
     return (
       !!job &&
       job.approvalMemoryMode === "session" &&
-      job.forceManual !== true &&
       !!job.permission &&
       typeof job.permission.sessionID === "string" &&
       !!job.permission.sessionID &&
@@ -3389,6 +3388,12 @@ module.exports = plugin.defineApp((ctx) => {
       settings.approvalMemoryMode,
       "host"
     );
+    const policy = commands.approvalPolicy(
+      settings.approvalApprover,
+      settings.approvalScope,
+      conn.approvalScope,
+      job.needsConfirm
+    );
     if (job.needsConfirm && conn.readOnly === true && job.write === true) {
       op.status = "denied";
       op.error = t("errors.readOnlyDenied");
@@ -3473,16 +3478,21 @@ module.exports = plugin.defineApp((ctx) => {
         job.confirmSummary = job.summary;
         job.op.summary = redactSecrets(shortSummary).slice(0, 200);
         job.op.command = redactSecrets(`${fullSummary}\n${detail}`).slice(0, 65536);
-        beginHumanApproval(job, t("confirm.reasonImportManual"));
+        runApprovalFlow(
+          job,
+          settings,
+          conn,
+          policy === "ai" ? "human" : policy,
+          t("confirm.reasonImportManual")
+        );
       });
       return;
     }
-    const policy = commands.approvalPolicy(
-      settings.approvalApprover,
-      settings.approvalScope,
-      conn.approvalScope,
-      job.needsConfirm
-    );
+    runApprovalFlow(job, settings, conn, policy, "");
+  }
+
+  function runApprovalFlow(job, settings, conn, policy, reason) {
+    if (job.finished || job.cancelRequested) return;
     if (policy === "none") {
       startRunning(job);
       return;
@@ -3496,7 +3506,7 @@ module.exports = plugin.defineApp((ctx) => {
       scopeKey
     ) {
       job.phase = "approving";
-      op.status = "approving";
+      job.op.status = "approving";
       bump(true);
       task.spawn(async () => {
         let allowed = false;
@@ -3521,17 +3531,17 @@ module.exports = plugin.defineApp((ctx) => {
           startRunning(job);
           return;
         }
-        continueApprovalAfterMemory(job, settings, conn, policy);
+        continueApprovalAfterMemory(job, settings, conn, policy, reason);
       });
       return;
     }
-    continueApprovalAfterMemory(job, settings, conn, policy);
+    continueApprovalAfterMemory(job, settings, conn, policy, reason);
   }
 
-  function continueApprovalAfterMemory(job, settings, conn, policy) {
+  function continueApprovalAfterMemory(job, settings, conn, policy, reason) {
     if (job.finished || job.cancelRequested) return;
     if (policy === "human") {
-      beginHumanApproval(job, "");
+      beginHumanApproval(job, reason || "");
       return;
     }
     if (policy === "ai") {
@@ -3582,7 +3592,7 @@ module.exports = plugin.defineApp((ctx) => {
       resources: [scopeKey || connectionId],
       metadata,
     };
-    if (scopeKey && !job.forceManual) payload.save = [scopeKey];
+    if (scopeKey) payload.save = [scopeKey];
     if (permission.agent) payload.agent = permission.agent;
     if (permission.source) payload.source = { ...permission.source };
     return payload;

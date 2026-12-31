@@ -9235,6 +9235,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
 
     const confirm = host.latest.pendingConfirms.find((item) => item.jobId === "job-import-1");
     assert.equal(confirm.forceManual, true);
+    assert.equal(confirm.allowAlways, false);
     assert.equal(confirm.reason, "SQL 文件导入必须由人工审核确认");
     assert.match(confirm.summary, /sql 导入 \/ws\/dump\.sql/);
     assert.match(confirm.command, /sql 导入 \/ws\/dump\.sql/);
@@ -9256,7 +9257,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     );
     assert.equal(JSON.stringify(host.latest).includes(DB_IMPORT_SQL_SENTINEL), false);
 
-    // "always" is treated as once for forced-manual imports.
+    // Host-mode fallback has no always-allow; an explicit always behaves as once.
     host.latest.request("confirm", { jobId: "job-import-1", decision: "always" });
     await waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === "job-import-1"));
     assert.equal(host.stores.approvals, undefined);
@@ -9307,7 +9308,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     assert.equal(JSON.stringify(host.storeValues.audit).includes(DB_IMPORT_SQL_SENTINEL), false);
     assert.equal(host.latest.pendingConfirms.some((item) => item.jobId === "job-import-1"), false);
 
-    // Host permission path omits save, carries the fixed reason/summary, and never remembers "always".
+    // Host permission path sends the same save scope as other commands and carries the fixed reason/summary.
     deferScan = false;
     host.rpc.permissionHandler = async () => ({
       ok: true,
@@ -9331,8 +9332,11 @@ test("db_import preflights, forces human approval and execs only after confirmat
     );
     await waitFor(() => host.rpc.permissionCalls.some((item) => item.sessionID === "ses-import"));
     const permCall = host.rpc.permissionCalls.find((item) => item.sessionID === "ses-import");
-    assert.equal(Object.prototype.hasOwnProperty.call(permCall, "save"), false);
+    assert.deepEqual(permCall.save, [conn.id + "|db_import|write"]);
+    assert.deepEqual(permCall.resources, [conn.id + "|db_import|write"]);
     assert.equal(permCall.metadata.tool, "db_import");
+    assert.equal(permCall.metadata.approvalMemoryMode, "host");
+    assert.equal(permCall.metadata.forceManual, true);
     assert.equal(permCall.metadata.reason, "SQL 文件导入必须由人工审核确认");
     assert.match(permCall.metadata.command, /sql 导入 \/ws\/perm\.sql/);
     assert.ok(permCall.metadata.command.includes("3 条语句"));
@@ -9356,7 +9360,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
   }
 });
 
-test("db_import force manual bypasses AI approver and session rules", async () => {
+test("db_import skips AI approver but uses normal always-allow rules", async () => {
   const host = start({
     platform: "windows",
     driverStatusResponse: {
@@ -9386,7 +9390,7 @@ test("db_import force manual bypasses AI approver and session rules", async () =
     };
     host.rpc.permissionSessionCheckHandler = async () => ({
       ok: true,
-      allowed: true,
+      allowed: false,
       error: "",
     });
     host.latest.request("updateSettings", {
@@ -9403,18 +9407,23 @@ test("db_import force manual bypasses AI approver and session rules", async () =
         !!host.latest.settings.approvalModel
     );
     await watchDbImportWorkspace(host);
+    const scopeKey = conn.id + "|db_import|write";
+    const finished = (id) =>
+      waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === id));
+    const pushImport = (id, localPath, extraMeta = {}) =>
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "db_import",
+          connectionId: conn.id,
+          payload: { localPath, timeoutSec: 60 },
+          needsConfirm: true,
+          meta: { readOnly: false, forceManual: true, ...extraMeta },
+        })
+      );
 
-    // Global auto approval + matching session rule still require human confirmation.
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-import-manual-a",
-        action: "db_import",
-        connectionId: conn.id,
-        payload: { localPath: "manual-a.sql", timeoutSec: 60 },
-        needsConfirm: true,
-        meta: { readOnly: false },
-      })
-    );
+    // Global auto approval still requires human confirmation (never the AI approver).
+    pushImport("job-import-manual-a", "manual-a.sql");
     await waitFor(() =>
       host.latest.pendingConfirms.some((item) => item.jobId === "job-import-manual-a")
     );
@@ -9422,6 +9431,7 @@ test("db_import force manual bypasses AI approver and session rules", async () =
       (item) => item.jobId === "job-import-manual-a"
     );
     assert.equal(confirmA.forceManual, true);
+    // No session context, so session-mode fallback cannot offer always allow.
     assert.equal(confirmA.allowAlways, false);
     assert.match(confirmA.summary, /sql 导入 \/ws\/manual-a\.sql/);
     assert.equal(approvalCalls.length, 0);
@@ -9430,9 +9440,7 @@ test("db_import force manual bypasses AI approver and session rules", async () =
     assert.equal(importCalls.length, 0);
     assert.equal(host.stores.approvals, undefined);
     host.latest.request("confirm", { jobId: "job-import-manual-a", decision: "always" });
-    await waitFor(() =>
-      host.rpc.finishCalls.some((item) => item.input.id === "job-import-manual-a")
-    );
+    await finished("job-import-manual-a");
     assert.equal(approvalCalls.length, 0);
     assert.equal(importCalls.length, 1);
     assert.equal(importCalls[0].localPath, "/ws/manual-a.sql");
@@ -9450,46 +9458,111 @@ test("db_import force manual bypasses AI approver and session rules", async () =
     assert.equal(auditA.autoReviewDecision, undefined);
     assert.equal(auditA.autoReviewReason, undefined);
 
-    // Host permission returning "always" still does not remember the approval.
+    // A matching session rule short-circuits after preflight without host prompt or AI review.
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: true,
+      error: "",
+    });
+    pushImport("job-import-session-hit", "session-hit.sql", {
+      permission: { sessionID: "ses-hit" },
+    });
+    await finished("job-import-session-hit");
+    assert.equal(approvalCalls.length, 0);
+    assert.equal(importCalls.length, 2);
+    assert.ok(scanCalls.some((call) => call.path === "/ws/session-hit.sql"));
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 1);
+    assert.deepEqual(host.rpc.permissionSessionCheckCalls[0], {
+      sessionID: "ses-hit",
+      resources: [scopeKey],
+    });
+    assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.equal(
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-import-session-hit"),
+      false
+    );
+    const auditHit = host.storeValues.audit.find(
+      (entry) => entry.id === "job-import-session-hit"
+    );
+    assert.equal(auditHit.status, "ok");
+    assert.equal(auditHit.approvalSource, "session");
+    assert.equal(auditHit.approvalDecision, "approve");
+
+    // Session-mode miss then host prompt: db_import sends save and carries the fixed reason/summary.
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: false,
+      error: "",
+    });
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
       error: "",
       decision: "always",
     });
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-import-manual-b",
-        action: "db_import",
-        connectionId: conn.id,
-        payload: { localPath: "manual-b.sql" },
-        needsConfirm: true,
-        meta: {
-          readOnly: false,
-          forceManual: true,
-          permission: { sessionID: "ses-manual-b" },
-        },
-      })
-    );
-    await waitFor(() => host.rpc.permissionCalls.some((item) => item.sessionID === "ses-manual-b"));
+    pushImport("job-import-manual-b", "manual-b.sql", {
+      permission: { sessionID: "ses-manual-b" },
+    });
+    await finished("job-import-manual-b");
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 2);
+    assert.deepEqual(host.rpc.permissionSessionCheckCalls[1], {
+      sessionID: "ses-manual-b",
+      resources: [scopeKey],
+    });
     const permB = host.rpc.permissionCalls.find((item) => item.sessionID === "ses-manual-b");
-    assert.equal(Object.prototype.hasOwnProperty.call(permB, "save"), false);
+    assert.ok(permB);
+    assert.deepEqual(permB.save, [scopeKey]);
+    assert.deepEqual(permB.resources, [scopeKey]);
     assert.equal(permB.metadata.reason, "SQL 文件导入必须由人工审核确认");
     assert.equal(permB.metadata.approvalMemoryMode, "session");
     assert.equal(permB.metadata.forceManual, true);
-    assert.equal(host.rpc.permissionSessionCheckCalls.length, 0);
-    await waitFor(() =>
-      host.rpc.finishCalls.some((item) => item.input.id === "job-import-manual-b")
-    );
     assert.equal(approvalCalls.length, 0);
-    assert.equal(host.rpc.permissionSessionRememberCalls.length, 0);
     assert.equal(host.stores.approvals, undefined);
-    const finishB = host.rpc.finishCalls.find((item) => item.input.id === "job-import-manual-b");
-    assert.equal(finishB.input.result.action, "db_import");
-    assert.equal(finishB.input.result.exitCode, 0);
+    assert.equal(
+      host.rpc.finishCalls.find((item) => item.input.id === "job-import-manual-b").input.result
+        .exitCode,
+      0
+    );
     const auditB = host.storeValues.audit.find((entry) => entry.id === "job-import-manual-b");
     assert.equal(auditB.status, "ok");
     assert.equal(auditB.approvalSource, "human");
+
+    // Session-mode fallback always allow writes the session rule and runs the import.
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: false,
+      error: "宿主权限弹窗不可用",
+    });
+    const remembered = [];
+    host.rpc.permissionSessionRememberHandler = async (input) => {
+      remembered.push(input);
+      return { ok: true, error: "" };
+    };
+    pushImport("job-import-fallback-always", "fallback-always.sql", {
+      permission: { sessionID: "ses-fallback" },
+    });
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((item) => item.jobId === "job-import-fallback-always")
+    );
+    const confirmFallback = host.latest.pendingConfirms.find(
+      (item) => item.jobId === "job-import-fallback-always"
+    );
+    assert.equal(confirmFallback.forceManual, true);
+    assert.equal(confirmFallback.allowAlways, true);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 3);
+    host.latest.request("confirm", {
+      jobId: "job-import-fallback-always",
+      decision: "always",
+    });
+    await finished("job-import-fallback-always");
+    assert.deepEqual(remembered, [{ sessionID: "ses-fallback", resource: scopeKey }]);
+    assert.equal(approvalCalls.length, 0);
+    assert.ok(importCalls.some((call) => call.localPath === "/ws/fallback-always.sql"));
+    const auditFallback = host.storeValues.audit.find(
+      (entry) => entry.id === "job-import-fallback-always"
+    );
+    assert.equal(auditFallback.status, "ok");
+    assert.equal(auditFallback.approvalSource, "human");
 
     // Read-only connections are denied before any preflight scan.
     host.latest.request(
