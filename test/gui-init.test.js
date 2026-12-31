@@ -816,14 +816,8 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.ok(approverRow);
     const approverSelect = findByKey(tree, "remote-ops-approval-approver");
     assert.equal(approverSelect.props.value, "human");
-    const memorySelect = findByKey(tree, "remote-ops-approval-memory-mode");
-    assert.ok(memorySelect);
-    assert.equal(memorySelect.props.value, "host");
-    assert.deepEqual(memorySelect.props.options, [
-      { value: "host", label: "宿主默认（项目级）" },
-      { value: "session", label: "仅当前会话" },
-    ]);
-    assert.ok(findByKey(tree, "settings-page-memory-mode-row"));
+    assert.equal(findByKey(tree, "remote-ops-approval-memory-mode"), null);
+    assert.equal(findByKey(tree, "settings-page-memory-mode-row"), null);
     assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(tree, "remote-ops-approval-extra-prompt"), null);
     assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
@@ -833,10 +827,6 @@ test("system settings page lays out plugin settings above the connection list", 
     approverSelect.props.onChange({ value: "auto" });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
-    ]);
-    memorySelect.props.onChange({ value: "session" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
-      { kind: "updateSettings", payload: { approvalMemoryMode: "session" } },
     ]);
     findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
@@ -998,7 +988,7 @@ test("settings page omits plugin remembered approvals regardless of snapshot", a
     assert.equal(findByKey(pageTree, "remembered-row-0"), null);
     assert.equal(findByKey(pageTree, "remote-ops-clear-remembered"), null);
     assert.equal(findByText(pageTree, "prod-web · ssh_exec · 写操作"), null);
-    assert.ok(findByKey(pageTree, "remote-ops-approval-memory-mode"));
+    assert.equal(findByKey(pageTree, "remote-ops-approval-memory-mode"), null);
   } finally {
     cleanupWindow(host);
   }
@@ -2949,25 +2939,17 @@ test("settings page configures global approver, scope and model", async () => {
       { value: "writes", label: "仅写操作" },
       { value: "all", label: "所有操作" },
     ]);
-    const memorySelect = findByKey(settingsTree, "remote-ops-approval-memory-mode");
-    assert.ok(memorySelect);
-    assert.equal(memorySelect.props.value, "host");
-    assert.deepEqual(memorySelect.props.options, [
-      { value: "host", label: "宿主默认（项目级）" },
-      { value: "session", label: "仅当前会话" },
-    ]);
+    assert.equal(findByKey(settingsTree, "remote-ops-approval-memory-mode"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-extra-prompt"), null);
 
-    // Switching approver/scope/memory mode sends partial updates.
+    // Switching approver/scope sends partial updates.
     approverSelect.props.onChange({ value: "auto" });
     scopeSelect.props.onChange({ value: "all" });
-    memorySelect.props.onChange({ value: "session" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-3), [
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-2), [
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
       { kind: "updateSettings", payload: { approvalScope: "all" } },
-      { kind: "updateSettings", payload: { approvalMemoryMode: "session" } },
     ]);
 
     // Automatic approval without a model shows the dropdown, warning and privacy hint (no search field).

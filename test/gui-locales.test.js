@@ -47,14 +47,12 @@ test("always-allow confirm labels are present in every locale catalog", () => {
   assert.equal(catalogs.ko["confirm.reasonSession"], "현재 세션에서 허용됨");
 });
 
-test("approval memory mode settings labels are present in every locale catalog and removed keys are gone", () => {
-  const keys = [
+test("removed approval memory settings labels are gone from every locale catalog", () => {
+  const removedKeys = [
     "settings.approvalMemoryModeTitle",
     "settings.approvalMemoryModeHint",
     "settings.approvalMemoryModeHost",
     "settings.approvalMemoryModeSession",
-  ];
-  const removedKeys = [
     "confirm.clearRememberedTitle",
     "confirm.clearRememberedBody",
     "confirm.reasonRemembered",
@@ -69,28 +67,10 @@ test("approval memory mode settings labels are present in every locale catalog a
   ];
   for (const locale of LOCALES) {
     const catalog = catalogs[locale];
-    for (const key of keys) {
-      assert.equal(typeof catalog[key], "string", `${locale}:${key}`);
-      assert.ok(catalog[key].length > 0, `${locale}:${key} is empty`);
-    }
     for (const key of removedKeys) {
       assert.equal(Object.prototype.hasOwnProperty.call(catalog, key), false, `${locale}:${key}`);
     }
   }
-  assert.equal(catalogs.zh["settings.approvalMemoryModeTitle"], "「始终允许」的保存方式");
-  assert.equal(catalogs.zh["settings.approvalMemoryModeHost"], "宿主默认（项目级）");
-  assert.equal(catalogs.zh["settings.approvalMemoryModeSession"], "仅当前会话");
-  assert.equal(
-    catalogs.zh["settings.approvalMemoryModeHint"],
-    "宿主默认：由 OpenCode 保存为项目级授权；仅当前会话：写入当前会话权限，新会话会重新确认。"
-  );
-  assert.equal(catalogs.en["settings.approvalMemoryModeTitle"], "Always allow storage");
-  assert.equal(catalogs.en["settings.approvalMemoryModeHost"], "Host default (project)");
-  assert.equal(catalogs.en["settings.approvalMemoryModeSession"], "Current session only");
-  assert.equal(
-    catalogs.en["settings.approvalMemoryModeHint"],
-    "Host default (project-level): OpenCode saves the approval as a project allow rule. Session only: the approval is saved in the current session's permissions and new sessions ask again."
-  );
 });
 
 test("vault import/export labels are present in every locale catalog", () => {

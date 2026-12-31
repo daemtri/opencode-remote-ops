@@ -1807,7 +1807,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.metadata.command, "touch /tmp/host-allow");
     assert.equal(permissionCall.metadata.write, true);
     assert.equal(permissionCall.metadata.reason, "远程操作需要人工确认");
-    assert.equal(permissionCall.metadata.approvalMemoryMode, "host");
+    assert.equal(permissionCall.metadata.approvalMemoryMode, undefined);
     assert.equal(permissionCall.metadata.forceManual, false);
     assert.equal(permissionCall.metadata.input, undefined);
     assert.equal(
@@ -1872,7 +1872,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     );
     assert.equal(
       host.latest.pendingConfirms.find((p) => p.jobId === "job-host-fallback").allowAlways,
-      false
+      true
     );
     host.latest.request("confirm", { jobId: "job-host-fallback", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-host-fallback"));
@@ -1904,7 +1904,7 @@ test("host permission dialog handles human approval, denial and fallback", async
   }
 });
 
-test("host mode delegates always allow to host saved approvals without plugin storage", async () => {
+test("always replies pass save for the host button and rely on session rules for future prompts", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -1930,6 +1930,11 @@ test("host mode delegates always allow to host saved approvals without plugin st
       agent: "build",
       source: { type: "tool", messageID: "msg_1", id: "call_1" },
     };
+    const sessionRules = new Set();
+    host.rpc.permissionSessionCheckHandler = async (input) => {
+      const resource = input && Array.isArray(input.resources) ? input.resources[0] : "";
+      return { ok: true, allowed: sessionRules.has(resource), error: "" };
+    };
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -1951,12 +1956,13 @@ test("host mode delegates always allow to host saved approvals without plugin st
     const firstCall = host.rpc.permissionCalls[0];
     assert.deepEqual(firstCall.save, [conn.id + "|ssh_exec|write"]);
     assert.deepEqual(firstCall.resources, [conn.id + "|ssh_exec|write"]);
-    assert.equal(firstCall.metadata.approvalMemoryMode, "host");
+    assert.equal(firstCall.metadata.approvalMemoryMode, undefined);
     assert.equal(firstCall.metadata.forceManual, false);
     assert.equal(host.stores.approvals, undefined);
     assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
+    sessionRules.add(conn.id + "|ssh_exec|write");
 
-    // Another matching job still delegates to host permission.assert; host decides whether to prompt.
+    // Another matching job short-circuits through the session rule without prompting.
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -1974,15 +1980,10 @@ test("host mode delegates always allow to host saved approvals without plugin st
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-2"));
-    assert.equal(host.rpc.permissionCalls.length, 2);
-    assert.deepEqual(host.rpc.permissionCalls[1].resources, [conn.id + "|ssh_exec|write"]);
-    assert.equal(
-      host.latest.pendingConfirms.some((p) => p.jobId === "job-always-2"),
-      false
-    );
+    assert.equal(host.rpc.permissionCalls.length, 1);
     const secondAudit = host.storeValues.audit.find((e) => e.id === "job-always-2");
     assert.equal(secondAudit.status, "ok");
-    assert.equal(secondAudit.approvalSource, "human");
+    assert.equal(secondAudit.approvalSource, "session");
     assert.equal(secondAudit.approvalDecision, "approve");
 
     // Read jobs have a separate scope from write jobs.
@@ -1999,9 +2000,9 @@ test("host mode delegates always allow to host saved approvals without plugin st
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-read"));
-    assert.equal(host.rpc.permissionCalls.length, 3);
-    assert.deepEqual(host.rpc.permissionCalls[2].save, [conn.id + "|ssh_exec|read"]);
-    assert.deepEqual(host.rpc.permissionCalls[2].resources, [conn.id + "|ssh_exec|read"]);
+    assert.equal(host.rpc.permissionCalls.length, 2);
+    assert.deepEqual(host.rpc.permissionCalls[1].save, [conn.id + "|ssh_exec|read"]);
+    assert.deepEqual(host.rpc.permissionCalls[1].resources, [conn.id + "|ssh_exec|read"]);
 
     // Different tools use their own scope keys.
     host.rpc.incoming.push(
@@ -2019,9 +2020,9 @@ test("host mode delegates always allow to host saved approvals without plugin st
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-upload"));
-    assert.equal(host.rpc.permissionCalls.length, 4);
-    assert.deepEqual(host.rpc.permissionCalls[3].save, [conn.id + "|ssh_upload|write"]);
-    assert.deepEqual(host.rpc.permissionCalls[3].resources, [conn.id + "|ssh_upload|write"]);
+    assert.equal(host.rpc.permissionCalls.length, 3);
+    assert.deepEqual(host.rpc.permissionCalls[2].save, [conn.id + "|ssh_upload|write"]);
+    assert.deepEqual(host.rpc.permissionCalls[2].resources, [conn.id + "|ssh_upload|write"]);
   } finally {
     cleanupHost(host);
   }
@@ -2047,8 +2048,6 @@ test("read-only connection write denial stays before approval checks", async () 
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     assert.equal(conn.readOnly, true);
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
     host.rpc.permissionSessionCheckHandler = async () => ({ ok: true, allowed: true, error: "" });
     host.rpc.permissionHandler = async () => ({
       ok: true,
@@ -2084,7 +2083,7 @@ test("read-only connection write denial stays before approval checks", async () 
   }
 });
 
-test("session mode short-circuits matching session rules for AI and human approvals", async () => {
+test("matching session rules short-circuit approval for AI and human approvers", async () => {
   const host = start();
   try {
     let sshExecCalls = 0;
@@ -2117,12 +2116,10 @@ test("session mode short-circuits matching session rules for AI and human approv
       approvalApprover: "auto",
       approvalScope: "writes",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
-      approvalMemoryMode: "session",
     });
     await waitFor(
       () =>
         host.latest.settings.approvalApprover === "auto" &&
-        host.latest.settings.approvalMemoryMode === "session" &&
         !!host.latest.settings.approvalModel
     );
     const permissionMeta = { sessionID: "ses_1", agent: "build" };
@@ -2169,7 +2166,7 @@ test("session mode short-circuits matching session rules for AI and human approv
   }
 });
 
-test("session mode check misses, failures, missing context and malformed decisions continue normal approval", async () => {
+test("session check misses, failures, missing context and malformed decisions continue normal approval", async () => {
   const host = start();
   try {
     let sshExecCalls = 0;
@@ -2190,13 +2187,8 @@ test("session mode check misses, failures, missing context and malformed decisio
     const conn = host.latest.connections[0];
     host.latest.request("updateSettings", {
       approvalApprover: "human",
-      approvalMemoryMode: "session",
     });
-    await waitFor(
-      () =>
-        host.latest.settings.approvalApprover === "human" &&
-        host.latest.settings.approvalMemoryMode === "session"
-    );
+    await waitFor(() => host.latest.settings.approvalApprover === "human");
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -2271,9 +2263,7 @@ test("session mode check misses, failures, missing context and malformed decisio
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-session-no-ctx"));
     assert.equal(sshExecCalls, 3);
 
-    // Host mode + malformed decision still approves once but never stores plugin grants.
-    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
+    // Malformed decision still approves once but never stores plugin grants.
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -2292,8 +2282,6 @@ test("session mode check misses, failures, missing context and malformed decisio
     assert.equal(malformedAudit.approvalSource, "human");
 
     // Cancelling while the session check is pending must not start execution.
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
     let resolveCheck = null;
     host.rpc.permissionSessionCheckHandler = () =>
       new Promise((resolve) => {
@@ -2320,23 +2308,23 @@ test("session mode check misses, failures, missing context and malformed decisio
   }
 });
 
-test("approval memory mode settings default to host and removed approval requests are no-ops", async () => {
+test("removed approval memory settings are ignored and legacy requests are no-ops", async () => {
   const host = start();
   try {
-    assert.equal(host.latest.settings.approvalMemoryMode, "host");
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(host.latest.settings, "approvalMemoryMode"),
+      false
+    );
     assert.equal(host.stores.approvals, undefined);
     assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
 
     host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
-    host.latest.request("updateSettings", { approvalMemoryMode: "bogus" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(host.latest.settings.approvalMemoryMode, "session");
     host.latest.request("updateSettings", { approvalMemoryMode: "host" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
-    host.latest.request("updateSettings", { approvalMemoryMode: 1 });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(host.latest.settings.approvalMemoryMode, "host");
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(host.latest.settings, "approvalMemoryMode"),
+      false
+    );
 
     const revisionBefore = host.latest.revision;
     const warningsBefore = host.logs.warn.length;
@@ -2351,7 +2339,7 @@ test("approval memory mode settings default to host and removed approval request
   }
 });
 
-test("session mode fallback always remembers via RPC and supports once, reject, legacy allow and cancel", async () => {
+test("fallback always remembers via RPC and supports once, reject, legacy allow and cancel", async () => {
   const host = start();
   try {
     let sshExecCalls = 0;
@@ -2386,8 +2374,6 @@ test("session mode fallback always remembers via RPC and supports once, reject, 
       denied: false,
       error: "宿主权限弹窗不可用",
     });
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
 
     const pushJob = (id) =>
       host.rpc.incoming.push(
@@ -2469,23 +2455,7 @@ test("session mode fallback always remembers via RPC and supports once, reject, 
     assert.equal(sshExecCalls, 4);
     assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
 
-    // Host mode fallback hides always allow and treats an explicit always as once.
-    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
-    pushJob("job-fallback-host");
-    await waitPending("job-fallback-host");
-    assert.equal(
-      host.latest.pendingConfirms.find((p) => p.jobId === "job-fallback-host").allowAlways,
-      false
-    );
-    host.latest.request("confirm", { jobId: "job-fallback-host", decision: "always" });
-    await finished("job-fallback-host");
-    assert.equal(sshExecCalls, 5);
-    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
-
     // Cancelling while permissionSessionRemember is pending must not start the job.
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
     let resolveRemember = null;
     host.rpc.permissionSessionRememberHandler = (input) =>
       new Promise((resolve) => {
@@ -2573,8 +2543,6 @@ test("duplicate confirm during pending session remember starts the job only once
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
     host.rpc.incoming.push(
       makeReq({
         id: "job-dup-confirm",
@@ -2661,7 +2629,7 @@ test("host permission requests use the scope key as target and keep the command 
     assert.equal(call.metadata.connectionId, conn.id);
     assert.equal(call.metadata.connectionName, "局域网SER");
     assert.equal(call.metadata.command, "cat /etc/hostname");
-    assert.equal(call.metadata.approvalMemoryMode, "host");
+    assert.equal(call.metadata.approvalMemoryMode, undefined);
     assert.equal(call.metadata.forceManual, false);
     assert.equal(call.metadata.input, undefined);
     assert.equal(
@@ -8696,8 +8664,6 @@ test("db_export handles default filename, session approval, read-only connection
     );
 
     // A matching session rule starts the export without prompting again.
-    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
     host.rpc.permissionSessionCheckHandler = async (input) => ({
       ok: true,
       allowed:
@@ -8760,8 +8726,6 @@ test("db_export handles default filename, session approval, read-only connection
           call.resources[0] === conn.id + "|db_export|read"
       )
     );
-    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
-    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
 
     // Exports are read-only operations and remain allowed on read-only connections.
     host.latest.request(
@@ -9257,7 +9221,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     );
     assert.equal(JSON.stringify(host.latest).includes(DB_IMPORT_SQL_SENTINEL), false);
 
-    // Host-mode fallback has no always-allow; an explicit always behaves as once.
+    // Without session context there is no always-allow; an explicit always behaves as once.
     host.latest.request("confirm", { jobId: "job-import-1", decision: "always" });
     await waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === "job-import-1"));
     assert.equal(host.stores.approvals, undefined);
@@ -9308,7 +9272,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     assert.equal(JSON.stringify(host.storeValues.audit).includes(DB_IMPORT_SQL_SENTINEL), false);
     assert.equal(host.latest.pendingConfirms.some((item) => item.jobId === "job-import-1"), false);
 
-    // Host permission path sends the same save scope as other commands and carries the fixed reason/summary.
+    // Host permission path uses the scope resource without save and carries the fixed reason/summary.
     deferScan = false;
     host.rpc.permissionHandler = async () => ({
       ok: true,
@@ -9335,7 +9299,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     assert.deepEqual(permCall.save, [conn.id + "|db_import|write"]);
     assert.deepEqual(permCall.resources, [conn.id + "|db_import|write"]);
     assert.equal(permCall.metadata.tool, "db_import");
-    assert.equal(permCall.metadata.approvalMemoryMode, "host");
+    assert.equal(permCall.metadata.approvalMemoryMode, undefined);
     assert.equal(permCall.metadata.forceManual, true);
     assert.equal(permCall.metadata.reason, "SQL 文件导入必须由人工审核确认");
     assert.match(permCall.metadata.command, /sql 导入 \/ws\/perm\.sql/);
@@ -9396,14 +9360,12 @@ test("db_import skips AI approver but uses normal always-allow rules", async () 
     host.latest.request("updateSettings", {
       approvalApprover: "auto",
       approvalScope: "all",
-      approvalMemoryMode: "session",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
     });
     await waitFor(
       () =>
         host.latest.settings.approvalApprover === "auto" &&
         host.latest.settings.approvalScope === "all" &&
-        host.latest.settings.approvalMemoryMode === "session" &&
         !!host.latest.settings.approvalModel
     );
     await watchDbImportWorkspace(host);
@@ -9514,7 +9476,7 @@ test("db_import skips AI approver but uses normal always-allow rules", async () 
     assert.deepEqual(permB.save, [scopeKey]);
     assert.deepEqual(permB.resources, [scopeKey]);
     assert.equal(permB.metadata.reason, "SQL 文件导入必须由人工审核确认");
-    assert.equal(permB.metadata.approvalMemoryMode, "session");
+    assert.equal(permB.metadata.approvalMemoryMode, undefined);
     assert.equal(permB.metadata.forceManual, true);
     assert.equal(approvalCalls.length, 0);
     assert.equal(host.stores.approvals, undefined);

@@ -16,7 +16,6 @@ const {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
-  normalizeApprovalMemoryMode,
   approvalScopeKey,
   OPERATION_LIMIT_OPTIONS,
   AUDIT_LIMIT_OPTIONS,
@@ -905,17 +904,3 @@ test("defaultSqlExportFileName builds a UTC timestamped lowercase hex file name"
   assert.match(defaultSqlExportFileName("bad"), /^db-export-\d{8}-\d{6}-0000\.sql$/);
 });
 
-test("normalizeApprovalMemoryMode accepts host/session and falls back safely", () => {
-  assert.equal(normalizeApprovalMemoryMode("host"), "host");
-  assert.equal(normalizeApprovalMemoryMode("session"), "session");
-  assert.equal(normalizeApprovalMemoryMode(" session ", "host"), "host");
-  assert.equal(normalizeApprovalMemoryMode("bad", "host"), "host");
-  assert.equal(normalizeApprovalMemoryMode(undefined), "host");
-  assert.equal(normalizeApprovalMemoryMode(null), "host");
-  assert.equal(normalizeApprovalMemoryMode(1), "host");
-  assert.equal(normalizeApprovalMemoryMode(""), "host");
-  assert.equal(normalizeApprovalMemoryMode("bad", "session"), "session");
-  assert.equal(normalizeApprovalMemoryMode(undefined, "session"), "session");
-  assert.equal(normalizeApprovalMemoryMode("bad", "bogus"), "host");
-  assert.equal(normalizeApprovalMemoryMode("host", "bogus"), "host");
-});

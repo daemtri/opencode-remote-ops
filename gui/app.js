@@ -127,7 +127,6 @@ module.exports = plugin.defineApp((ctx) => {
   const auditStore = Store.Value("audit", []);
   const settingsStore = Store.Value("settings", {
     saveOutputSummary: false,
-    approvalMemoryMode: "host",
     operationLimitPerSession: commands.DEFAULT_OPERATION_LIMIT_PER_SESSION,
     auditLimit: commands.DEFAULT_AUDIT_LIMIT,
   });
@@ -343,7 +342,6 @@ module.exports = plugin.defineApp((ctx) => {
       auditLimit: commands.normalizeAuditLimit(obj.auditLimit),
       approvalApprover: approval.approvalApprover,
       approvalScope: approval.approvalScope,
-      approvalMemoryMode: commands.normalizeApprovalMemoryMode(obj.approvalMemoryMode, "host"),
       approvalModel: commands.normalizeApprovalModel(obj.approvalModel),
       approvalExtraPrompt: commands.normalizeApprovalExtraPrompt(obj.approvalExtraPrompt),
     };
@@ -357,7 +355,6 @@ module.exports = plugin.defineApp((ctx) => {
   function canRememberSessionApproval(job) {
     return (
       !!job &&
-      job.approvalMemoryMode === "session" &&
       !!job.permission &&
       typeof job.permission.sessionID === "string" &&
       !!job.permission.sessionID &&
@@ -3384,10 +3381,6 @@ module.exports = plugin.defineApp((ctx) => {
       settings.approvalScope,
       conn.approvalScope
     );
-    job.approvalMemoryMode = commands.normalizeApprovalMemoryMode(
-      settings.approvalMemoryMode,
-      "host"
-    );
     const policy = commands.approvalPolicy(
       settings.approvalApprover,
       settings.approvalScope,
@@ -3499,7 +3492,6 @@ module.exports = plugin.defineApp((ctx) => {
     }
     const scopeKey = jobApprovalScopeKey(job);
     if (
-      job.approvalMemoryMode === "session" &&
       job.permission &&
       typeof job.permission.sessionID === "string" &&
       job.permission.sessionID &&
@@ -3581,7 +3573,6 @@ module.exports = plugin.defineApp((ctx) => {
       summary,
       command,
       reason: String(job.confirmReason || t("confirm.reasonManual")).slice(0, 500),
-      approvalMemoryMode: job.approvalMemoryMode === "session" ? "session" : "host",
       forceManual: job.forceManual === true,
     };
     const scopeKey = jobApprovalScopeKey(job);
@@ -5320,12 +5311,6 @@ module.exports = plugin.defineApp((ctx) => {
       next.approvalScope = commands.normalizeApprovalScope(
         p.approvalScope,
         current.approvalScope
-      );
-    }
-    if (Object.prototype.hasOwnProperty.call(p, "approvalMemoryMode")) {
-      next.approvalMemoryMode = commands.normalizeApprovalMemoryMode(
-        p.approvalMemoryMode,
-        current.approvalMemoryMode
       );
     }
     if (Object.prototype.hasOwnProperty.call(p, "approvalModel")) {

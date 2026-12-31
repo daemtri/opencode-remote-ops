@@ -940,13 +940,6 @@ module.exports = plugin.defineWindow((ctx) => {
     ];
   }
 
-  function approvalMemoryModeOptions() {
-    return [
-      { value: "host", label: t("settings.approvalMemoryModeHost") },
-      { value: "session", label: t("settings.approvalMemoryModeSession") },
-    ];
-  }
-
   function retentionOptionOptions(options) {
     return options.map((value) => ({
       value: String(value),
@@ -2159,24 +2152,6 @@ module.exports = plugin.defineWindow((ctx) => {
         })
       )
     );
-    rows.push(
-      ui.settingsRow(
-        {
-          key: "settings-page-memory-mode-row",
-          id: "remote-ops-approval-memory-mode",
-          title: t("settings.approvalMemoryModeTitle"),
-          description: t("settings.approvalMemoryModeHint"),
-        },
-        ui.select({
-          key: "remote-ops-approval-memory-mode",
-          value: approval.memoryMode,
-          options: approvalMemoryModeOptions(),
-          onChange: view.Handler((ev) => {
-            updateApprovalMemoryMode(ev, approval.memoryMode);
-          }),
-        })
-      )
-    );
     const children = [
       ui.text(t("settings.approvalTitle"), {
         key: "settings-page-approval-title",
@@ -2979,10 +2954,6 @@ module.exports = plugin.defineWindow((ctx) => {
       settings && settings.approvalScope,
       "writes"
     );
-    const memoryMode = commands.normalizeApprovalMemoryMode(
-      settings && settings.approvalMemoryMode,
-      "host"
-    );
     const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
     const isAuto = globalApprover === "auto";
     let modelState = null;
@@ -3031,7 +3002,7 @@ module.exports = plugin.defineWindow((ctx) => {
         missingModel: !approvalModel,
       };
     }
-    return { globalApprover, globalScope, memoryMode, approvalModel, isAuto, modelState };
+    return { globalApprover, globalScope, approvalModel, isAuto, modelState };
   }
 
   function updateApprovalApprover(ev, fallback) {
@@ -3043,12 +3014,6 @@ module.exports = plugin.defineWindow((ctx) => {
   function updateApprovalScope(ev, fallback) {
     send("updateSettings", {
       approvalScope: commands.normalizeApprovalScope(ev && ev.value, fallback),
-    });
-  }
-
-  function updateApprovalMemoryMode(ev, fallback) {
-    send("updateSettings", {
-      approvalMemoryMode: commands.normalizeApprovalMemoryMode(ev && ev.value, fallback),
     });
   }
 

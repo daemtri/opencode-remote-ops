@@ -2985,7 +2985,6 @@ export async function createRemoteOps(ctx, options = {}) {
         data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
           ? data.metadata
           : {};
-      const memoryMode = rawMetadata.approvalMemoryMode === "session" ? "session" : "host";
       const metadata = { ...rawMetadata };
       if (requestId) metadata.remoteOpsRequestId = requestId;
       assertInput.metadata = metadata;
@@ -3017,7 +3016,7 @@ export async function createRemoteOps(ctx, options = {}) {
             if (entry.reply === "always") decision = "always";
           }
         }
-        if (memoryMode === "session" && decision === "always") {
+        if (decision === "always") {
           const remembered =
             resources.length === 1
               ? await rememberSessionRule(sessionID, resources[0])
@@ -3577,21 +3576,18 @@ export async function createRemoteOps(ctx, options = {}) {
           if (command) parts.push(command.slice(0, 4000));
           if (parts.length) event.message = parts.join("\n");
         }
-        const mode = metadata.approvalMemoryMode === "session" ? "session" : "host";
-        if (mode === "session") {
-          const resources = Array.isArray(event.resources)
-            ? event.resources
-                .filter((item) => typeof item === "string" && item.trim())
-                .map((item) => item.trim())
-            : [];
-          let allowed = false;
-          try {
-            allowed = await sessionRuleAllows(event.sessionID, resources);
-          } catch {
-            allowed = false;
-          }
-          event.effect = allowed ? "allow" : "ask";
+        const resources = Array.isArray(event.resources)
+          ? event.resources
+              .filter((item) => typeof item === "string" && item.trim())
+              .map((item) => item.trim())
+          : [];
+        let allowed = false;
+        try {
+          allowed = await sessionRuleAllows(event.sessionID, resources);
+        } catch {
+          allowed = false;
         }
+        event.effect = allowed ? "allow" : "ask";
       });
       permissionHookReady = true;
     } catch {

@@ -962,7 +962,7 @@ test("permissionAssert delegates to host permission dialog and supports async op
     metadata: { reason: "高风险操作", command: "rm -rf /tmp/x" },
   };
   await hooks[0].callback(evaluateEvent);
-  assert.equal(evaluateEvent.effect, "allow");
+  assert.equal(evaluateEvent.effect, "ask");
   assert.equal(evaluateEvent.message, "高风险操作\nrm -rf /tmp/x");
   const summaryEvent = {
     action: "remote_ops",
@@ -970,11 +970,11 @@ test("permissionAssert delegates to host permission dialog and supports async op
     metadata: { reason: "确认一下", summary: "sql: DROP TABLE t" },
   };
   await hooks[0].callback(summaryEvent);
-  assert.equal(summaryEvent.effect, "allow");
+  assert.equal(summaryEvent.effect, "ask");
   assert.equal(summaryEvent.message, "确认一下\nsql: DROP TABLE t");
   const noReasonEvent = { action: "remote_ops", effect: "allow", metadata: {} };
   await hooks[0].callback(noReasonEvent);
-  assert.equal(noReasonEvent.effect, "allow");
+  assert.equal(noReasonEvent.effect, "ask");
   assert.equal(noReasonEvent.message, undefined);
   const otherEvent = { action: "read", effect: "allow" };
   await hooks[0].callback(otherEvent);
@@ -1052,6 +1052,8 @@ test("permissionAssert reports always and once from correlated events", async ()
   const { ctx, rpc } = createMockCtx();
   const eventMock = createEventMock();
   ctx.event = eventMock.ctx.event;
+  const session = createSessionMock();
+  ctx.session = session.ctxSession;
   const calls = [];
   let reply = "always";
   let hostCounter = 0;
@@ -1099,6 +1101,9 @@ test("permissionAssert reports always and once from correlated events", async ()
   assert.equal(calls[0].metadata.tool, "ssh_exec");
   assert.equal(calls[0].metadata.connectionName, "prod-web");
   assert.equal(base.metadata.remoteOpsRequestId, "stale-id");
+  assert.deepEqual(session.rules(), [
+    { action: "remote_ops", resource: "c1", effect: "allow" },
+  ]);
 
   reply = "once";
   const once = await rpc.handlers.permissionAssert({ ...base, requestId: "req-once" }, {});
@@ -1113,6 +1118,7 @@ test("permissionAssert waits briefly for delayed reply events", async () => {
   const { ctx, rpc } = createMockCtx();
   const eventMock = createEventMock();
   ctx.event = eventMock.ctx.event;
+  ctx.session = createSessionMock().ctxSession;
   let hostCounter = 0;
   ctx.permission = {
     async assert(input) {
@@ -1173,6 +1179,7 @@ test("permissionAssert isolates concurrent requests and ignores unrelated events
   const { ctx, rpc } = createMockCtx();
   const eventMock = createEventMock();
   ctx.event = eventMock.ctx.event;
+  ctx.session = createSessionMock().ctxSession;
   const asked = [];
   ctx.permission = {
     async assert(input) {
@@ -3964,7 +3971,7 @@ test("permissionSession RPCs read and update session permission rules safely", a
   await bareCleanup();
 });
 
-test("permissionAssert writes session rules only for session-mode always replies", async () => {
+test("permissionAssert remembers always replies as session rules", async () => {
   async function runAssert({ initialRules = [], metadata = {}, reply = "always", failUpdate = false }) {
     const { ctx, rpc } = createMockCtx();
     const eventMock = createEventMock();
@@ -4013,61 +4020,49 @@ test("permissionAssert writes session rules only for session-mode always replies
     return { result, state };
   }
 
-  const sessionAlways = await runAssert({
-    metadata: { approvalMemoryMode: "session" },
-  });
-  assert.deepEqual(sessionAlways.result, {
+  const plainAlways = await runAssert({});
+  assert.deepEqual(plainAlways.result, {
     ok: true,
     denied: false,
     error: "",
     decision: "always",
   });
-  assert.equal(sessionAlways.state.updates.length, 1);
-  assert.equal(sessionAlways.state.updates[0].sessionID, "ses_1");
-  assert.deepEqual(sessionAlways.state.updates[0].permissions, [
+  assert.equal(plainAlways.state.updates.length, 1);
+  assert.equal(plainAlways.state.updates[0].sessionID, "ses_1");
+  assert.deepEqual(plainAlways.state.updates[0].permissions, [
     { action: "remote_ops", resource: "c1|ssh_exec|write", effect: "allow" },
   ]);
 
-  const sessionUpdateFailed = await runAssert({
-    metadata: { approvalMemoryMode: "session" },
-    failUpdate: true,
+  const forceManualAlways = await runAssert({
+    metadata: { forceManual: true },
   });
-  assert.deepEqual(sessionUpdateFailed.result, {
+  assert.equal(forceManualAlways.result.decision, "always");
+  assert.equal(forceManualAlways.result.ok, true);
+  assert.equal(forceManualAlways.state.updates.length, 1);
+  assert.deepEqual(forceManualAlways.state.updates[0].permissions, [
+    { action: "remote_ops", resource: "c1|ssh_exec|write", effect: "allow" },
+  ]);
+
+  const updateFailed = await runAssert({ failUpdate: true });
+  assert.deepEqual(updateFailed.result, {
     ok: true,
     denied: false,
     error: "",
     decision: "once",
   });
-  assert.equal(sessionUpdateFailed.state.updates.length, 1);
+  assert.equal(updateFailed.state.updates.length, 1);
 
-  const sessionForceManual = await runAssert({
-    metadata: { approvalMemoryMode: "session", forceManual: true },
+  const onceReply = await runAssert({ reply: "once" });
+  assert.deepEqual(onceReply.result, {
+    ok: true,
+    denied: false,
+    error: "",
+    decision: "once",
   });
-  assert.equal(sessionForceManual.result.decision, "always");
-  assert.equal(sessionForceManual.result.ok, true);
-  assert.equal(sessionForceManual.state.updates.length, 1);
-  assert.deepEqual(sessionForceManual.state.updates[0].permissions, [
-    { action: "remote_ops", resource: "c1|ssh_exec|write", effect: "allow" },
-  ]);
-
-  const hostAlways = await runAssert({
-    metadata: { approvalMemoryMode: "host" },
-  });
-  assert.equal(hostAlways.result.decision, "always");
-  assert.equal(hostAlways.state.updates.length, 0);
-
-  const hostDefaultAlways = await runAssert({ metadata: {} });
-  assert.equal(hostDefaultAlways.result.decision, "always");
-  assert.equal(hostDefaultAlways.state.updates.length, 0);
-
-  const hostForceManual = await runAssert({
-    metadata: { forceManual: true },
-  });
-  assert.equal(hostForceManual.result.decision, "always");
-  assert.equal(hostForceManual.state.updates.length, 0);
+  assert.equal(onceReply.state.updates.length, 0);
 });
 
-test("permission evaluate hook branches by approval memory mode", async () => {
+test("permission evaluate hook forces ask unless a session rule allows the resources", async () => {
   const { ctx, rpc } = createMockCtx();
   const hooks = [];
   const session = createSessionMock([
@@ -4088,67 +4083,57 @@ test("permission evaluate hook branches by approval memory mode", async () => {
   assert.equal(hooks.length, 1);
   const hook = hooks[0].callback;
 
-  const hostAllow = {
+  const sessionAllow = {
     action: "remote_ops",
-    effect: "allow",
+    effect: "ask",
     sessionID: "ses_1",
     resources: ["c1|ssh_exec|write"],
     metadata: {
-      approvalMemoryMode: "host",
       reason: "需要确认",
       command: "rm -rf /tmp/x",
       connectionName: "prod-web",
       tool: "ssh_exec",
     },
   };
-  await hook(hostAllow);
-  assert.equal(hostAllow.effect, "allow");
-  assert.equal(hostAllow.message, "prod-web · ssh_exec\n需要确认\nrm -rf /tmp/x");
-
-  const hostAsk = {
-    action: "remote_ops",
-    effect: "ask",
-    resources: ["c1|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "host" },
-  };
-  await hook(hostAsk);
-  assert.equal(hostAsk.effect, "ask");
-
-  const hostForceManual = {
-    action: "remote_ops",
-    effect: "allow",
-    resources: ["c1|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "host", forceManual: true },
-  };
-  await hook(hostForceManual);
-  assert.equal(hostForceManual.effect, "allow");
-
-  const sessionAllow = {
-    action: "remote_ops",
-    effect: "ask",
-    sessionID: "ses_1",
-    resources: ["c1|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "session" },
-  };
   await hook(sessionAllow);
   assert.equal(sessionAllow.effect, "allow");
+  assert.equal(sessionAllow.message, "prod-web · ssh_exec\n需要确认\nrm -rf /tmp/x");
 
-  const sessionNoRule = {
+  const hostAllowForcedAsk = {
     action: "remote_ops",
     effect: "allow",
     sessionID: "ses_1",
     resources: ["c1|ssh_exec|read"],
-    metadata: { approvalMemoryMode: "session" },
+    metadata: {},
   };
-  await hook(sessionNoRule);
-  assert.equal(sessionNoRule.effect, "ask");
+  await hook(hostAllowForcedAsk);
+  assert.equal(hostAllowForcedAsk.effect, "ask");
+
+  const forceManualAsk = {
+    action: "remote_ops",
+    effect: "allow",
+    sessionID: "ses_1",
+    resources: ["c1|ssh_exec|read"],
+    metadata: { forceManual: true },
+  };
+  await hook(forceManualAsk);
+  assert.equal(forceManualAsk.effect, "ask");
+
+  const defaultAllowNoSession = {
+    action: "remote_ops",
+    effect: "allow",
+    resources: ["c1|ssh_exec|write"],
+    metadata: {},
+  };
+  await hook(defaultAllowNoSession);
+  assert.equal(defaultAllowNoSession.effect, "ask");
 
   const sessionLastAsk = {
     action: "remote_ops",
     effect: "allow",
     sessionID: "ses_1",
     resources: ["c2|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "session" },
+    metadata: {},
   };
   await hook(sessionLastAsk);
   assert.equal(sessionLastAsk.effect, "ask");
@@ -4158,21 +4143,11 @@ test("permission evaluate hook branches by approval memory mode", async () => {
     effect: "deny",
     sessionID: "ses_1",
     resources: ["c1|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "session", reason: "x" },
+    metadata: { reason: "x" },
   };
   await hook(denyEvent);
   assert.equal(denyEvent.effect, "deny");
   assert.equal(denyEvent.message, undefined);
-
-  const defaultModeAllow = {
-    action: "remote_ops",
-    effect: "allow",
-    sessionID: "ses_1",
-    resources: ["c1|ssh_exec|write"],
-    metadata: {},
-  };
-  await hook(defaultModeAllow);
-  assert.equal(defaultModeAllow.effect, "allow");
 
   session.setFailGet(true);
   const sessionGetFailed = {
@@ -4180,7 +4155,7 @@ test("permission evaluate hook branches by approval memory mode", async () => {
     effect: "allow",
     sessionID: "ses_1",
     resources: ["c1|ssh_exec|write"],
-    metadata: { approvalMemoryMode: "session" },
+    metadata: {},
   };
   await hook(sessionGetFailed);
   assert.equal(sessionGetFailed.effect, "ask");
