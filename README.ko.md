@@ -56,7 +56,7 @@ npm에 게시됨: <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest`는 OpenCode 시작 시 업데이트를 자동 확인합니다. 특정 버전(예: `opencode-remote-ops@0.10.0`)을 고정하거나 `opencode plugin update`로 수동 업데이트할 수도 있습니다.
+`@latest`는 OpenCode 시작 시 업데이트를 자동 확인합니다. 특정 버전(예: `opencode-remote-ops@0.11.0`)을 고정하거나 `opencode plugin update`로 수동 업데이트할 수도 있습니다.
 
 `opencode.jsonc`에 직접 추가할 수도 있습니다:
 
@@ -211,7 +211,7 @@ gui/
   init.js               window 영역: 패널, 연결 관리, 설정 페이지 진입점, 확인 대화상자
   locales/              zh / zht / en / ja / ko / de / es / fr UI 문자열(OpenCode 언어 설정을 따름)
   lib/                  GUI CJS 순수 로직(secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 443개, 파일 26개)
+test/                   단위 테스트 및 호스트 시뮬레이션 테스트(테스트 444개, 파일 26개)
 test-support/           테스트 보조(I18n 모의)
 docs/                   설계 사양 및 구현 계획
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 및 ssh2 호스트 키/실행/SFTP/터널 드라이버 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 승인 방식/범위와 모델 판정 처리, 세션 권한의 '항상 허용' 규칙, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. SQL 파일 내보내기/가져오기 테스트는 스트리밍 분할/분류/사전 검사, 방언 덤프 도우미, 드라이버 내보내기/가져오기 동작, RPC/도구 검증, GUI 사전 검사, 승인이 필요할 때의 사람 확인, 항상 허용 처리를 다룹니다. 현재 `443/443` 테스트가 통과합니다. 계정 가져오기/내보내기 테스트는 암호화 봉투, 부분 내보내기 선택, 가져오기 미리보기 검증, 호스트 시뮬레이션 적용/롤백을 다룹니다.
+테스트는 읽기/쓰기 분류, 내장 드라이버(실제 Bun S3 환경 격리 회귀 및 ssh2 호스트 키/실행/SFTP/터널 드라이버 포함), RPC 검증/마스킹, GUI 연결 모델과 폼, 승인 방식/범위와 모델 판정 처리, 세션 권한의 '항상 허용' 규칙, 다국어 인터페이스와 문구, 호스트 시뮬레이션 실행/확인/취소/감사 등을 다룹니다. SQL 파일 내보내기/가져오기 테스트는 스트리밍 분할/분류/사전 검사, 방언 덤프 도우미, 드라이버 내보내기/가져오기 동작, RPC/도구 검증, GUI 사전 검사, 승인이 필요할 때의 사람 확인, 항상 허용 처리를 다룹니다. 현재 `444/444` 테스트가 통과합니다. 계정 가져오기/내보내기 테스트는 암호화 봉투, 부분 내보내기 선택, 가져오기 미리보기 검증, 호스트 시뮬레이션 적용/롤백을 다룹니다.
 
 ```bash
 node --check src/server.js

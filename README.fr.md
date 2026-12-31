@@ -56,7 +56,7 @@ Publié sur npm : <https://www.npmjs.com/package/opencode-remote-ops>
 opencode plugin add opencode-remote-ops@latest
 ```
 
-`@latest` vérifie les mises à jour au démarrage d'OpenCode ; vous pouvez aussi épingler une version (par exemple `opencode-remote-ops@0.10.0`) ou mettre à jour manuellement avec `opencode plugin update`.
+`@latest` vérifie les mises à jour au démarrage d'OpenCode ; vous pouvez aussi épingler une version (par exemple `opencode-remote-ops@0.11.0`) ou mettre à jour manuellement avec `opencode plugin update`.
 
 Ou l'ajouter directement dans `opencode.jsonc` :
 
@@ -211,7 +211,7 @@ gui/
   init.js               moitié window : panneau, gestion des connexions, accès à la page de paramètres, boîtes de confirmation
   locales/              textes d'interface zh / zht / en / ja / ko / de / es / fr (suivent la langue d'OpenCode)
   lib/                  logique pure CJS de la GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   tests unitaires et tests de simulation d'hôte (443 tests, 26 fichiers)
+test/                   tests unitaires et tests de simulation d'hôte (444 tests, 26 fichiers)
 test-support/           utilitaires de test (simulation I18n)
 docs/                   spécifications de conception et plans d'implémentation
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/le masquage RPC, le modèle et les formulaires de connexion GUI, les invites d'identifiants pour l'ajout/la mise à jour de connexion, l'assistance du formulaire d'édition et la garde d'enregistrement, l'approbateur/la portée d'approbation et les verdicts du modèle, les règles « Toujours autoriser » dans les permissions de session, la localisation et les catalogues de messages, et l'exécution/confirmation/annulation/audit simulés par l'hôte. Les tests d'export/import de fichiers SQL couvrent le découpeur/classificateur/analyseur de préflight en streaming, les helpers de dump par dialecte, le comportement d'export/import des pilotes, la validation RPC/outils et les contrôles de préflight GUI, confirmation humaine directe lorsqu'une autorisation est requise et gestion de « Toujours autoriser ». Actuellement `443/443` tests passent. Les tests d'import/export de comptes couvrent l'enveloppe cryptographique du coffre, la sélection partielle d'export, la validation de l'aperçu d'import et l'application/le rollback simulés par l'hôte.
+Les tests couvrent la classification lecture/écriture, les pilotes intégrés (y compris les régressions d'isolation d'environnement S3 avec le vrai Bun et les pilotes ssh2 clé d'hôte/exécution/SFTP/tunnel), la validation/le masquage RPC, le modèle et les formulaires de connexion GUI, les invites d'identifiants pour l'ajout/la mise à jour de connexion, l'assistance du formulaire d'édition et la garde d'enregistrement, l'approbateur/la portée d'approbation et les verdicts du modèle, les règles « Toujours autoriser » dans les permissions de session, la localisation et les catalogues de messages, et l'exécution/confirmation/annulation/audit simulés par l'hôte. Les tests d'export/import de fichiers SQL couvrent le découpeur/classificateur/analyseur de préflight en streaming, les helpers de dump par dialecte, le comportement d'export/import des pilotes, la validation RPC/outils et les contrôles de préflight GUI, confirmation humaine directe lorsqu'une autorisation est requise et gestion de « Toujours autoriser ». Actuellement `444/444` tests passent. Les tests d'import/export de comptes couvrent l'enveloppe cryptographique du coffre, la sélection partielle d'export, la validation de l'aperçu d'import et l'application/le rollback simulés par l'hôte.
 
 ```bash
 node --check src/server.js
