@@ -959,11 +959,16 @@ test("permissionAssert delegates to host permission dialog and supports async op
   const evaluateEvent = {
     action: "remote_ops",
     effect: "allow",
-    metadata: { reason: "高风险操作", command: "rm -rf /tmp/x" },
+    metadata: {
+      connectionName: "prod-web",
+      tool: "ssh_exec",
+      reason: "高风险操作",
+      command: "rm -rf /tmp/x",
+    },
   };
   await hooks[0].callback(evaluateEvent);
   assert.equal(evaluateEvent.effect, "ask");
-  assert.equal(evaluateEvent.message, "高风险操作\nrm -rf /tmp/x");
+  assert.equal(evaluateEvent.message, "prod-web · ssh_exec\n高风险操作");
   const summaryEvent = {
     action: "remote_ops",
     effect: "allow",
@@ -971,7 +976,7 @@ test("permissionAssert delegates to host permission dialog and supports async op
   };
   await hooks[0].callback(summaryEvent);
   assert.equal(summaryEvent.effect, "ask");
-  assert.equal(summaryEvent.message, "确认一下\nsql: DROP TABLE t");
+  assert.equal(summaryEvent.message, "确认一下");
   const noReasonEvent = { action: "remote_ops", effect: "allow", metadata: {} };
   await hooks[0].callback(noReasonEvent);
   assert.equal(noReasonEvent.effect, "ask");
@@ -4097,7 +4102,7 @@ test("permission evaluate hook forces ask unless a session rule allows the resou
   };
   await hook(sessionAllow);
   assert.equal(sessionAllow.effect, "allow");
-  assert.equal(sessionAllow.message, "prod-web · ssh_exec\n需要确认\nrm -rf /tmp/x");
+  assert.equal(sessionAllow.message, "prod-web · ssh_exec\n需要确认");
 
   const hostAllowForcedAsk = {
     action: "remote_ops",

@@ -3559,12 +3559,6 @@ export async function createRemoteOps(ctx, options = {}) {
         if (event.effect === "deny") return;
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata : {};
         const reason = typeof metadata.reason === "string" ? metadata.reason.trim() : "";
-        const command =
-          typeof metadata.command === "string"
-            ? metadata.command.trim()
-            : typeof metadata.summary === "string"
-              ? metadata.summary.trim()
-              : "";
         const connectionName =
           typeof metadata.connectionName === "string" ? metadata.connectionName.trim() : "";
         const tool = typeof metadata.tool === "string" ? metadata.tool.trim() : "";
@@ -3573,7 +3567,6 @@ export async function createRemoteOps(ctx, options = {}) {
           const target = [connectionName, tool].filter(Boolean).join(" · ");
           if (target) parts.push(target);
           if (reason) parts.push(reason.slice(0, 500));
-          if (command) parts.push(command.slice(0, 4000));
           if (parts.length) event.message = parts.join("\n");
         }
         const resources = Array.isArray(event.resources)
