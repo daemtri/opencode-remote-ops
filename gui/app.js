@@ -5025,7 +5025,8 @@ module.exports = plugin.defineApp((ctx) => {
   function handleConfirm(payload) {
     const jobId = String((payload && payload.jobId) || "");
     const job = jobs.get(jobId);
-    if (!job || job.finished || job.phase !== "confirm") return;
+    if (!job || job.finished || job.phase !== "confirm" || job.confirmResolved) return;
+    job.confirmResolved = true;
     pendingConfirms.delete(jobId);
     let decision = "";
     if (payload && typeof payload.decision === "string") {

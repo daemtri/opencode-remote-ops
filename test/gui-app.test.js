@@ -2539,6 +2539,89 @@ test("session mode fallback always remembers via RPC and supports once, reject, 
   }
 });
 
+test("duplicate confirm during pending session remember starts the job only once", async () => {
+  const host = start();
+  try {
+    let sshExecCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshExecCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: false,
+      error: "宿主权限弹窗不可用",
+    });
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: false,
+      error: "",
+    });
+    let resolveRemember = null;
+    host.rpc.permissionSessionRememberHandler = () =>
+      new Promise((resolve) => {
+        resolveRemember = () => resolve({ ok: true, error: "" });
+      });
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-dup-confirm",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/dup-confirm", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: {
+          readOnly: false,
+          permission: { sessionID: "ses_dup", agent: "build" },
+        },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-dup-confirm")
+    );
+    host.latest.request("confirm", { jobId: "job-dup-confirm", decision: "always" });
+    await waitFor(() => typeof resolveRemember === "function");
+
+    // A duplicate confirm received while permissionSessionRemember is pending is ignored.
+    host.latest.request("confirm", { jobId: "job-dup-confirm", decision: "once" });
+    host.latest.request("confirm", { jobId: "job-dup-confirm", decision: "always" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(sshExecCalls, 0);
+    assert.equal(
+      host.rpc.finishCalls.some((f) => f.input.id === "job-dup-confirm"),
+      false
+    );
+
+    resolveRemember();
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-dup-confirm")
+    );
+    assert.equal(sshExecCalls, 1);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
+    assert.equal(
+      host.rpc.finishCalls.filter((f) => f.input.id === "job-dup-confirm").length,
+      1
+    );
+    const audit = host.storeValues.audit.find((e) => e.id === "job-dup-confirm");
+    assert.equal(audit.status, "ok");
+    assert.equal(audit.approvalSource, "human");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
 test("host permission requests use the scope key as target and keep the command for the message", async () => {
   const host = start();
   try {
