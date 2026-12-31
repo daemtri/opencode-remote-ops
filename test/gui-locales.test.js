@@ -14,13 +14,13 @@ test("always-allow confirm labels are present in every locale catalog", () => {
     assert.equal(typeof catalog["confirm.always"], "string", `${locale}:confirm.always`);
     assert.ok(catalog["confirm.always"].length > 0, `${locale}:confirm.always is empty`);
     assert.equal(
-      typeof catalog["confirm.reasonRemembered"],
+      typeof catalog["confirm.reasonSession"],
       "string",
-      `${locale}:confirm.reasonRemembered`
+      `${locale}:confirm.reasonSession`
     );
     assert.ok(
-      catalog["confirm.reasonRemembered"].length > 0,
-      `${locale}:confirm.reasonRemembered is empty`
+      catalog["confirm.reasonSession"].length > 0,
+      `${locale}:confirm.reasonSession is empty`
     );
     assert.equal(
       typeof catalog["confirm.alwaysHint"],
@@ -42,15 +42,22 @@ test("always-allow confirm labels are present in every locale catalog", () => {
     catalogs.en["confirm.alwaysHint"],
     "\"Always allow\" remembers every operation of this connection, tool, and read/write mode."
   );
-  assert.equal(catalogs.zh["confirm.reasonRemembered"], "已记住的授权");
-  assert.equal(catalogs.en["confirm.reasonRemembered"], "Remembered approval");
-  assert.equal(catalogs.ko["confirm.reasonRemembered"], "기억된 승인");
+  assert.equal(catalogs.zh["confirm.reasonSession"], "当前会话已允许");
+  assert.equal(catalogs.en["confirm.reasonSession"], "Allowed in this session");
+  assert.equal(catalogs.ko["confirm.reasonSession"], "현재 세션에서 허용됨");
 });
 
-test("remembered approval settings labels are present in every locale catalog", () => {
+test("approval memory mode settings labels are present in every locale catalog and removed keys are gone", () => {
   const keys = [
+    "settings.approvalMemoryModeTitle",
+    "settings.approvalMemoryModeHint",
+    "settings.approvalMemoryModeHost",
+    "settings.approvalMemoryModeSession",
+  ];
+  const removedKeys = [
     "confirm.clearRememberedTitle",
     "confirm.clearRememberedBody",
+    "confirm.reasonRemembered",
     "settings.rememberedTitle",
     "settings.rememberedHint",
     "settings.rememberedEmpty",
@@ -66,34 +73,24 @@ test("remembered approval settings labels are present in every locale catalog", 
       assert.equal(typeof catalog[key], "string", `${locale}:${key}`);
       assert.ok(catalog[key].length > 0, `${locale}:${key} is empty`);
     }
-    assert.deepEqual(
-      placeholders(catalog["settings.rememberedItem"]),
-      ["connection", "mode", "tool"],
-      `${locale}:settings.rememberedItem placeholders`
-    );
+    for (const key of removedKeys) {
+      assert.equal(Object.prototype.hasOwnProperty.call(catalog, key), false, `${locale}:${key}`);
+    }
   }
-  assert.equal(catalogs.zh["confirm.clearRememberedTitle"], "清空已记住的授权？");
+  assert.equal(catalogs.zh["settings.approvalMemoryModeTitle"], "「始终允许」的保存方式");
+  assert.equal(catalogs.zh["settings.approvalMemoryModeHost"], "宿主默认（项目级）");
+  assert.equal(catalogs.zh["settings.approvalMemoryModeSession"], "仅当前会话");
   assert.equal(
-    catalogs.zh["confirm.clearRememberedBody"],
-    "之后这些连接、工具与读写类型对应的操作会重新弹出授权确认。"
+    catalogs.zh["settings.approvalMemoryModeHint"],
+    "宿主默认：由 OpenCode 保存为项目级授权；仅当前会话：写入当前会话权限，新会话会重新确认。"
   );
-  assert.equal(catalogs.zh["settings.rememberedTitle"], "已记住的授权");
+  assert.equal(catalogs.en["settings.approvalMemoryModeTitle"], "Always allow storage");
+  assert.equal(catalogs.en["settings.approvalMemoryModeHost"], "Host default (project)");
+  assert.equal(catalogs.en["settings.approvalMemoryModeSession"], "Current session only");
   assert.equal(
-    catalogs.zh["settings.rememberedHint"],
-    "「始终允许」会按 连接 + 工具 + 读/写 类型记住，可在下方撤销；只读连接仍会拒绝写操作。"
+    catalogs.en["settings.approvalMemoryModeHint"],
+    "Host default (project-level): OpenCode saves the approval as a project allow rule. Session only: the approval is saved in the current session's permissions and new sessions ask again."
   );
-  assert.equal(catalogs.zh["settings.rememberedEmpty"], "还没有已记住的授权。");
-  assert.equal(catalogs.zh["settings.rememberedItem"], "{{connection}} · {{tool}} · {{mode}}");
-  assert.equal(catalogs.zh["settings.rememberedRead"], "读操作");
-  assert.equal(catalogs.zh["settings.rememberedWrite"], "写操作");
-  assert.equal(catalogs.zh["settings.rememberedRevoke"], "撤销");
-  assert.equal(catalogs.zh["settings.rememberedClear"], "清空已记住的授权");
-  assert.equal(catalogs.en["confirm.clearRememberedTitle"], "Clear remembered approvals?");
-  assert.equal(catalogs.en["settings.rememberedTitle"], "Remembered approvals");
-  assert.equal(catalogs.en["settings.rememberedRead"], "Read");
-  assert.equal(catalogs.en["settings.rememberedWrite"], "Write");
-  assert.equal(catalogs.en["settings.rememberedRevoke"], "Revoke");
-  assert.equal(catalogs.en["settings.rememberedClear"], "Clear remembered approvals");
 });
 
 test("vault import/export labels are present in every locale catalog", () => {

@@ -816,6 +816,14 @@ test("system settings page lays out plugin settings above the connection list", 
     assert.ok(approverRow);
     const approverSelect = findByKey(tree, "remote-ops-approval-approver");
     assert.equal(approverSelect.props.value, "human");
+    const memorySelect = findByKey(tree, "remote-ops-approval-memory-mode");
+    assert.ok(memorySelect);
+    assert.equal(memorySelect.props.value, "host");
+    assert.deepEqual(memorySelect.props.options, [
+      { value: "host", label: "宿主默认（项目级）" },
+      { value: "session", label: "仅当前会话" },
+    ]);
+    assert.ok(findByKey(tree, "settings-page-memory-mode-row"));
     assert.equal(findByKey(tree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(tree, "remote-ops-approval-extra-prompt"), null);
     assert.equal(findByKey(tree, "remote-ops-summary-switch").props.checked, false);
@@ -825,6 +833,10 @@ test("system settings page lays out plugin settings above the connection list", 
     approverSelect.props.onChange({ value: "auto" });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings"), [
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
+    ]);
+    memorySelect.props.onChange({ value: "session" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
+      { kind: "updateSettings", payload: { approvalMemoryMode: "session" } },
     ]);
     findByKey(tree, "remote-ops-summary-switch").props.onChange({ checked: true });
     assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-1), [
@@ -962,7 +974,7 @@ test("system settings page lays out plugin settings above the connection list", 
   }
 });
 
-test("settings page lists remembered approvals with revoke and clear actions", async () => {
+test("settings page omits plugin remembered approvals regardless of snapshot", async () => {
   const host = startWindow({
     connections: [sshConnection],
     rememberedApprovals: [
@@ -974,14 +986,6 @@ test("settings page lists remembered approvals with revoke and clear actions", a
         write: true,
         createdAt: 1,
       },
-      {
-        key: "gone|db_query|read",
-        connectionId: "gone",
-        connectionName: "",
-        tool: "db_query",
-        write: false,
-        createdAt: 2,
-      },
     ],
   });
   try {
@@ -989,84 +993,12 @@ test("settings page lists remembered approvals with revoke and clear actions", a
     const panelTree = host.panel.render(view, panelProps);
     findByKey(panelTree, "remote-ops-open-settings").props.onPress({ kind: "press" });
     assert.deepEqual(host.settingsOpens, ["remote-ops"]);
-    assert.ok(findByKey(pageTree, "settings-remembered-section"));
-    assert.ok(findByKey(pageTree, "settings-remembered-title"));
-    assert.ok(findByKey(pageTree, "settings-remembered-hint"));
-    assert.ok(findByKey(pageTree, "remembered-row-0"));
-    assert.ok(findByKey(pageTree, "remembered-row-1"));
-    assert.ok(findByText(pageTree, "prod-web · ssh_exec · 写操作"));
-    assert.ok(findByText(pageTree, "gone · db_query · 读操作"));
-    assert.equal(findByKey(pageTree, "remembered-revoke-0").props.text, "撤销");
-    assert.equal(
-      findByKey(pageTree, "remote-ops-clear-remembered").props.text,
-      "清空已记住的授权"
-    );
-
-    findByKey(pageTree, "remembered-revoke-0").props.onPress({ kind: "press" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval"), [
-      { kind: "revokeRememberedApproval", payload: { key: "c1|ssh_exec|write" } },
-    ]);
-    findByKey(pageTree, "remembered-revoke-1").props.onPress({ kind: "press" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "revokeRememberedApproval").slice(-1), [
-      { kind: "revokeRememberedApproval", payload: { key: "gone|db_query|read" } },
-    ]);
-
-    host.confirmQueue.push(false);
-    findByKey(pageTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
-    await flush();
-    assert.ok(!host.requests.some((r) => r.kind === "clearRememberedApprovals"));
-
-    host.confirmQueue.push(true);
-    findByKey(pageTree, "remote-ops-clear-remembered").props.onPress({ kind: "press" });
-    await flush();
-    const clearCall = host.confirmCalls.find((c) => c.title === "清空已记住的授权？");
-    assert.ok(clearCall);
-    assert.equal(clearCall.body, "之后这些连接、工具与读写类型对应的操作会重新弹出授权确认。");
-    assert.equal(clearCall.confirmLabel, "清空");
-    assert.equal(clearCall.destructive, true);
-    assert.deepEqual(host.requests.filter((r) => r.kind === "clearRememberedApprovals"), [
-      { kind: "clearRememberedApprovals", payload: {} },
-    ]);
-
-    // empty list shows the empty copy and omits the clear button
-    host.setSnapshot(
-      makeSnapshot(host, {
-        connections: [sshConnection],
-        rememberedApprovals: [],
-      })
-    );
-    const emptyPageTree = host.settingsPage.render(view, {});
-    assert.ok(findByKey(emptyPageTree, "settings-remembered-section"));
-    assert.equal(
-      findByKey(emptyPageTree, "settings-remembered-empty").content,
-      "还没有已记住的授权。"
-    );
-    assert.equal(findByKey(emptyPageTree, "remote-ops-clear-remembered"), null);
-
-    // missing entry names fall back to the current connection name, then the id,
-    // and malformed snapshot entries are ignored defensively
-    host.setSnapshot(
-      makeSnapshot(host, {
-        connections: [sshConnection],
-        rememberedApprovals: [
-          null,
-          "x",
-          { connectionId: 5, tool: "ssh_exec", write: true },
-          {
-            key: "c1|ssh_exec|read",
-            connectionId: "c1",
-            connectionName: "",
-            tool: "ssh_exec",
-            write: false,
-            createdAt: 3,
-          },
-        ],
-      })
-    );
-    const fallbackTree = host.settingsPage.render(view, {});
-    assert.ok(findByText(fallbackTree, "prod-web · ssh_exec · 读操作"));
-    assert.ok(findByKey(fallbackTree, "remembered-row-0"));
-    assert.equal(findByKey(fallbackTree, "remembered-row-1"), null);
+    assert.equal(findByKey(pageTree, "settings-remembered-section"), null);
+    assert.equal(findByKey(pageTree, "settings-remembered-title"), null);
+    assert.equal(findByKey(pageTree, "remembered-row-0"), null);
+    assert.equal(findByKey(pageTree, "remote-ops-clear-remembered"), null);
+    assert.equal(findByText(pageTree, "prod-web · ssh_exec · 写操作"), null);
+    assert.ok(findByKey(pageTree, "remote-ops-approval-memory-mode"));
   } finally {
     cleanupWindow(host);
   }
@@ -1970,6 +1902,7 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
         action: "ssh_exec",
         summary: "ssh: rm -rf /tmp/x",
         command: "rm -rf /tmp/x",
+        allowAlways: true,
       },
     ],
   });
@@ -2033,6 +1966,7 @@ test("confirmation pump opens write confirm dialog with copy command and sends a
             action: "ssh_exec",
             summary: "ssh: rm -rf /tmp/x",
             command: "rm -rf /tmp/x",
+            allowAlways: true,
           },
         ],
       })
@@ -2250,6 +2184,7 @@ test("force-manual import confirmation hides always-allow and uses import copy",
             command: "DELETE FROM users",
             write: true,
             forceManual: false,
+            allowAlways: true,
           },
         ],
       })
@@ -2269,6 +2204,42 @@ test("force-manual import confirmation hides always-allow and uses import copy",
       kind: "confirm",
       payload: { jobId: "job-normal", decision: "reject" },
     });
+  } finally {
+    cleanupWindow(host);
+  }
+});
+
+test("write confirm hides always allow when snapshot allowAlways is false", async () => {
+  const host = startWindow({
+    connections: [sshConnection],
+    pendingConfirms: [
+      {
+        jobId: "job-host-fallback",
+        connectionId: "c1",
+        connectionName: "prod-web",
+        kind: "ssh",
+        action: "ssh_exec",
+        summary: "ssh: echo ok",
+        command: "echo ok",
+        write: true,
+        forceManual: false,
+        allowAlways: false,
+      },
+    ],
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.openDialogId, "remote-ops-write-confirm");
+    const dialog = host.dialogs["remote-ops-write-confirm"];
+    const dialogTree = dialog.render(view, {});
+    assert.ok(findByText(dialogTree, "确认远程写操作"));
+    assert.equal(findByKey(dialogTree, "write-confirm-always"), null);
+    assert.equal(findByKey(dialogTree, "write-confirm-always-hint"), null);
+    findByKey(dialogTree, "write-confirm-deny").props.onPress({ kind: "press" });
+    await flush();
+    assert.deepEqual(host.requests.filter((r) => r.kind === "confirm"), [
+      { kind: "confirm", payload: { jobId: "job-host-fallback", decision: "reject" } },
+    ]);
   } finally {
     cleanupWindow(host);
   }
@@ -2977,16 +2948,25 @@ test("settings page configures global approver, scope and model", async () => {
       { value: "writes", label: "仅写操作" },
       { value: "all", label: "所有操作" },
     ]);
+    const memorySelect = findByKey(settingsTree, "remote-ops-approval-memory-mode");
+    assert.ok(memorySelect);
+    assert.equal(memorySelect.props.value, "host");
+    assert.deepEqual(memorySelect.props.options, [
+      { value: "host", label: "宿主默认（项目级）" },
+      { value: "session", label: "仅当前会话" },
+    ]);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model-search"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-model"), null);
     assert.equal(findByKey(settingsTree, "remote-ops-approval-extra-prompt"), null);
 
-    // Switching approver/scope sends partial updates.
+    // Switching approver/scope/memory mode sends partial updates.
     approverSelect.props.onChange({ value: "auto" });
     scopeSelect.props.onChange({ value: "all" });
-    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-2), [
+    memorySelect.props.onChange({ value: "session" });
+    assert.deepEqual(host.requests.filter((r) => r.kind === "updateSettings").slice(-3), [
       { kind: "updateSettings", payload: { approvalApprover: "auto" } },
       { kind: "updateSettings", payload: { approvalScope: "all" } },
+      { kind: "updateSettings", payload: { approvalMemoryMode: "session" } },
     ]);
 
     // Automatic approval without a model shows the dropdown, warning and privacy hint (no search field).

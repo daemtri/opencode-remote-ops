@@ -940,6 +940,13 @@ module.exports = plugin.defineWindow((ctx) => {
     ];
   }
 
+  function approvalMemoryModeOptions() {
+    return [
+      { value: "host", label: t("settings.approvalMemoryModeHost") },
+      { value: "session", label: t("settings.approvalMemoryModeSession") },
+    ];
+  }
+
   function retentionOptionOptions(options) {
     return options.map((value) => ({
       value: String(value),
@@ -2152,6 +2159,24 @@ module.exports = plugin.defineWindow((ctx) => {
         })
       )
     );
+    rows.push(
+      ui.settingsRow(
+        {
+          key: "settings-page-memory-mode-row",
+          id: "remote-ops-approval-memory-mode",
+          title: t("settings.approvalMemoryModeTitle"),
+          description: t("settings.approvalMemoryModeHint"),
+        },
+        ui.select({
+          key: "remote-ops-approval-memory-mode",
+          value: approval.memoryMode,
+          options: approvalMemoryModeOptions(),
+          onChange: view.Handler((ev) => {
+            updateApprovalMemoryMode(ev, approval.memoryMode);
+          }),
+        })
+      )
+    );
     const children = [
       ui.text(t("settings.approvalTitle"), {
         key: "settings-page-approval-title",
@@ -2202,102 +2227,6 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
     return ui.col({ key: "settings-page-approval-section", w: "full", gap: 6 }, children);
-  }
-
-  function rememberedApprovalConnectionName(snap, entry) {
-    if (entry.connectionName) return String(entry.connectionName);
-    const conns = snap && Array.isArray(snap.connections) ? snap.connections : [];
-    const conn = conns.find((c) => c && c.id === entry.connectionId);
-    if (conn && conn.name) return String(conn.name);
-    return String(entry.connectionId || "");
-  }
-
-  function buildRememberedApprovalsSection(view, snap) {
-    const raw = snap && Array.isArray(snap.rememberedApprovals) ? snap.rememberedApprovals : [];
-    const entries = raw.filter(
-      (entry) =>
-        entry &&
-        typeof entry === "object" &&
-        typeof entry.key === "string" &&
-        entry.key &&
-        typeof entry.connectionId === "string" &&
-        entry.connectionId &&
-        typeof entry.tool === "string" &&
-        entry.tool &&
-        typeof entry.write === "boolean"
-    );
-    const children = [
-      ui.text(t("settings.rememberedTitle"), {
-        key: "settings-remembered-title",
-        size: 12,
-        weight: "semibold",
-        color: "text-strong",
-      }),
-      ui.text(t("settings.rememberedHint"), {
-        key: "settings-remembered-hint",
-        size: 10,
-        color: "text-weaker",
-        wrap: true,
-      }),
-    ];
-    if (!entries.length) {
-      children.push(
-        ui.text(t("settings.rememberedEmpty"), {
-          key: "settings-remembered-empty",
-          size: 11,
-          color: "text-weaker",
-          wrap: true,
-        })
-      );
-    } else {
-      const rows = entries.map((entry, index) => {
-        const connection = rememberedApprovalConnectionName(snap, entry);
-        const mode =
-          entry.write === true
-            ? t("settings.rememberedWrite")
-            : t("settings.rememberedRead");
-        const label = t("settings.rememberedItem", {
-          connection,
-          tool: entry.tool || "",
-          mode,
-        });
-        return ui.row(
-          { key: `remembered-row-${index}`, w: "full", gap: 12, align: "center" },
-          [
-            ui.text(label, {
-              key: `remembered-label-${index}`,
-              size: 11,
-              color: "text-base",
-              wrap: true,
-              grow: 1,
-              minW: 0,
-            }),
-            ui.button({
-              key: `remembered-revoke-${index}`,
-              text: t("settings.rememberedRevoke"),
-              variant: "outline",
-              size: "small",
-              onPress: view.Handler(() => {
-                send("revokeRememberedApproval", { key: entry.key });
-              }),
-            }),
-          ]
-        );
-      });
-      children.push(ui.col({ key: "settings-remembered-list", w: "full", gap: 6 }, rows));
-      children.push(
-        ui.button({
-          key: "remote-ops-clear-remembered",
-          text: t("settings.rememberedClear"),
-          variant: "danger",
-          size: "small",
-          onPress: view.Handler(() => {
-            confirmClearRememberedApprovals();
-          }),
-        })
-      );
-    }
-    return ui.col({ key: "settings-remembered-section", w: "full", gap: 6 }, children);
   }
 
   function buildSettingsPageRetentionSection(view, settings) {
@@ -2988,7 +2917,6 @@ module.exports = plugin.defineWindow((ctx) => {
           ? [ui.col({ key: "settings-page-banners", w: "full", gap: 6 }, noticeBanners)]
           : []),
         buildSettingsPageApprovalSection(view, settings),
-        buildRememberedApprovalsSection(view, snap),
         buildSettingsPageRetentionSection(view, settings),
         ui.col({ key: "settings-page-audit-section", w: "full", gap: 6 }, [
           ui.settingsList({ key: "settings-page-audit-list", w: "full" }, auditRows),
@@ -3051,6 +2979,10 @@ module.exports = plugin.defineWindow((ctx) => {
       settings && settings.approvalScope,
       "writes"
     );
+    const memoryMode = commands.normalizeApprovalMemoryMode(
+      settings && settings.approvalMemoryMode,
+      "host"
+    );
     const approvalModel = commands.normalizeApprovalModel(settings && settings.approvalModel);
     const isAuto = globalApprover === "auto";
     let modelState = null;
@@ -3099,7 +3031,7 @@ module.exports = plugin.defineWindow((ctx) => {
         missingModel: !approvalModel,
       };
     }
-    return { globalApprover, globalScope, approvalModel, isAuto, modelState };
+    return { globalApprover, globalScope, memoryMode, approvalModel, isAuto, modelState };
   }
 
   function updateApprovalApprover(ev, fallback) {
@@ -3111,6 +3043,12 @@ module.exports = plugin.defineWindow((ctx) => {
   function updateApprovalScope(ev, fallback) {
     send("updateSettings", {
       approvalScope: commands.normalizeApprovalScope(ev && ev.value, fallback),
+    });
+  }
+
+  function updateApprovalMemoryMode(ev, fallback) {
+    send("updateSettings", {
+      approvalMemoryMode: commands.normalizeApprovalMemoryMode(ev && ev.value, fallback),
     });
   }
 
@@ -3457,7 +3395,7 @@ module.exports = plugin.defineWindow((ctx) => {
         reason: String(item.reason || "").trim(),
         command,
         summary: String(item.summary || ""),
-        allowRemember: !forceManual,
+        allowRemember: !forceManual && item.allowAlways === true,
         resolve,
       };
       rev.Fire();
@@ -3753,23 +3691,6 @@ module.exports = plugin.defineWindow((ctx) => {
         ok = false;
       }
       if (ok) send("clearAudit", {});
-    });
-  }
-
-  function confirmClearRememberedApprovals() {
-    task.spawn(async () => {
-      let ok = false;
-      try {
-        ok = await Dialog.ConfirmAsync({
-          title: t("confirm.clearRememberedTitle"),
-          body: t("confirm.clearRememberedBody"),
-          confirmLabel: t("common.clear"),
-          destructive: true,
-        });
-      } catch (e) {
-        ok = false;
-      }
-      if (ok) send("clearRememberedApprovals", {});
     });
   }
 
