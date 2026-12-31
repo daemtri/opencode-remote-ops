@@ -112,6 +112,10 @@ function createHost(options = {}) {
       approveHandler: null,
       permissionHandler: null,
       permissionCalls: [],
+      permissionSessionCheckHandler: null,
+      permissionSessionRememberHandler: null,
+      permissionSessionCheckCalls: [],
+      permissionSessionRememberCalls: [],
       vaultSealHandler: null,
       vaultOpenHandler: null,
     },
@@ -471,6 +475,22 @@ function createHost(options = {}) {
           typeof host.rpc.permissionHandler === "function"
             ? await host.rpc.permissionHandler(input, opts, host)
             : { ok: false, denied: false, error: "宿主权限弹窗不可用" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "permissionSessionCheck") {
+        host.rpc.permissionSessionCheckCalls.push(clone(input));
+        const output =
+          typeof host.rpc.permissionSessionCheckHandler === "function"
+            ? await host.rpc.permissionSessionCheckHandler(input, opts, host)
+            : { ok: false, allowed: false, error: "会话权限不可用" };
+        return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
+      }
+      if (method === "permissionSessionRemember") {
+        host.rpc.permissionSessionRememberCalls.push(clone(input));
+        const output =
+          typeof host.rpc.permissionSessionRememberHandler === "function"
+            ? await host.rpc.permissionSessionRememberHandler(input, opts, host)
+            : { ok: false, error: "会话权限不可用" };
         return { ok: true, status: 200, json: { output }, text: JSON.stringify({ output }) };
       }
       if (method === "driverStatus") {
@@ -1778,7 +1798,7 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.sessionID, "ses_1");
     assert.equal(permissionCall.agent, "build");
     assert.equal(permissionCall.action, "remote_ops");
-    assert.deepEqual(permissionCall.resources, [conn.name]);
+    assert.deepEqual(permissionCall.resources, [conn.id + "|ssh_exec|write"]);
     assert.deepEqual(permissionCall.save, [conn.id + "|ssh_exec|write"]);
     assert.deepEqual(permissionCall.source, permissionMeta.source);
     assert.equal(permissionCall.metadata.tool, "ssh_exec");
@@ -1787,6 +1807,8 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.metadata.command, "touch /tmp/host-allow");
     assert.equal(permissionCall.metadata.write, true);
     assert.equal(permissionCall.metadata.reason, "远程操作需要人工确认");
+    assert.equal(permissionCall.metadata.approvalMemoryMode, "host");
+    assert.equal(permissionCall.metadata.forceManual, false);
     assert.equal(permissionCall.metadata.input, undefined);
     assert.equal(
       host.latest.pendingConfirms.some((p) => p.jobId === "job-host-allow"),
@@ -1797,7 +1819,8 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(allowAudit.status, "ok");
     assert.equal(allowAudit.approvalSource, "human");
     assert.equal(allowAudit.approvalDecision, "approve");
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
 
     // Deny through the host permission dialog: the operation never executes.
     host.rpc.permissionHandler = async () => ({
@@ -1847,6 +1870,10 @@ test("host permission dialog handles human approval, denial and fallback", async
     await waitFor(() =>
       host.latest.pendingConfirms.some((p) => p.jobId === "job-host-fallback")
     );
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-host-fallback").allowAlways,
+      false
+    );
     host.latest.request("confirm", { jobId: "job-host-fallback", allow: true });
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-host-fallback"));
     assert.equal(sshCalls, 2);
@@ -1877,7 +1904,7 @@ test("host permission dialog handles human approval, denial and fallback", async
   }
 });
 
-test("host permission always allow remembers scope and skips matching approvals", async () => {
+test("host mode delegates always allow to host saved approvals without plugin storage", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -1921,19 +1948,15 @@ test("host permission always allow remembers scope and skips matching approvals"
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-1"));
     assert.equal(host.rpc.permissionCalls.length, 1);
-    assert.deepEqual(host.rpc.permissionCalls[0].save, [conn.id + "|ssh_exec|write"]);
-    const stored = host.storeValues.approvals;
-    assert.equal(stored.length, 1);
-    assert.equal(stored[0].key, conn.id + "|ssh_exec|write");
-    assert.equal(stored[0].connectionId, conn.id);
-    assert.equal(stored[0].tool, "ssh_exec");
-    assert.equal(stored[0].write, true);
-    assert.equal(typeof stored[0].createdAt, "number");
-    assert.ok(stored[0].createdAt > 0);
-    await waitFor(() => host.latest.rememberedApprovals.length === 1);
-    assert.equal(host.latest.rememberedApprovals[0].connectionName, conn.name);
+    const firstCall = host.rpc.permissionCalls[0];
+    assert.deepEqual(firstCall.save, [conn.id + "|ssh_exec|write"]);
+    assert.deepEqual(firstCall.resources, [conn.id + "|ssh_exec|write"]);
+    assert.equal(firstCall.metadata.approvalMemoryMode, "host");
+    assert.equal(firstCall.metadata.forceManual, false);
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
 
-    // A matching job skips the host permission dialog entirely.
+    // Another matching job still delegates to host permission.assert; host decides whether to prompt.
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -1951,15 +1974,16 @@ test("host permission always allow remembers scope and skips matching approvals"
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-2"));
-    assert.equal(host.rpc.permissionCalls.length, 1);
+    assert.equal(host.rpc.permissionCalls.length, 2);
+    assert.deepEqual(host.rpc.permissionCalls[1].resources, [conn.id + "|ssh_exec|write"]);
     assert.equal(
       host.latest.pendingConfirms.some((p) => p.jobId === "job-always-2"),
       false
     );
-    const rememberedAudit = host.storeValues.audit.find((e) => e.id === "job-always-2");
-    assert.equal(rememberedAudit.status, "ok");
-    assert.equal(rememberedAudit.approvalSource, "remembered");
-    assert.equal(rememberedAudit.approvalDecision, "approve");
+    const secondAudit = host.storeValues.audit.find((e) => e.id === "job-always-2");
+    assert.equal(secondAudit.status, "ok");
+    assert.equal(secondAudit.approvalSource, "human");
+    assert.equal(secondAudit.approvalDecision, "approve");
 
     // Read jobs have a separate scope from write jobs.
     host.latest.request("updateSettings", { approvalScope: "all" });
@@ -1975,15 +1999,11 @@ test("host permission always allow remembers scope and skips matching approvals"
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-read"));
-    assert.equal(host.rpc.permissionCalls.length, 2);
-    assert.deepEqual(host.rpc.permissionCalls[1].save, [conn.id + "|ssh_exec|read"]);
-    assert.equal(host.storeValues.approvals.length, 1);
-    assert.equal(
-      host.storeValues.approvals.some((e) => e.key === conn.id + "|ssh_exec|read"),
-      false
-    );
+    assert.equal(host.rpc.permissionCalls.length, 3);
+    assert.deepEqual(host.rpc.permissionCalls[2].save, [conn.id + "|ssh_exec|read"]);
+    assert.deepEqual(host.rpc.permissionCalls[2].resources, [conn.id + "|ssh_exec|read"]);
 
-    // Different tools are isolated from the remembered ssh_exec write grant.
+    // Different tools use their own scope keys.
     host.rpc.incoming.push(
       makeReq({
         id: "job-always-upload",
@@ -1999,14 +2019,15 @@ test("host permission always allow remembers scope and skips matching approvals"
       })
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-always-upload"));
-    assert.equal(host.rpc.permissionCalls.length, 3);
-    assert.deepEqual(host.rpc.permissionCalls[2].save, [conn.id + "|ssh_upload|write"]);
+    assert.equal(host.rpc.permissionCalls.length, 4);
+    assert.deepEqual(host.rpc.permissionCalls[3].save, [conn.id + "|ssh_upload|write"]);
+    assert.deepEqual(host.rpc.permissionCalls[3].resources, [conn.id + "|ssh_upload|write"]);
   } finally {
     cleanupHost(host);
   }
 });
 
-test("remembered approvals never bypass read-only connection write denial", async () => {
+test("read-only connection write denial stays before approval checks", async () => {
   const host = start();
   try {
     let sshExecCalls = 0;
@@ -2026,15 +2047,9 @@ test("remembered approvals never bypass read-only connection write denial", asyn
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
     assert.equal(conn.readOnly, true);
-    host.stores.approvals.Set([
-      {
-        key: conn.id + "|ssh_exec|write",
-        connectionId: conn.id,
-        tool: "ssh_exec",
-        write: true,
-        createdAt: 1,
-      },
-    ]);
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    host.rpc.permissionSessionCheckHandler = async () => ({ ok: true, allowed: true, error: "" });
     host.rpc.permissionHandler = async () => ({
       ok: true,
       denied: false,
@@ -2061,24 +2076,30 @@ test("remembered approvals never bypass read-only connection write denial", asyn
     assert.equal(finish.input.result.denied, true);
     assert.match(finish.input.result.error, /只读/);
     assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 0);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 0);
     assert.equal(sshExecCalls, 0);
   } finally {
     cleanupHost(host);
   }
 });
 
-test("remembered approvals short-circuit AI approval and reject malformed decisions", async () => {
+test("session mode short-circuits matching session rules for AI and human approvals", async () => {
   const host = start();
   try {
-    host.rpc.sshExecHandler = () => ({
-      stdout: "ok\n",
-      stderr: "",
-      exitCode: 0,
-      error: "",
-      cancelled: false,
-      timedOut: false,
-      hostKeyLine: "",
-    });
+    let sshExecCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshExecCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
     const approvalCalls = [];
     host.rpc.approveHandler = (input) => {
       approvalCalls.push(input);
@@ -2087,196 +2108,68 @@ test("remembered approvals short-circuit AI approval and reject malformed decisi
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: true,
+      error: "",
+    });
     host.latest.request("updateSettings", {
       approvalApprover: "auto",
       approvalScope: "writes",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
+      approvalMemoryMode: "session",
     });
     await waitFor(
       () =>
         host.latest.settings.approvalApprover === "auto" &&
+        host.latest.settings.approvalMemoryMode === "session" &&
         !!host.latest.settings.approvalModel
     );
-    host.stores.approvals.Set([
-      {
-        key: conn.id + "|ssh_exec|write",
-        connectionId: conn.id,
-        tool: "ssh_exec",
-        write: true,
-        createdAt: 1,
-      },
-    ]);
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-ai-remembered",
-        action: "ssh_exec",
-        connectionId: conn.id,
-        payload: { command: "touch /tmp/remembered", timeoutSec: 10 },
-        needsConfirm: true,
-        meta: { readOnly: false },
-      })
-    );
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-ai-remembered"));
-    const rememberedFinish = host.rpc.finishCalls.find(
-      (f) => f.input.id === "job-ai-remembered"
-    );
-    assert.equal(rememberedFinish.input.result.exitCode, 0);
-    assert.equal(approvalCalls.length, 0);
-    const rememberedAudit = host.storeValues.audit.find((e) => e.id === "job-ai-remembered");
-    assert.equal(rememberedAudit.status, "ok");
-    assert.equal(rememberedAudit.approvalSource, "remembered");
+    const permissionMeta = { sessionID: "ses_1", agent: "build" };
+    const pushJob = (id, command) =>
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "ssh_exec",
+          connectionId: conn.id,
+          payload: { command, timeoutSec: 10 },
+          needsConfirm: true,
+          meta: { readOnly: false, permission: permissionMeta },
+        })
+      );
+    const scopeKey = conn.id + "|ssh_exec|write";
 
-    // Malformed decisions from the host permission prompt never create grants.
-    host.stores.approvals.Set([]);
+    pushJob("job-session-ai", "touch /tmp/session-ai");
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-session-ai"));
+    assert.equal(sshExecCalls, 1);
+    assert.equal(approvalCalls.length, 0);
+    assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.deepEqual(host.rpc.permissionSessionCheckCalls, [
+      { sessionID: "ses_1", resources: [scopeKey] },
+    ]);
+    const auditAi = host.storeValues.audit.find((e) => e.id === "job-session-ai");
+    assert.equal(auditAi.status, "ok");
+    assert.equal(auditAi.approvalSource, "session");
+    assert.equal(auditAi.approvalDecision, "approve");
+
+    // A human approver is also short-circuited by a matching session rule.
     host.latest.request("updateSettings", { approvalApprover: "human" });
     await waitFor(() => host.latest.settings.approvalApprover === "human");
-    host.rpc.permissionHandler = async () => ({
-      ok: true,
-      denied: false,
-      error: "",
-      decision: "sometimes",
-    });
-    host.rpc.incoming.push(
-      makeReq({
-        id: "job-malformed-decision",
-        action: "ssh_exec",
-        connectionId: conn.id,
-        payload: { command: "touch /tmp/malformed", timeoutSec: 10 },
-        needsConfirm: true,
-        meta: {
-          readOnly: false,
-          permission: { sessionID: "ses_1", agent: "build" },
-        },
-      })
-    );
-    await waitFor(() =>
-      host.rpc.finishCalls.some((f) => f.input.id === "job-malformed-decision")
-    );
-    assert.equal(host.storeValues.approvals.length, 0);
-    const malformedAudit = host.storeValues.audit.find(
-      (e) => e.id === "job-malformed-decision"
-    );
-    assert.equal(malformedAudit.status, "ok");
-    assert.equal(malformedAudit.approvalSource, "human");
+    pushJob("job-session-human", "touch /tmp/session-human");
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-session-human"));
+    assert.equal(sshExecCalls, 2);
+    assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 2);
+    const auditHuman = host.storeValues.audit.find((e) => e.id === "job-session-human");
+    assert.equal(auditHuman.status, "ok");
+    assert.equal(auditHuman.approvalSource, "session");
+    assert.equal(auditHuman.approvalDecision, "approve");
   } finally {
     cleanupHost(host);
   }
 });
 
-test("remembered approvals can be revoked, cleared, and are removed on connection delete", async () => {
-  const host = start();
-  try {
-    host.latest.request("saveConnection", sshPayload(host, { name: "prod-a" }));
-    await waitFor(() => host.latest.connections.length === 1);
-    host.latest.request("saveConnection", sshPayload(host, { name: "prod-b" }));
-    await waitFor(() => host.latest.connections.length === 2);
-    const connA = host.latest.connections.find((c) => c.name === "prod-a");
-    const connB = host.latest.connections.find((c) => c.name === "prod-b");
-    const keyA = connA.id + "|ssh_exec|write";
-    const keyB = connB.id + "|ssh_exec|write";
-    const entriesFor = () => [
-      { key: keyA, connectionId: connA.id, tool: "ssh_exec", write: true, createdAt: 1 },
-      { key: keyB, connectionId: connB.id, tool: "ssh_exec", write: true, createdAt: 2 },
-    ];
-
-    host.stores.approvals.Set(entriesFor());
-    host.latest.request("clearNotice", {});
-    await waitFor(() => host.latest.rememberedApprovals.length === 2);
-    assert.deepEqual(
-      host.latest.rememberedApprovals.map((e) => e.key).sort(),
-      [keyA, keyB].sort()
-    );
-    assert.equal(
-      host.latest.rememberedApprovals.find((e) => e.key === keyA).connectionName,
-      "prod-a"
-    );
-
-    host.latest.request("revokeRememberedApproval", { key: keyA });
-    await waitFor(() => host.latest.rememberedApprovals.length === 1);
-    assert.equal(host.latest.rememberedApprovals[0].key, keyB);
-    assert.deepEqual(
-      host.storeValues.approvals.map((e) => e.key),
-      [keyB]
-    );
-
-    const versionBeforeUnknown = host.stores.approvals.Version();
-    host.latest.request("revokeRememberedApproval", { key: "missing|ssh_exec|write" });
-    assert.equal(host.stores.approvals.Version(), versionBeforeUnknown);
-    assert.deepEqual(
-      host.storeValues.approvals.map((e) => e.key),
-      [keyB]
-    );
-
-    host.latest.request("clearRememberedApprovals", {});
-    await waitFor(() => host.latest.rememberedApprovals.length === 0);
-    assert.deepEqual(host.storeValues.approvals, []);
-
-    const emptyVersion = host.stores.approvals.Version();
-    const emptyRevision = host.latest.revision;
-    host.latest.request("clearRememberedApprovals", {});
-    assert.equal(host.stores.approvals.Version(), emptyVersion);
-    assert.equal(host.latest.revision, emptyRevision);
-
-    host.stores.approvals.Set(entriesFor());
-    host.latest.request("deleteConnection", { id: connA.id });
-    await waitFor(() => host.latest.connections.length === 1);
-    await waitFor(() => host.latest.rememberedApprovals.length === 1);
-    assert.equal(host.latest.rememberedApprovals[0].key, keyB);
-    assert.deepEqual(
-      host.storeValues.approvals.map((e) => e.key),
-      [keyB]
-    );
-  } finally {
-    cleanupHost(host);
-  }
-});
-
-test("corrupted approvals store normalizes safely and stays operable", async () => {
-  const host = start();
-  try {
-    host.latest.request("saveConnection", sshPayload(host, { name: "prod" }));
-    await waitFor(() => host.latest.connections.length === 1);
-    const conn = host.latest.connections[0];
-
-    const expectEmptySnapshot = async () => {
-      const before = host.latest.revision;
-      host.latest.request("clearNotice", {});
-      await waitFor(() => host.latest.revision > before);
-      assert.deepEqual(host.latest.rememberedApprovals, []);
-    };
-
-    host.stores.approvals.Set("garbage");
-    await expectEmptySnapshot();
-    let version = host.stores.approvals.Version();
-    host.latest.request("revokeRememberedApproval", { key: "missing|ssh_exec|write" });
-    assert.equal(host.stores.approvals.Version(), version);
-    host.latest.request("clearRememberedApprovals", {});
-    assert.equal(host.stores.approvals.Version(), version + 1);
-    assert.deepEqual(host.storeValues.approvals, []);
-
-    host.stores.approvals.Set([
-      null,
-      "x",
-      { connectionId: 5, tool: "ssh_exec", write: true },
-    ]);
-    await expectEmptySnapshot();
-    version = host.stores.approvals.Version();
-    host.latest.request("revokeRememberedApproval", { key: "5|ssh_exec|write" });
-    assert.equal(host.stores.approvals.Version(), version);
-    host.latest.request("clearRememberedApprovals", {});
-    assert.equal(host.stores.approvals.Version(), version + 1);
-    assert.deepEqual(host.storeValues.approvals, []);
-
-    host.stores.approvals.Set("garbage");
-    host.latest.request("deleteConnection", { id: conn.id });
-    await waitFor(() => host.latest.connections.length === 0);
-    assert.deepEqual(host.latest.rememberedApprovals, []);
-  } finally {
-    cleanupHost(host);
-  }
-});
-
-test("fallback confirm supports always, once, reject and legacy allow", async () => {
+test("session mode check misses, failures, missing context and malformed decisions continue normal approval", async () => {
   const host = start();
   try {
     let sshExecCalls = 0;
@@ -2295,13 +2188,208 @@ test("fallback confirm supports always, once, reject and legacy allow", async ()
     host.latest.request("saveConnection", sshPayload(host));
     await waitFor(() => host.latest.connections.length === 1);
     const conn = host.latest.connections[0];
+    host.latest.request("updateSettings", {
+      approvalApprover: "human",
+      approvalMemoryMode: "session",
+    });
+    await waitFor(
+      () =>
+        host.latest.settings.approvalApprover === "human" &&
+        host.latest.settings.approvalMemoryMode === "session"
+    );
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "once",
+    });
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: false,
+      error: "",
+    });
+    const permissionMeta = { sessionID: "ses_1", agent: "build" };
+    const pushJob = (id, meta) =>
+      host.rpc.incoming.push(
+        makeReq({
+          id,
+          action: "ssh_exec",
+          connectionId: conn.id,
+          payload: { command: "touch /tmp/" + id, timeoutSec: 10 },
+          needsConfirm: true,
+          meta: { readOnly: false, permission: permissionMeta, ...(meta || {}) },
+        })
+      );
+
+    pushJob("job-session-miss");
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-session-miss"));
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 1);
+    assert.equal(host.rpc.permissionCalls.length, 1);
+    assert.equal(sshExecCalls, 1);
+    const missAudit = host.storeValues.audit.find((e) => e.id === "job-session-miss");
+    assert.equal(missAudit.approvalSource, "human");
+
+    host.rpc.permissionSessionCheckHandler = async () => {
+      throw new Error("check boom");
+    };
+    pushJob("job-session-check-error");
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-session-check-error")
+    );
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 2);
+    assert.equal(host.rpc.permissionCalls.length, 2);
+    assert.equal(sshExecCalls, 2);
+    const errorAudit = host.storeValues.audit.find((e) => e.id === "job-session-check-error");
+    assert.equal(errorAudit.approvalSource, "human");
+
+    // No session context: no check RPC, fallback dialog hides always allow.
+    const checksBefore = host.rpc.permissionSessionCheckCalls.length;
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: false,
+      error: "宿主权限弹窗不可用",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-session-no-ctx",
+        action: "ssh_exec",
+        connectionId: conn.id,
+        payload: { command: "touch /tmp/no-ctx", timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false },
+      })
+    );
+    await waitFor(() =>
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-session-no-ctx")
+    );
+    const noCtxConfirm = host.latest.pendingConfirms.find(
+      (p) => p.jobId === "job-session-no-ctx"
+    );
+    assert.equal(noCtxConfirm.allowAlways, false);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, checksBefore);
+    host.latest.request("confirm", { jobId: "job-session-no-ctx", allow: true });
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-session-no-ctx"));
+    assert.equal(sshExecCalls, 3);
+
+    // Host mode + malformed decision still approves once but never stores plugin grants.
+    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
+    host.rpc.permissionHandler = async () => ({
+      ok: true,
+      denied: false,
+      error: "",
+      decision: "sometimes",
+    });
+    pushJob("job-host-malformed");
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-host-malformed")
+    );
+    assert.equal(sshExecCalls, 4);
+    assert.equal(host.stores.approvals, undefined);
+    const malformedAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-host-malformed"
+    );
+    assert.equal(malformedAudit.approvalSource, "human");
+
+    // Cancelling while the session check is pending must not start execution.
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    let resolveCheck = null;
+    host.rpc.permissionSessionCheckHandler = () =>
+      new Promise((resolve) => {
+        resolveCheck = () => resolve({ ok: true, allowed: true, error: "" });
+      });
+    pushJob("job-session-cancel-check");
+    await waitFor(() => typeof resolveCheck === "function");
+    host.latest.request("cancelOperation", { id: "job-session-cancel-check" });
+    resolveCheck();
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-session-cancel-check")
+    );
+    const cancelFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-session-cancel-check"
+    );
+    assert.equal(cancelFinish.input.result.cancelled, true);
+    assert.equal(sshExecCalls, 4);
+    const cancelAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-session-cancel-check"
+    );
+    assert.equal(cancelAudit.status, "cancelled");
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("approval memory mode settings default to host and removed approval requests are no-ops", async () => {
+  const host = start();
+  try {
+    assert.equal(host.latest.settings.approvalMemoryMode, "host");
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
+
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    host.latest.request("updateSettings", { approvalMemoryMode: "bogus" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(host.latest.settings.approvalMemoryMode, "session");
+    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
+    host.latest.request("updateSettings", { approvalMemoryMode: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(host.latest.settings.approvalMemoryMode, "host");
+
+    const revisionBefore = host.latest.revision;
+    const warningsBefore = host.logs.warn.length;
+    host.latest.request("revokeRememberedApproval", { key: "x|ssh_exec|write" });
+    host.latest.request("clearRememberedApprovals", {});
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.latest.revision, revisionBefore);
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(host.logs.warn.length, warningsBefore + 2);
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("session mode fallback always remembers via RPC and supports once, reject, legacy allow and cancel", async () => {
+  const host = start();
+  try {
+    let sshExecCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshExecCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    const saved = new Set();
+    host.rpc.permissionSessionCheckHandler = async (input) => {
+      const resource = input && Array.isArray(input.resources) ? input.resources[0] : "";
+      return { ok: true, allowed: saved.has(resource), error: "" };
+    };
+    host.rpc.permissionSessionRememberHandler = async (input) => {
+      saved.add(input.resource);
+      return { ok: true, error: "" };
+    };
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const conn = host.latest.connections[0];
+    const scopeKey = conn.id + "|ssh_exec|write";
     const permissionMeta = { sessionID: "ses_1", agent: "build" };
     host.rpc.permissionHandler = async () => ({
       ok: false,
       denied: false,
       error: "宿主权限弹窗不可用",
     });
-    const pushJob = (id) => {
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+
+    const pushJob = (id) =>
       host.rpc.incoming.push(
         makeReq({
           id,
@@ -2312,93 +2400,146 @@ test("fallback confirm supports always, once, reject and legacy allow", async ()
           meta: { readOnly: false, permission: permissionMeta },
         })
       );
-    };
     const waitPending = (id) =>
       waitFor(() => host.latest.pendingConfirms.some((p) => p.jobId === id));
+    const finished = (id) =>
+      waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === id));
 
     pushJob("job-fallback-always");
     await waitPending("job-fallback-always");
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-fallback-always").allowAlways,
+      true
+    );
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 1);
+    assert.deepEqual(host.rpc.permissionSessionCheckCalls[0], {
+      sessionID: "ses_1",
+      resources: [scopeKey],
+    });
     host.latest.request("confirm", { jobId: "job-fallback-always", decision: "always" });
-    await waitFor(() =>
-      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-always")
-    );
-    const alwaysFinish = host.rpc.finishCalls.find(
-      (f) => f.input.id === "job-fallback-always"
-    );
-    assert.equal(alwaysFinish.input.result.exitCode, 0);
+    await finished("job-fallback-always");
     assert.equal(sshExecCalls, 1);
+    assert.deepEqual(host.rpc.permissionSessionRememberCalls, [
+      { sessionID: "ses_1", resource: scopeKey },
+    ]);
     const alwaysAudit = host.storeValues.audit.find((e) => e.id === "job-fallback-always");
     assert.equal(alwaysAudit.status, "ok");
     assert.equal(alwaysAudit.approvalSource, "human");
     assert.equal(alwaysAudit.approvalDecision, "approve");
-    const stored = host.storeValues.approvals;
-    assert.equal(stored.length, 1);
-    assert.equal(stored[0].key, conn.id + "|ssh_exec|write");
-    assert.equal(stored[0].connectionId, conn.id);
-    assert.equal(stored[0].tool, "ssh_exec");
-    assert.equal(stored[0].write, true);
-    assert.equal(typeof stored[0].createdAt, "number");
-    assert.ok(stored[0].createdAt > 0);
+    assert.equal(host.stores.approvals, undefined);
 
-    const permissionCallsAfterAlways = host.rpc.permissionCalls.length;
-    pushJob("job-fallback-remembered");
-    await waitFor(() =>
-      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-remembered")
-    );
+    // Same scope now short-circuits via the session rule.
+    const permissionCallsBefore = host.rpc.permissionCalls.length;
+    pushJob("job-fallback-session-hit");
+    await finished("job-fallback-session-hit");
     assert.equal(sshExecCalls, 2);
-    assert.equal(host.rpc.permissionCalls.length, permissionCallsAfterAlways);
+    assert.equal(host.rpc.permissionCalls.length, permissionCallsBefore);
     assert.equal(
-      host.latest.pendingConfirms.some((p) => p.jobId === "job-fallback-remembered"),
+      host.latest.pendingConfirms.some((p) => p.jobId === "job-fallback-session-hit"),
       false
     );
-    const rememberedAudit = host.storeValues.audit.find(
-      (e) => e.id === "job-fallback-remembered"
-    );
-    assert.equal(rememberedAudit.status, "ok");
-    assert.equal(rememberedAudit.approvalSource, "remembered");
-    assert.equal(rememberedAudit.approvalDecision, "approve");
+    const hitAudit = host.storeValues.audit.find((e) => e.id === "job-fallback-session-hit");
+    assert.equal(hitAudit.status, "ok");
+    assert.equal(hitAudit.approvalSource, "session");
+    assert.equal(hitAudit.approvalDecision, "approve");
 
-    host.latest.request("clearRememberedApprovals", {});
-    await waitFor(() => host.latest.rememberedApprovals.length === 0);
-
+    saved.clear();
     pushJob("job-fallback-once");
     await waitPending("job-fallback-once");
     host.latest.request("confirm", { jobId: "job-fallback-once", decision: "once" });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-once"));
-    const onceFinish = host.rpc.finishCalls.find((f) => f.input.id === "job-fallback-once");
-    assert.equal(onceFinish.input.result.exitCode, 0);
+    await finished("job-fallback-once");
     assert.equal(sshExecCalls, 3);
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
 
     pushJob("job-fallback-reject");
     await waitPending("job-fallback-reject");
     host.latest.request("confirm", { jobId: "job-fallback-reject", decision: "reject" });
-    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-reject"));
+    await finished("job-fallback-reject");
     const rejectFinish = host.rpc.finishCalls.find(
       (f) => f.input.id === "job-fallback-reject"
     );
     assert.equal(rejectFinish.input.result.denied, true);
     assert.equal(sshExecCalls, 3);
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
 
     pushJob("job-fallback-legacy");
     await waitPending("job-fallback-legacy");
     host.latest.request("confirm", { jobId: "job-fallback-legacy", allow: true });
-    await waitFor(() =>
-      host.rpc.finishCalls.some((f) => f.input.id === "job-fallback-legacy")
-    );
-    const legacyFinish = host.rpc.finishCalls.find(
-      (f) => f.input.id === "job-fallback-legacy"
-    );
-    assert.equal(legacyFinish.input.result.exitCode, 0);
+    await finished("job-fallback-legacy");
     assert.equal(sshExecCalls, 4);
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
+
+    // Host mode fallback hides always allow and treats an explicit always as once.
+    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
+    pushJob("job-fallback-host");
+    await waitPending("job-fallback-host");
+    assert.equal(
+      host.latest.pendingConfirms.find((p) => p.jobId === "job-fallback-host").allowAlways,
+      false
+    );
+    host.latest.request("confirm", { jobId: "job-fallback-host", decision: "always" });
+    await finished("job-fallback-host");
+    assert.equal(sshExecCalls, 5);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 1);
+
+    // Cancelling while permissionSessionRemember is pending must not start the job.
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    let resolveRemember = null;
+    host.rpc.permissionSessionRememberHandler = (input) =>
+      new Promise((resolve) => {
+        resolveRemember = () => {
+          saved.add(input.resource);
+          resolve({ ok: true, error: "" });
+        };
+      });
+    pushJob("job-fallback-cancel-remember");
+    await waitPending("job-fallback-cancel-remember");
+    const sshBeforeCancel = sshExecCalls;
+    host.latest.request("confirm", {
+      jobId: "job-fallback-cancel-remember",
+      decision: "always",
+    });
+    await waitFor(() => typeof resolveRemember === "function");
+    host.latest.request("cancelOperation", { id: "job-fallback-cancel-remember" });
+    resolveRemember();
+    await finished("job-fallback-cancel-remember");
+    const cancelFinish = host.rpc.finishCalls.find(
+      (f) => f.input.id === "job-fallback-cancel-remember"
+    );
+    assert.equal(cancelFinish.input.result.cancelled, true);
+    assert.equal(sshExecCalls, sshBeforeCancel);
+    const cancelAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-fallback-cancel-remember"
+    );
+    assert.equal(cancelAudit.status, "cancelled");
+
+    // Remember failure still runs the already-approved job once.
+    host.rpc.permissionSessionRememberHandler = async () => ({
+      ok: false,
+      error: "会话权限不可用",
+    });
+    saved.clear();
+    pushJob("job-fallback-remember-fail");
+    await waitPending("job-fallback-remember-fail");
+    host.latest.request("confirm", {
+      jobId: "job-fallback-remember-fail",
+      decision: "always",
+    });
+    await finished("job-fallback-remember-fail");
+    assert.equal(sshExecCalls, sshBeforeCancel + 1);
+    const rememberFailAudit = host.storeValues.audit.find(
+      (e) => e.id === "job-fallback-remember-fail"
+    );
+    assert.equal(rememberFailAudit.status, "ok");
+    assert.equal(rememberFailAudit.approvalSource, "human");
   } finally {
     cleanupHost(host);
   }
 });
 
-test("host permission requests target the connection name and keep the command for the message", async () => {
+test("host permission requests use the scope key as target and keep the command for the message", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -2432,10 +2573,13 @@ test("host permission requests target the connection name and keep the command f
     );
     await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-popup-target"));
     const call = host.rpc.permissionCalls[0];
-    assert.deepEqual(call.resources, ["局域网SER"]);
+    assert.deepEqual(call.resources, [conn.id + "|ssh_exec|write"]);
+    assert.deepEqual(call.save, [conn.id + "|ssh_exec|write"]);
     assert.equal(call.metadata.connectionId, conn.id);
     assert.equal(call.metadata.connectionName, "局域网SER");
     assert.equal(call.metadata.command, "cat /etc/hostname");
+    assert.equal(call.metadata.approvalMemoryMode, "host");
+    assert.equal(call.metadata.forceManual, false);
     assert.equal(call.metadata.input, undefined);
     assert.equal(
       Object.prototype.hasOwnProperty.call(host.latest.settings, "showPermissionDetails"),
@@ -7604,15 +7748,6 @@ test("vaultImport decrypts to a safe preview and applies overwrite with full cre
       return current && current.status === "connected";
     });
     const originalOrder = host.latest.connections.map((c) => c.id);
-    host.stores.approvals.Set(
-      [bastion, bucket, cache, keep].map((conn) => ({
-        key: conn.id + "|ssh_exec|write",
-        connectionId: conn.id,
-        tool: "ssh_exec",
-        write: true,
-        createdAt: 1,
-      }))
-    );
 
     const payload = vaultPayload([
       vaultSshEntry(bastion.id, "bastion", {
@@ -7709,10 +7844,9 @@ test("vaultImport decrypts to a safe preview and applies overwrite with full cre
     assert.equal(host.secrets.get("conn." + newBastion.id + ".sshKey"), SHORT_KEY);
     assert.equal(host.secrets.get("conn." + newDb.id + ".dbPassword"), "new-db-pass");
     assert.equal(host.secrets.get("conn." + newCache.id + ".dbPassword"), "new-cache-pass");
-    assert.deepEqual(
-      host.latest.rememberedApprovals.map((entry) => entry.connectionId),
-      [keep.id]
-    );
+    assert.equal(keep.id, byName.get("keep").id);
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(host.latest, "rememberedApprovals"), false);
   } finally {
     cleanupHost(host);
   }
@@ -7908,22 +8042,13 @@ test("vaultImport overwrite replaces SSH password auth and switches SSH auth mod
   }
 });
 
-test("vaultImport overwrite failure rolls back metadata and credentials and keeps approvals", async () => {
+test("vaultImport overwrite failure rolls back metadata and credentials", async () => {
   const host = start();
   try {
     const bucket = await saveVaultConnection(
       host,
       s3Payload({ name: "bucket", s3SecretAccessKey: "old-s3", s3SessionToken: "old-session" })
     );
-    host.stores.approvals.Set([
-      {
-        key: bucket.id + "|s3_list|read",
-        connectionId: bucket.id,
-        tool: "s3_list",
-        write: false,
-        createdAt: 1,
-      },
-    ]);
     const preview = await decryptVaultForTest(
       host,
       vaultPayload([
@@ -7953,7 +8078,7 @@ test("vaultImport overwrite failure rolls back metadata and credentials and keep
     assert.equal(after[0].s3Endpoint, "");
     assert.equal(host.secrets.get("conn." + bucket.id + ".s3SecretAccessKey"), "old-s3");
     assert.equal(host.secrets.get("conn." + bucket.id + ".s3SessionToken"), "old-session");
-    assert.equal(host.stores.approvals.Get().length, 1);
+    assert.equal(host.stores.approvals, undefined);
     assert.ok(host.latest.notice);
     assert.ok(host.latest.notice.text.includes("bucket"));
     assert.equal(JSON.stringify(host.latest.notice).includes("new-s3"), false);
@@ -8324,7 +8449,7 @@ test("db_export resolves paths, confirms under normal policy and executes export
   }
 });
 
-test("db_export handles default filename, remembered approval, read-only connections and failures", async () => {
+test("db_export handles default filename, session approval, read-only connections and failures", async () => {
   const host = start({
     platform: "windows",
     driverStatusResponse: {
@@ -8487,16 +8612,17 @@ test("db_export handles default filename, remembered approval, read-only connect
       defaultOp.output.includes("已导出 1 张表 / 2 行 / 2.0 KiB 到 " + defaultPathMatch[0])
     );
 
-    // Remembered read approval starts the export without prompting again.
-    host.stores.approvals.Set([
-      {
-        key: conn.id + "|db_export|read",
-        connectionId: conn.id,
-        tool: "db_export",
-        write: false,
-        createdAt: 1,
-      },
-    ]);
+    // A matching session rule starts the export without prompting again.
+    host.latest.request("updateSettings", { approvalMemoryMode: "session" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "session");
+    host.rpc.permissionSessionCheckHandler = async (input) => ({
+      ok: true,
+      allowed:
+        input &&
+        Array.isArray(input.resources) &&
+        input.resources[0] === conn.id + "|db_export|read",
+      error: "",
+    });
     host.rpc.incoming.push(
       makeReq({
         id: "job-export-remembered",
@@ -8510,7 +8636,7 @@ test("db_export handles default filename, remembered approval, read-only connect
           timeoutSec: 30,
         },
         needsConfirm: true,
-        meta: { readOnly: true },
+        meta: { readOnly: true, permission: { sessionID: "ses_export" } },
       })
     );
     await waitFor(() =>
@@ -8542,8 +8668,17 @@ test("db_export handles default filename, remembered approval, read-only connect
       (entry) => entry.id === "job-export-remembered"
     );
     assert.equal(rememberedAudit.status, "ok");
-    assert.equal(rememberedAudit.approvalSource, "remembered");
-    host.stores.approvals.Set([]);
+    assert.equal(rememberedAudit.approvalSource, "session");
+    assert.ok(
+      host.rpc.permissionSessionCheckCalls.some(
+        (call) =>
+          call.sessionID === "ses_export" &&
+          call.resources &&
+          call.resources[0] === conn.id + "|db_export|read"
+      )
+    );
+    host.latest.request("updateSettings", { approvalMemoryMode: "host" });
+    await waitFor(() => host.latest.settings.approvalMemoryMode === "host");
 
     // Exports are read-only operations and remain allowed on read-only connections.
     host.latest.request(
@@ -9041,7 +9176,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     // "always" is treated as once for forced-manual imports.
     host.latest.request("confirm", { jobId: "job-import-1", decision: "always" });
     await waitFor(() => host.rpc.finishCalls.some((item) => item.input.id === "job-import-1"));
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.stores.approvals, undefined);
     assert.equal(importCalls.length, 1);
     const call = importCalls[0];
     assert.equal(call.kind, "mysql");
@@ -9128,7 +9263,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
     const permRun = importCalls.find((item) => item.localPath === "/ws/perm.sql");
     assert.ok(permRun);
     assert.equal(permRun.timeoutSec, 600);
-    assert.deepEqual(host.storeValues.approvals, []);
+    assert.equal(host.stores.approvals, undefined);
     const permAudit = host.storeValues.audit.find((entry) => entry.id === "job-import-perm");
     assert.equal(permAudit.status, "ok");
     assert.equal(permAudit.approvalSource, "human");
@@ -9138,7 +9273,7 @@ test("db_import preflights, forces human approval and execs only after confirmat
   }
 });
 
-test("db_import force manual bypasses AI approver and remembered approvals", async () => {
+test("db_import force manual bypasses AI approver and session rules", async () => {
   const host = start({
     platform: "windows",
     driverStatusResponse: {
@@ -9166,31 +9301,27 @@ test("db_import force manual bypasses AI approver and remembered approvals", asy
       approvalCalls.push(input);
       return { ok: true, decision: "approve", reason: "safe" };
     };
+    host.rpc.permissionSessionCheckHandler = async () => ({
+      ok: true,
+      allowed: true,
+      error: "",
+    });
     host.latest.request("updateSettings", {
       approvalApprover: "auto",
       approvalScope: "all",
+      approvalMemoryMode: "session",
       approvalModel: { providerId: "openai", modelId: "gpt-4o-mini" },
     });
     await waitFor(
       () =>
         host.latest.settings.approvalApprover === "auto" &&
         host.latest.settings.approvalScope === "all" &&
+        host.latest.settings.approvalMemoryMode === "session" &&
         !!host.latest.settings.approvalModel
     );
-    const rememberedKey = conn.id + "|db_import|write";
-    host.stores.approvals.Set([
-      {
-        key: rememberedKey,
-        connectionId: conn.id,
-        tool: "db_import",
-        write: true,
-        createdAt: 1,
-      },
-    ]);
-    const seededApprovals = clone(host.storeValues.approvals);
     await watchDbImportWorkspace(host);
 
-    // Global auto approval + remembered approval still require human confirmation.
+    // Global auto approval + matching session rule still require human confirmation.
     host.rpc.incoming.push(
       makeReq({
         id: "job-import-manual-a",
@@ -9208,11 +9339,13 @@ test("db_import force manual bypasses AI approver and remembered approvals", asy
       (item) => item.jobId === "job-import-manual-a"
     );
     assert.equal(confirmA.forceManual, true);
+    assert.equal(confirmA.allowAlways, false);
     assert.match(confirmA.summary, /sql 导入 \/ws\/manual-a\.sql/);
     assert.equal(approvalCalls.length, 0);
     assert.equal(host.rpc.permissionCalls.length, 0);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 0);
     assert.equal(importCalls.length, 0);
-    assert.deepEqual(host.storeValues.approvals, seededApprovals);
+    assert.equal(host.stores.approvals, undefined);
     host.latest.request("confirm", { jobId: "job-import-manual-a", decision: "always" });
     await waitFor(() =>
       host.rpc.finishCalls.some((item) => item.input.id === "job-import-manual-a")
@@ -9226,7 +9359,8 @@ test("db_import force manual bypasses AI approver and remembered approvals", asy
         .exitCode,
       0
     );
-    assert.deepEqual(host.storeValues.approvals, seededApprovals);
+    assert.equal(host.stores.approvals, undefined);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 0);
     const auditA = host.storeValues.audit.find((entry) => entry.id === "job-import-manual-a");
     assert.equal(auditA.status, "ok");
     assert.equal(auditA.approvalSource, "human");
@@ -9258,11 +9392,15 @@ test("db_import force manual bypasses AI approver and remembered approvals", asy
     const permB = host.rpc.permissionCalls.find((item) => item.sessionID === "ses-manual-b");
     assert.equal(Object.prototype.hasOwnProperty.call(permB, "save"), false);
     assert.equal(permB.metadata.reason, "SQL 文件导入必须由人工审核确认");
+    assert.equal(permB.metadata.approvalMemoryMode, "session");
+    assert.equal(permB.metadata.forceManual, true);
+    assert.equal(host.rpc.permissionSessionCheckCalls.length, 0);
     await waitFor(() =>
       host.rpc.finishCalls.some((item) => item.input.id === "job-import-manual-b")
     );
     assert.equal(approvalCalls.length, 0);
-    assert.deepEqual(host.storeValues.approvals, seededApprovals);
+    assert.equal(host.rpc.permissionSessionRememberCalls.length, 0);
+    assert.equal(host.stores.approvals, undefined);
     const finishB = host.rpc.finishCalls.find((item) => item.input.id === "job-import-manual-b");
     assert.equal(finishB.input.result.action, "db_import");
     assert.equal(finishB.input.result.exitCode, 0);
