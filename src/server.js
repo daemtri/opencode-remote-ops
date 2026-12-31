@@ -37,6 +37,8 @@ const MAX_ADD_CONNECTION_SECRET_CHARS = 64 * 1024;
 const ADD_CONNECTION_KINDS = new Set(["ssh", "mysql", "postgres", "redis", "s3"]);
 const ADD_CONNECTION_APPROVAL_SCOPES = new Set(["inherit", "writes", "all"]);
 const DEFAULT_PERMISSION_REPLY_WAIT_MS = 1000;
+const SESSION_PERMISSION_ACTION = "remote_ops";
+const MAX_SESSION_PERMISSION_RESOURCE_CHARS = 256;
 const REMOTE_OPS_SKILL_ID = "remote-ops";
 const REMOTE_OPS_SKILL_NAME = "Remote Ops";
 const REMOTE_OPS_SKILL_DESCRIPTION =
@@ -257,6 +259,47 @@ export const rpcDefinition = {
           decision: { type: "string", enum: ["once", "always"] },
         },
         required: ["ok", "denied", "error"],
+        additionalProperties: false,
+      },
+    },
+    permissionSessionCheck: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          resources: { type: "array", items: { type: "string" } },
+        },
+        required: ["sessionID", "resources"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          allowed: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok", "allowed", "error"],
+        additionalProperties: false,
+      },
+    },
+    permissionSessionRemember: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          resource: { type: "string" },
+        },
+        required: ["sessionID", "resource"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok", "error"],
         additionalProperties: false,
       },
     },
@@ -2412,6 +2455,21 @@ function formatSaveConnectionOutcome(outcome, options = {}) {
   );
 }
 
+function normalizeSessionRules(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const action = typeof raw.action === "string" ? raw.action : "";
+    const resource = typeof raw.resource === "string" ? raw.resource : "";
+    const effect =
+      raw.effect === "allow" || raw.effect === "ask" || raw.effect === "deny" ? raw.effect : "";
+    if (!action.trim() || !resource.trim() || !effect) continue;
+    out.push({ action, resource, effect });
+  }
+  return out;
+}
+
 function buildPermissionContext(context) {
   const source = context && typeof context === "object" ? context : {};
   const sessionID = typeof source.sessionID === "string" ? source.sessionID.trim() : "";
@@ -2502,6 +2560,68 @@ export async function createRemoteOps(ctx, options = {}) {
   let permissionEventReady = false;
   const pendingHostPermissions = new Map();
   let cleanedUp = false;
+
+  async function readSessionRules(sessionID) {
+    const sessionApi = ctx && ctx.session;
+    if (!sessionApi || typeof sessionApi.get !== "function") return null;
+    try {
+      const session = await sessionApi.get({ sessionID });
+      return normalizeSessionRules(session && session.permissions);
+    } catch {
+      return null;
+    }
+  }
+
+  function sessionRulesAllow(rules, resources) {
+    if (!Array.isArray(rules) || !Array.isArray(resources) || !resources.length) return false;
+    let allowed = false;
+    for (const rule of rules) {
+      if (!rule || rule.action !== SESSION_PERMISSION_ACTION) continue;
+      if (!resources.includes(rule.resource)) continue;
+      allowed = rule.effect === "allow";
+    }
+    return allowed;
+  }
+
+  async function sessionRuleAllows(sessionID, resources) {
+    const sid = typeof sessionID === "string" ? sessionID.trim() : "";
+    const list = Array.isArray(resources)
+      ? resources
+          .filter((item) => typeof item === "string" && item.trim())
+          .map((item) => item.trim())
+      : [];
+    if (!sid || !list.length) return false;
+    const rules = await readSessionRules(sid);
+    if (!rules) return false;
+    return sessionRulesAllow(rules, list);
+  }
+
+  async function rememberSessionRule(sessionID, resource) {
+    const sid = typeof sessionID === "string" ? sessionID.trim() : "";
+    const res = typeof resource === "string" ? resource.trim() : "";
+    if (
+      !sid ||
+      !res ||
+      res.length > MAX_SESSION_PERMISSION_RESOURCE_CHARS ||
+      /[\x00-\x1f\x7f]/.test(res)
+    ) {
+      return false;
+    }
+    const sessionApi = ctx && ctx.session;
+    if (!sessionApi || typeof sessionApi.update !== "function") return false;
+    const rules = await readSessionRules(sid);
+    if (!rules) return false;
+    const next = rules.filter(
+      (rule) => !(rule.action === SESSION_PERMISSION_ACTION && rule.resource === res)
+    );
+    next.push({ action: SESSION_PERMISSION_ACTION, resource: res, effect: "allow" });
+    try {
+      await sessionApi.update({ sessionID: sid, permissions: next });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function wakePendingHostPermissions() {
     for (const entry of pendingHostPermissions.values()) {
@@ -2865,6 +2985,8 @@ export async function createRemoteOps(ctx, options = {}) {
         data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
           ? data.metadata
           : {};
+      const memoryMode = rawMetadata.approvalMemoryMode === "session" ? "session" : "host";
+      const forceManual = rawMetadata.forceManual === true;
       const metadata = { ...rawMetadata };
       if (requestId) metadata.remoteOpsRequestId = requestId;
       assertInput.metadata = metadata;
@@ -2896,6 +3018,15 @@ export async function createRemoteOps(ctx, options = {}) {
             if (entry.reply === "always") decision = "always";
           }
         }
+        if (forceManual) {
+          decision = "once";
+        } else if (memoryMode === "session" && decision === "always") {
+          const remembered =
+            resources.length === 1
+              ? await rememberSessionRule(sessionID, resources[0])
+              : false;
+          if (!remembered) decision = "once";
+        }
         return { ok: true, denied: false, error: "", decision };
       } catch (error) {
         const message =
@@ -2908,6 +3039,39 @@ export async function createRemoteOps(ctx, options = {}) {
           pendingHostPermissions.delete(requestId);
         }
       }
+    },
+    async permissionSessionCheck(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID.trim() : "";
+      const resources = Array.isArray(data.resources)
+        ? data.resources
+            .filter((item) => typeof item === "string" && item.trim())
+            .map((item) => item.trim())
+        : [];
+      if (!sessionID || !resources.length) {
+        return { ok: false, allowed: false, error: "参数无效" };
+      }
+      const rules = await readSessionRules(sessionID);
+      if (!rules) {
+        return { ok: false, allowed: false, error: "会话权限不可用" };
+      }
+      return { ok: true, allowed: sessionRulesAllow(rules, resources), error: "" };
+    },
+    async permissionSessionRemember(input) {
+      const data = input && typeof input === "object" ? input : {};
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID.trim() : "";
+      const resource = typeof data.resource === "string" ? data.resource.trim() : "";
+      if (
+        !sessionID ||
+        !resource ||
+        resource.length > MAX_SESSION_PERMISSION_RESOURCE_CHARS ||
+        /[\x00-\x1f\x7f]/.test(resource)
+      ) {
+        return { ok: false, error: "参数无效" };
+      }
+      const remembered = await rememberSessionRule(sessionID, resource);
+      if (!remembered) return { ok: false, error: "会话权限不可用" };
+      return { ok: true, error: "" };
     },
     async driverStatus() {
       return { ...dbDriver.status(), ssh: true };
@@ -3394,8 +3558,9 @@ export async function createRemoteOps(ctx, options = {}) {
 
   if (ctx.permission && typeof ctx.permission.hook === "function") {
     try {
-      permissionHookRegistration = await ctx.permission.hook("evaluate", (event) => {
+      permissionHookRegistration = await ctx.permission.hook("evaluate", async (event) => {
         if (!event || event.action !== "remote_ops") return;
+        if (event.effect === "deny") return;
         const metadata = event.metadata && typeof event.metadata === "object" ? event.metadata : {};
         const reason = typeof metadata.reason === "string" ? metadata.reason.trim() : "";
         const command =
@@ -3404,12 +3569,36 @@ export async function createRemoteOps(ctx, options = {}) {
             : typeof metadata.summary === "string"
               ? metadata.summary.trim()
               : "";
-        event.effect = "ask";
+        const connectionName =
+          typeof metadata.connectionName === "string" ? metadata.connectionName.trim() : "";
+        const tool = typeof metadata.tool === "string" ? metadata.tool.trim() : "";
         if (!event.message) {
           const parts = [];
+          const target = [connectionName, tool].filter(Boolean).join(" · ");
+          if (target) parts.push(target);
           if (reason) parts.push(reason.slice(0, 500));
           if (command) parts.push(command.slice(0, 4000));
           if (parts.length) event.message = parts.join("\n");
+        }
+        const forceManual = metadata.forceManual === true;
+        const mode = metadata.approvalMemoryMode === "session" ? "session" : "host";
+        if (forceManual) {
+          event.effect = "ask";
+          return;
+        }
+        if (mode === "session") {
+          const resources = Array.isArray(event.resources)
+            ? event.resources
+                .filter((item) => typeof item === "string" && item.trim())
+                .map((item) => item.trim())
+            : [];
+          let allowed = false;
+          try {
+            allowed = await sessionRuleAllows(event.sessionID, resources);
+          } catch {
+            allowed = false;
+          }
+          event.effect = allowed ? "allow" : "ask";
         }
       });
       permissionHookReady = true;
