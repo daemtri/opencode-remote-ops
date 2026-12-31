@@ -1809,7 +1809,9 @@ test("host permission dialog handles human approval, denial and fallback", async
     assert.equal(permissionCall.metadata.reason, "远程操作需要人工确认");
     assert.equal(permissionCall.metadata.approvalMemoryMode, undefined);
     assert.equal(permissionCall.metadata.forceManual, false);
-    assert.equal(permissionCall.metadata.input, undefined);
+    assert.deepEqual(permissionCall.metadata.input, {
+      operation: "touch /tmp/host-allow",
+    });
     assert.equal(
       host.latest.pendingConfirms.some((p) => p.jobId === "job-host-allow"),
       false
@@ -2590,7 +2592,7 @@ test("duplicate confirm during pending session remember starts the job only once
   }
 });
 
-test("host permission requests use the scope key as target and keep the command for the message", async () => {
+test("host permission requests use the scope key as target and keep full details in input", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
@@ -2631,7 +2633,9 @@ test("host permission requests use the scope key as target and keep the command 
     assert.equal(call.metadata.command, "cat /etc/hostname");
     assert.equal(call.metadata.approvalMemoryMode, undefined);
     assert.equal(call.metadata.forceManual, false);
-    assert.equal(call.metadata.input, undefined);
+    assert.deepEqual(call.metadata.input, {
+      operation: "cat /etc/hostname",
+    });
     assert.equal(
       Object.prototype.hasOwnProperty.call(host.latest.settings, "showPermissionDetails"),
       false
@@ -2644,6 +2648,88 @@ test("host permission requests use the scope key as target and keep the command 
       Object.prototype.hasOwnProperty.call(host.latest.settings, "showPermissionDetails"),
       false
     );
+  } finally {
+    cleanupHost(host);
+  }
+});
+
+test("host permission details preserve long sanitized commands and summary-backed operations", async () => {
+  const host = start();
+  try {
+    let sshCalls = 0;
+    host.rpc.sshExecHandler = () => {
+      sshCalls += 1;
+      return {
+        stdout: "ok\n",
+        stderr: "",
+        exitCode: 0,
+        error: "",
+        cancelled: false,
+        timedOut: false,
+        hostKeyLine: "",
+      };
+    };
+    host.rpc.permissionHandler = async () => ({ ok: true, denied: false, error: "" });
+    host.latest.request("saveConnection", sshPayload(host));
+    await waitFor(() => host.latest.connections.length === 1);
+    const sshConn = host.latest.connections[0];
+    const permissionMeta = {
+      sessionID: "ses_1",
+      agent: "build",
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+    };
+
+    const longCommand = "echo password=hunter2; " + "x".repeat(5000);
+    const safeLongCommand = "echo password=[REDACTED]; " + "x".repeat(5000);
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-long-host-details",
+        action: "ssh_exec",
+        connectionId: sshConn.id,
+        payload: { command: longCommand, timeoutSec: 10 },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() =>
+      host.rpc.finishCalls.some((f) => f.input.id === "job-long-host-details")
+    );
+    const longPermissionCall = host.rpc.permissionCalls[0];
+    assert.equal(longPermissionCall.metadata.input.operation, safeLongCommand);
+    assert.equal(longPermissionCall.metadata.input.operation.length, safeLongCommand.length);
+    assert.equal(longPermissionCall.metadata.input.operation.includes("hunter2"), false);
+    assert.equal(longPermissionCall.metadata.command.length, 4000);
+    assert.equal(sshCalls, 1);
+
+    host.latest.request("saveConnection", s3Payload({ name: "objects-probe" }));
+    await waitFor(() => host.latest.connections.some((c) => c.kind === "s3"));
+    const s3Conn = host.latest.connections.find((c) => c.kind === "s3");
+    let s3Calls = 0;
+    host.rpc.s3RunHandler = () => {
+      s3Calls += 1;
+      return { resultText: "unexpected", truncated: false };
+    };
+    host.rpc.permissionHandler = async () => ({
+      ok: false,
+      denied: true,
+      error: "probe denied",
+    });
+    host.rpc.incoming.push(
+      makeReq({
+        id: "job-s3-host-details",
+        action: "s3_delete",
+        connectionId: s3Conn.id,
+        payload: { key: "objects/probe.txt" },
+        needsConfirm: true,
+        meta: { readOnly: false, permission: permissionMeta },
+      })
+    );
+    await waitFor(() => host.rpc.finishCalls.some((f) => f.input.id === "job-s3-host-details"));
+    const s3PermissionCall = host.rpc.permissionCalls[1];
+    assert.deepEqual(s3PermissionCall.metadata.input, {
+      operation: "s3 delete objects/probe.txt",
+    });
+    assert.equal(s3Calls, 0);
   } finally {
     cleanupHost(host);
   }

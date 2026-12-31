@@ -3562,6 +3562,10 @@ module.exports = plugin.defineApp((ctx) => {
     const connectionId = String(job.connectionId || "").trim() || "unknown";
     const connectionName = String(job.connectionName || "").trim();
     const command = String(job.op && job.op.command ? job.op.command : "").slice(0, 4000);
+    const operation = String(job.op && job.op.command ? job.op.command : job.summary || "").slice(
+      0,
+      65536
+    );
     const summary = String(job.summary || "").slice(0, 300);
     const metadata = {
       tool: job.action,
@@ -3572,6 +3576,7 @@ module.exports = plugin.defineApp((ctx) => {
       write: job.write === true,
       summary,
       command,
+      input: { operation },
       reason: String(job.confirmReason || t("confirm.reasonManual")).slice(0, 500),
       forceManual: job.forceManual === true,
     };
