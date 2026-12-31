@@ -211,7 +211,7 @@ gui/
   init.js               Window-Hälfte: Panel, Verbindungsverwaltung, Einstellungsseite-Einstieg, Bestätigungsdialoge
   locales/              Oberflächentexte zh / zht / en / ja / ko / de / es / fr (folgen der OpenCode-Spracheinstellung)
   lib/                  Reine GUI-CJS-Logik (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   Unit-Tests und Host-Simulationstests (443 Tests, 26 Dateien)
+test/                   Unit-Tests und Host-Simulationstests (444 Tests, 26 Dateien)
 test-support/           Test-Hilfen (I18n-Mock)
 docs/                   Design-Spezifikationen und Implementierungspläne
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Hostschlüssel-/Ausführungs-/SFTP-/Tunnel-Treiber), RPC-Validierung/-Schwärzung, GUI-Verbindungsmodell und Formulare, Eingabeaufforderungen für Zugangsdaten beim Hinzufügen/Aktualisieren, Bearbeitungsformular-Unterstützung und Formular-Speicherschutz, Genehmigungsmethode/-umfang und Modellentscheidungen, Genehmigungsspeicher-Modi (Host-Genehmigungen und Sitzungsberechtigungsregeln), Lokalisierung und Nachrichtenkataloge sowie hostsimulierte Ausführung/Bestätigung/Abbruch/Audit ab. SQL-Datei-Export/Import-Tests decken den Streaming-Splitter/Klassifizierer/Preflight-Scanner, Dialekt-Dump-Helfer, Treiber-Export/-Import, RPC-/Tool-Validierung sowie GUI-Preflight- und manuelle Prüf-Grenzen ab (einschließlich ausgeblendetem „Immer erlauben“ und keiner gespeicherten Genehmigung). Derzeit bestehen `443/443` Tests. Tests für Konten-Import/Export decken den verschlüsselten Vault-Umschlag, Teil-Exportauswahl, Import-Vorschauvalidierung und hostsimulierte Anwendung/Rollback ab.
+Tests decken Lese-/Schreibklassifizierung, integrierte Treiber (einschließlich Regressionstests zur Umgebungsisolation von echtem Bun S3 sowie ssh2-Hostschlüssel-/Ausführungs-/SFTP-/Tunnel-Treiber), RPC-Validierung/-Schwärzung, GUI-Verbindungsmodell und Formulare, Eingabeaufforderungen für Zugangsdaten beim Hinzufügen/Aktualisieren, Bearbeitungsformular-Unterstützung und Formular-Speicherschutz, Genehmigungsmethode/-umfang und Modellentscheidungen, Genehmigungsspeicher-Modi (Host-Genehmigungen und Sitzungsberechtigungsregeln), Lokalisierung und Nachrichtenkataloge sowie hostsimulierte Ausführung/Bestätigung/Abbruch/Audit ab. SQL-Datei-Export/Import-Tests decken den Streaming-Splitter/Klassifizierer/Preflight-Scanner, Dialekt-Dump-Helfer, Treiber-Export/-Import, RPC-/Tool-Validierung sowie GUI-Preflight- und manuelle Prüf-Grenzen ab (einschließlich ausgeblendetem „Immer erlauben“ und keiner gespeicherten Genehmigung). Derzeit bestehen `444/444` Tests. Tests für Konten-Import/Export decken den verschlüsselten Vault-Umschlag, Teil-Exportauswahl, Import-Vorschauvalidierung und hostsimulierte Anwendung/Rollback ab.
 
 ```bash
 node --check src/server.js

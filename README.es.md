@@ -211,7 +211,7 @@ gui/
   init.js               mitad window: panel, gestión de conexiones, acceso a la página de configuración, diálogos de confirmación
   locales/              textos de interfaz zh / zht / en / ja / ko / de / es / fr (siguen el idioma de OpenCode)
   lib/                  lógica pura CJS de GUI (secrets/redact/audit/commands/schema/parse/messages/vault)
-test/                   pruebas unitarias y pruebas de simulación de host (443 pruebas, 26 archivos)
+test/                   pruebas unitarias y pruebas de simulación de host (444 pruebas, 26 archivos)
 test-support/           ayudas de prueba (simulación de I18n)
 docs/                   especificaciones de diseño y planes de implementación
 ```
@@ -224,7 +224,7 @@ npm test
 node --test
 ```
 
-Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), validación/redacción de RPC, modelo y formularios de conexión GUI, solicitudes de credenciales al añadir/actualizar conexiones, asistencia de formulario de edición y protección de guardado, aprobador/alcance de aprobación y veredictos del modelo, modos de almacenamiento de aprobaciones (aprobaciones guardadas del host y reglas de permisos de sesión), localización y catálogos de mensajes, y ejecución/confirmación/cancelación/auditoría simuladas en el host. Las pruebas de exportación/importación de archivos SQL cubren el divisor/clasificador/escáner de preflight en streaming, helpers de volcado por dialecto, comportamiento de exportación/importación de controladores, validación de RPC/herramientas y controles de preflight y revisión manual en GUI (incluido «Permitir siempre» oculto y ninguna concesión recordada). Actualmente pasan `443/443` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre criptográfico de la bóveda, selección parcial de exportación, validación de vista previa de importación y aplicación/rollback simulados en el host.
+Las pruebas cubren la clasificación lectura/escritura, los controladores integrados (incluidas regresiones de aislamiento de entorno de S3 con Bun real y controladores ssh2 de clave de host/ejecución/SFTP/túnel), validación/redacción de RPC, modelo y formularios de conexión GUI, solicitudes de credenciales al añadir/actualizar conexiones, asistencia de formulario de edición y protección de guardado, aprobador/alcance de aprobación y veredictos del modelo, modos de almacenamiento de aprobaciones (aprobaciones guardadas del host y reglas de permisos de sesión), localización y catálogos de mensajes, y ejecución/confirmación/cancelación/auditoría simuladas en el host. Las pruebas de exportación/importación de archivos SQL cubren el divisor/clasificador/escáner de preflight en streaming, helpers de volcado por dialecto, comportamiento de exportación/importación de controladores, validación de RPC/herramientas y controles de preflight y revisión manual en GUI (incluido «Permitir siempre» oculto y ninguna concesión recordada). Actualmente pasan `444/444` pruebas. Las pruebas de importación/exportación de cuentas cubren el sobre criptográfico de la bóveda, selección parcial de exportación, validación de vista previa de importación y aplicación/rollback simulados en el host.
 
 ```bash
 node --check src/server.js
