@@ -2592,7 +2592,7 @@ test("duplicate confirm during pending session remember starts the job only once
   }
 });
 
-test("host permission requests use the scope key as target and keep the command for the message", async () => {
+test("host permission requests use the scope key as target and keep full details in input", async () => {
   const host = start();
   try {
     host.rpc.sshExecHandler = () => ({
