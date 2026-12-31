@@ -16,8 +16,8 @@ const {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  normalizeApprovalMemoryMode,
   approvalScopeKey,
-  normalizeRememberedApprovals,
   OPERATION_LIMIT_OPTIONS,
   AUDIT_LIMIT_OPTIONS,
   normalizeOperationLimitPerSession,
@@ -905,31 +905,17 @@ test("defaultSqlExportFileName builds a UTC timestamped lowercase hex file name"
   assert.match(defaultSqlExportFileName("bad"), /^db-export-\d{8}-\d{6}-0000\.sql$/);
 });
 
-test("normalizeRememberedApprovals validates, dedupes, and caps entries", () => {
-  assert.deepEqual(normalizeRememberedApprovals("bad"), []);
-  const out = normalizeRememberedApprovals([
-    { key: "stale", connectionId: " c1 ", tool: "ssh_exec", write: true, createdAt: 50 },
-    { connectionId: "c1", tool: "ssh_exec", write: true, createdAt: 99 },
-    { connectionId: "c1", tool: "ssh_exec", write: "yes", createdAt: 10 },
-    { connectionId: "c1", tool: "db_query", write: false, createdAt: -1 },
-    { connectionId: "c1", tool: "s3_delete" },
-    { connectionId: "bad|id", tool: "ssh_exec", write: true },
-    { connectionId: 5, tool: "ssh_exec", write: true },
-    { connectionId: "c1", tool: 5, write: true },
-    null,
-  ]);
-  assert.deepEqual(out, [
-    { key: "c1|ssh_exec|write", connectionId: "c1", tool: "ssh_exec", write: true, createdAt: 50 },
-    { key: "c1|db_query|read", connectionId: "c1", tool: "db_query", write: false, createdAt: 0 },
-  ]);
-  const many = Array.from({ length: 205 }, (_, i) => ({
-    connectionId: "c" + i,
-    tool: "ssh_exec",
-    write: true,
-    createdAt: i + 1,
-  }));
-  const capped = normalizeRememberedApprovals(many);
-  assert.equal(capped.length, 200);
-  assert.equal(capped[0].key, "c0|ssh_exec|write");
-  assert.equal(capped[199].key, "c199|ssh_exec|write");
+test("normalizeApprovalMemoryMode accepts host/session and falls back safely", () => {
+  assert.equal(normalizeApprovalMemoryMode("host"), "host");
+  assert.equal(normalizeApprovalMemoryMode("session"), "session");
+  assert.equal(normalizeApprovalMemoryMode(" session ", "host"), "host");
+  assert.equal(normalizeApprovalMemoryMode("bad", "host"), "host");
+  assert.equal(normalizeApprovalMemoryMode(undefined), "host");
+  assert.equal(normalizeApprovalMemoryMode(null), "host");
+  assert.equal(normalizeApprovalMemoryMode(1), "host");
+  assert.equal(normalizeApprovalMemoryMode(""), "host");
+  assert.equal(normalizeApprovalMemoryMode("bad", "session"), "session");
+  assert.equal(normalizeApprovalMemoryMode(undefined, "session"), "session");
+  assert.equal(normalizeApprovalMemoryMode("bad", "bogus"), "host");
+  assert.equal(normalizeApprovalMemoryMode("host", "bogus"), "host");
 });

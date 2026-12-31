@@ -106,6 +106,11 @@ function normalizeApprovalScope(value, fallback = "writes") {
   return APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
 }
 
+function normalizeApprovalMemoryMode(value, fallback = "host") {
+  const fb = fallback === "session" ? "session" : "host";
+  return value === "host" || value === "session" ? value : fb;
+}
+
 function normalizeConnectionApprovalScope(value, fallback = "inherit") {
   const fb = CONNECTION_APPROVAL_SCOPES.indexOf(fallback) >= 0 ? fallback : "inherit";
   return CONNECTION_APPROVAL_SCOPES.indexOf(value) >= 0 ? value : fb;
@@ -809,6 +814,7 @@ module.exports = {
   normalizeConnectionApprovalScope,
   normalizeApprovalModel,
   normalizeApprovalExtraPrompt,
+  normalizeApprovalMemoryMode,
   approvalScopeKey,
   normalizeRememberedApprovals,
   OPERATION_LIMIT_OPTIONS,
